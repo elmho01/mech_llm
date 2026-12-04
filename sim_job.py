@@ -1,0 +1,132 @@
+# sim_job.py
+import json, pathlib
+from mesh_tool import mesh, FIDELITY
+from faces import describe_faces
+from inp_writer import write_inp
+from solver import run_ccx
+from results import compute_metrics
+
+# Material properties in mm / N / MPa units. These are generic placeholder
+# values, so confirm them before trusting any stress result.
+#   E_mpa          stiffness (Young's modulus)
+#   nu             Poisson's ratio
+#   density_t_mm3  density in tonnes per mm^3 (steel 7850 kg/m^3 = 7.85e-9)
+#   yield_mpa      stress at which the material starts to deform permanently
+MATERIALS = {
+    "steel_generic": {"E_mpa": 210000.0, "nu": 0.30,
+                      "density_t_mm3": 7.85e-9, "yield_mpa": 250.0},
+    "aluminum_6061": {"E_mpa": 68900.0, "nu": 0.33,
+                      "density_t_mm3": 2.70e-9, "yield_mpa": 276.0},
+}
+REQUIRED_MATERIAL_KEYS = {"E_mpa", "nu", "density_t_mm3", "yield_mpa"}
+
+
+def _finish(record, workdir):
+    # Save the record next to the design's files, like repair_loop does,
+    # then hand it back to the caller.
+    (workdir / "sim_record.json").write_text(json.dumps(record, indent=2))
+    return record
+
+
+def _fail(record, workdir, stage, error):
+    record.update(status="failed", stage=stage, error=error)
+    return _finish(record, workdir)
+
+
+def run_simulation(
+    step_path,                  # the CAD file from cad_tool.build()
+    cad_volume_mm3,             # the volume build() reported, for the mesh check
+    support_faces,              # face numbers held in place, e.g. [9, 10]
+    load_faces,                 # face numbers the force acts on, e.g. [6]
+    load_force_n,               # total force (fx, fy, fz) in newtons
+    material="steel_generic",   # a key in MATERIALS, or a dict with the same fields
+    support_dofs=(1, 2, 3),     # directions blocked on supports: 1=x, 2=y, 3=z
+    fidelity="coarse",          # "coarse", "medium" or "fine"
+    workdir=None,               # output folder; default sits next to the STEP file
+    timeout_s=120,              # time limit for each stage
+):
+    step = pathlib.Path(step_path)
+    workdir = pathlib.Path(workdir) if workdir else step.parent / f"{step.stem}_sim"
+    workdir.mkdir(parents=True, exist_ok=True)
+
+    # The result record: filled in as stages run. Solver fields stay empty
+    # until we build the solver stage. Inputs are echoed back so every run
+    # can be reproduced from its record.
+    record = {
+        "status": "failed", "stage": None, "error": None,
+        "inputs": {"step_path": str(step), "support_faces": list(support_faces or []),
+                   "load_faces": list(load_faces or []),
+                   "load_force_n": list(load_force_n or []),
+                   "support_dofs": list(support_dofs), "material": material,
+                   "fidelity": fidelity},
+        "mesh": None,
+        "solver_status": "not_run",
+        "metrics": {"mass_t": None, "max_disp_mm": None, "stiffness_n_per_mm": None,
+                    "peak_stress_mpa": None, "safety_factor": None},
+        "warnings": [],
+        "cost": {"mesh_s": None},
+    }
+
+    # --- Check the inputs. A bad input returns a failure record
+    # (not an exception) so the agent that made it can read the reason.
+    mat = MATERIALS.get(material) if isinstance(material, str) else material
+    if not isinstance(mat, dict) or not REQUIRED_MATERIAL_KEYS <= set(mat):
+        return _fail(record, workdir, "inputs", f"unknown or incomplete material: {material!r}")
+    if not support_faces:
+        return _fail(record, workdir, "inputs", "support_faces is empty: the part would be free to fly away")
+    if not load_faces:
+        return _fail(record, workdir, "inputs", "load_faces is empty")
+    if len(load_force_n) != 3 or all(f == 0 for f in load_force_n):
+        return _fail(record, workdir, "inputs", "load_force_n must be (fx, fy, fz) with a non-zero force")
+    if not set(support_dofs) <= {1, 2, 3} or not support_dofs:
+        return _fail(record, workdir, "inputs", "support_dofs must be a subset of 1, 2, 3")
+    if fidelity not in FIDELITY:
+        return _fail(record, workdir, "inputs", f"fidelity must be one of {list(FIDELITY)}")
+
+    
+    f = describe_faces(step)
+    if not f["ok"]:
+        return _fail(record, workdir, "faces", f["error"])
+    known = {x["face"] for x in f["faces"]}
+    bad = (set(support_faces) | set(load_faces)) - known
+    if bad:
+        return _fail(record, workdir, "inputs",
+                     f"unknown face numbers {sorted(bad)}; this part has faces {sorted(known)}")
+    record["faces"] = f["faces"]
+
+    if set(support_faces) & set(load_faces):
+        record["warnings"].append("a face is listed as both support and load")
+
+    # --- Stage 1: mesh
+    r = mesh(step, workdir / "mesh.msh", fidelity=fidelity,
+             cad_volume_mm3=cad_volume_mm3, timeout_s=timeout_s)
+    record["mesh"] = r
+    record["cost"]["mesh_s"] = r.get("mesh_s")
+    if not r["ok"]:
+        return _fail(record, workdir, "mesh", r.get("error") or "; ".join(r["problems"]))
+
+    # --- Stage 2: write the CalculiX input file
+    w = write_inp(workdir / "mesh.msh", workdir / "job.inp", support_faces, load_faces,
+                  load_force_n, mat, support_dofs, timeout_s)
+    record["inp"] = w
+    if not w["ok"]:
+        return _fail(record, workdir, "inp", w["error"])
+
+    # --- Stage 3: run the solver
+    s = run_ccx(workdir / "job.inp", timeout_s=timeout_s)
+    record["cost"]["solve_s"] = s.get("solve_s")
+    if not s["ok"]:
+        record["solver_status"] = "failed"
+        return _fail(record, workdir, "solve", s["error"])
+    record["solver_status"] = "finished"
+
+    # --- Stage 4: read the results into metrics
+    res = compute_metrics(s["dat_path"], mat, cad_volume_mm3, load_force_n)
+    if not res["ok"]:
+        return _fail(record, workdir, "results", res["error"])
+    record["metrics"].update(res["metrics"])      # fills in the empty metric slots
+    record["warnings"] += res["warnings"]
+
+    # Every stage passed, so this is a real success at last.
+    record.update(status="success", stage="results")
+    return _finish(record, workdir)

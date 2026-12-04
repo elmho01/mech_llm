@@ -2,6 +2,20 @@
 import json, pathlib, re, time, uuid
 from builder_llm import client, MODEL, SYSTEM
 from cad_tool import build
+import hashlib, datetime
+
+def sha(path):
+    p = pathlib.Path(path)
+    return hashlib.sha256(p.read_bytes()).hexdigest()[:12] if p.exists() else None
+
+def error_class(res):
+    """Short label so failures can be counted by type."""
+    if res["ok"]:
+        return None
+    if res["stage"] == "gate":
+        return "gate: " + res["problems"][0][:40]
+    last = res["error"].strip().splitlines()[-1]
+    return "timeout" if last.startswith("timeout") else last.split(":")[0]
 
 def extract_code(text):
     m = re.search(r"```(?:python)?\n(.*?)```", text, re.S)
@@ -15,7 +29,7 @@ def make_feedback(res):
     return (issue + "\n\nFix the script. Return the complete corrected script "
             "in a single python code block, following the original rules.")
 
-def run_design(brief, max_attempts=2, workdir="runs", temperature=0.4, parent_context=None):
+def run_design(brief, max_attempts=2, workdir="runs", temperature=0.4, parent_context=None, seed=None):
     design_id = uuid.uuid4().hex[:8]
     d = pathlib.Path(workdir) / design_id
     d.mkdir(parents=True, exist_ok=True)
@@ -30,7 +44,7 @@ def run_design(brief, max_attempts=2, workdir="runs", temperature=0.4, parent_co
                          {"role": "user", "content": feedback}]
 
         t0 = time.time()
-        r = client.chat.completions.create(model=MODEL, temperature=temperature, messages=messages)
+        r = client.chat.completions.create(model=MODEL, temperature=temperature, messages=messages, **({} if seed is None else {"seed": seed + k}))
         llm_s = time.time() - t0
         last_text = r.choices[0].message.content
         script = d / f"attempt{k}.py"
@@ -40,11 +54,29 @@ def run_design(brief, max_attempts=2, workdir="runs", temperature=0.4, parent_co
         res = build(str(script), str(d / f"attempt{k}.step"))
         cad_s = time.time() - t1
 
-        attempts.append({"attempt": k, "ok": res["ok"], "stage": res["stage"],
-                         "error": res.get("error") or res.get("problems"),
-                         "prompt_tokens": r.usage.prompt_tokens,
-                         "completion_tokens": r.usage.completion_tokens,
-                         "llm_s": round(llm_s, 2), "cad_s": round(cad_s, 2)})
+        script = d / f"attempt{k}.py"
+        step = d / f"attempt{k}.step"
+        script.write_text(extract_code(last_text))
+        ...
+        res = build(str(script), str(step))
+        cad_s = time.time() - t1
+
+        row = {"ts": datetime.datetime.now().isoformat(timespec="seconds"),
+               "design_id": design_id, "attempt": k, "had_parent": parent_context is not None,
+               "model": MODEL, "temperature": temperature,
+               "ok": res["ok"], "stage": res["stage"], "error_class": error_class(res),
+               "error": res.get("error") or res.get("problems"),
+               "finish_reason": r.choices[0].finish_reason,
+               "prompt_tokens": r.usage.prompt_tokens,
+               "completion_tokens": r.usage.completion_tokens,
+               "llm_s": round(llm_s, 2), "cad_s": round(cad_s, 2),
+               "script_sha": sha(script), "step_sha": sha(step),
+               "volume_mm3": res.get("volume_mm3"), "bbox_mm": res.get("bbox_mm"),
+               "seed": None if seed is None else seed + k}
+        attempts.append(row)
+        with open(pathlib.Path(workdir) / "attempts.jsonl", "a") as f:
+            f.write(json.dumps(row) + "\n")
+            
         if res["ok"]:
             record = {"design_id": design_id, "status": "success", "result": res,
                       "script_path": str(script), "attempts": attempts}

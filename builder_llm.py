@@ -3,7 +3,7 @@ import re
 from openai import OpenAI
 
 client = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama")
-MODEL = "qwen3.8:27b"   # exactly as shown by `ollama list`
+MODEL = "cad_llm"   # exactly as shown by `ollama list`
 
 SYSTEM = """You write CadQuery (Python) scripts for mechanical parts.
 Rules:

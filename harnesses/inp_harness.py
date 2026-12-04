@@ -1,0 +1,103 @@
+# harnesses/inp_harness.py
+import sys, json
+import numpy as np
+import gmsh
+
+# Arguments passed in by run_harness(): the mesh file, the .inp file to
+# write, and a JSON file holding the inputs.
+msh, inp, spec_path = sys.argv[1], sys.argv[2], sys.argv[3]
+spec = json.load(open(spec_path))
+
+gmsh.initialize()
+gmsh.option.setNumber("General.Terminal", 0)
+gmsh.open(msh)                          # load the mesh file we wrote earlier
+
+# --- All nodes: ids and x,y,z coordinates.
+node_ids, coords, _ = gmsh.model.mesh.getNodes()
+xyz = {int(i): c for i, c in zip(node_ids, coords.reshape(-1, 3))}
+
+# --- All 10-node tets (gmsh element type 11).
+tet_ids, tet_nodes = gmsh.model.mesh.getElementsByType(11)
+tet_nodes = tet_nodes.reshape(-1, 10)
+# gmsh and CalculiX order the last two mid-edge nodes differently: swap them.
+tet_nodes[:, [8, 9]] = tet_nodes[:, [9, 8]]
+
+# --- Every node that sits on a given list of faces.
+def face_nodes(faces):
+    ids = set()
+    for fc in faces:
+        n, _, _ = gmsh.model.mesh.getNodes(2, fc, True, False)  # True = include edge nodes
+        ids.update(int(i) for i in n)
+    return sorted(ids)
+
+support_nodes = face_nodes(spec["support_faces"])
+load_nodes = face_nodes(spec["load_faces"])
+
+# --- Share of the load for each node, from the quadratic surface triangles
+# (type 9) on the load faces: corners get 0, each mid-edge node gets area/3.
+weight, total_area = {}, 0.0
+for fc in spec["load_faces"]:
+    types, _, tri_nodes = gmsh.model.mesh.getElements(2, fc)
+    for t, nn in zip(types, tri_nodes):
+        if t != 9:
+            raise RuntimeError(f"unexpected surface element type {t}")
+        for tri in np.array(nn).reshape(-1, 6):
+            a, b, c = (xyz[int(i)] for i in tri[:3])     # the 3 corners
+            area = 0.5 * np.linalg.norm(np.cross(b - a, c - a))
+            total_area += area
+            for i in tri[3:]:                            # the 3 mid-edge nodes
+                weight[int(i)] = weight.get(int(i), 0.0) + area / 3
+
+# --- Write the CalculiX input file. Lines starting with * are keywords.
+m = spec["material"]
+with open(inp, "w") as f:
+    print("*NODE, NSET=NALL", file=f)
+    for i, c in xyz.items():
+        print(f"{i}, {c[0]:.6f}, {c[1]:.6f}, {c[2]:.6f}", file=f)
+
+    print("*ELEMENT, TYPE=C3D10, ELSET=EALL", file=f)    # C3D10 = 10-node tet
+    for eid, nn in zip(tet_ids, tet_nodes):
+        print(f"{int(eid)}, " + ", ".join(str(int(n)) for n in nn), file=f)
+
+    def nset(name, ids):                                  # 16 ids per line
+        print(f"*NSET, NSET={name}", file=f)
+        for k in range(0, len(ids), 16):
+            print(", ".join(str(i) for i in ids[k:k + 16]), file=f)
+    nset("SUPPORT", support_nodes)
+    nset("LOAD", load_nodes)
+
+    print("*MATERIAL, NAME=MAT", file=f)
+    print("*ELASTIC", file=f)
+    print(f"{m['E_mpa']}, {m['nu']}", file=f)
+    print("*DENSITY", file=f)
+    print(f"{m['density_t_mm3']}", file=f)
+    print("*SOLID SECTION, ELSET=EALL, MATERIAL=MAT", file=f)
+
+    print("*BOUNDARY", file=f)                  # block the chosen directions on the supports
+    for d in spec["support_dofs"]:
+        print(f"SUPPORT, {d}, {d}", file=f)
+
+    print("*STEP", file=f)
+    print("*STATIC", file=f)                    # linear static analysis
+    print("*CLOAD", file=f)                     # forces on nodes: node, direction, value
+    for nid, w in weight.items():
+        for d, comp in enumerate(spec["load_force_n"], start=1):
+            if comp != 0:
+                print(f"{nid}, {d}, {comp * w / total_area:.8g}", file=f)
+    print("*NODE PRINT, NSET=LOAD", file=f)     # displacement of the load nodes
+    print("U", file=f)
+    print("*NODE PRINT, NSET=SUPPORT, TOTALS=ONLY", file=f)  # total reaction force
+    print("RF", file=f)
+    print("*NODE PRINT, NSET=NALL", file=f)      # displacement of every node
+    print("U", file=f)
+    print("*EL PRINT, ELSET=EALL", file=f)       # stress at each integration point
+    print("S", file=f)
+    print("*END STEP", file=f)
+
+gmsh.finalize()
+
+# The LAST printed line is the report that write_inp() reads back.
+print(json.dumps({"n_nodes": len(xyz), "n_tets": len(tet_ids),
+                  "n_support_nodes": len(support_nodes),
+                  "n_load_nodes": len(load_nodes),
+                  "load_area_mm2": total_area}))
