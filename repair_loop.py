@@ -50,14 +50,8 @@ def run_design(brief, max_attempts=2, workdir="runs", temperature=0.4, parent_co
         script = d / f"attempt{k}.py"
         script.write_text(extract_code(last_text))
 
-        t1 = time.time()
-        res = build(str(script), str(d / f"attempt{k}.step"))
-        cad_s = time.time() - t1
-
-        script = d / f"attempt{k}.py"
         step = d / f"attempt{k}.step"
-        script.write_text(extract_code(last_text))
-        ...
+        t1 = time.time()
         res = build(str(script), str(step))
         cad_s = time.time() - t1
 
