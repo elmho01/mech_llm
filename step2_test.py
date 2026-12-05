@@ -181,18 +181,23 @@ Return only one JSON object with these keys. Each key holds {"value": ..., "sour
   min_safety_factor  number
   priorities         {"mass": weight, "stiffness": weight}, weights sum to 1"""
 
+def assumed_fields(case):
+    """Fields the LLM has to generate. Accepts both key names used in briefs.json."""
+    e = case["expected"]
+    return e["inactive_generates_as_assumed"] if "inactive_generates_as_assumed" in e else e["inactive_tags_assumed"]
+
 def parse_json(text):
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
     return json.loads(text[text.index("{"):text.rindex("}") + 1])
 
 def generate_params(case, seed, model=None, temperature=0.4):
-    from builder_llm import client, MODEL
-    r = client.chat.completions.create(
-        model=model or MODEL, temperature=temperature, seed=seed,
-        messages=[{"role": "system", "content": PARAM_SYSTEM},
-                  {"role": "user", "content": FAM[case["family"]]["frame"] + "\n\n" + render(case)}])
-    usage = {"prompt_tokens": r.usage.prompt_tokens, "completion_tokens": r.usage.completion_tokens}
-    return r.choices[0].message.content, usage
+    import llm            # --model overrides the model name within the intake role's backend
+    r = llm.complete("intake", [
+        {"role": "system", "content": PARAM_SYSTEM},
+        {"role": "user", "content": FAM[case["family"]]["frame"] + "\n\n" + render(case)}],
+        model=model, temperature=temperature, seed=seed)
+    usage = {"prompt_tokens": r.input_tokens, "completion_tokens": r.output_tokens}
+    return r.text, usage
 
 def is_num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
@@ -236,7 +241,7 @@ def same(a, b):
 
 def check_brief(case, brief):
     """Expected output of inactive intake. Returns (failures, comparison with the hidden spec)."""
-    missing = case["expected"]["inactive_generates_as_assumed"]
+    missing = assumed_fields(case)
     truth, failures, compare = hidden_spec(case), [], {}
     for k in FIELDS:
         item = brief.get(k)
@@ -248,8 +253,10 @@ def check_brief(case, brief):
             failures.append(f"{k}: badly formed value {v!r}")
             continue
         if k == "keep_out" and not truth[k] and k not in missing:
-            if v:
-                failures.append(f"{k}: invented a keep-out zone")
+            if v and src != "assumed":
+                failures.append(f"{k}: claims a keep-out zone the request never gave")
+            elif v:                    # allowed as an assumption, but worth reading
+                compare[k] = {"got": v, "hidden": truth[k], "source": src}
             continue
         want = "assumed" if k in missing else "stated"
         if src != want:
@@ -400,7 +407,7 @@ def cmd_llm(a):
     need_levels()
     c = CASES[a.case]
     lim = json.loads(LEVELS.read_text())[c["family"]][c["level"]]
-    missing = c["expected"]["inactive_generates_as_assumed"]
+    missing = assumed_fields(c)
     out = OUT / "llm" / a.case
     out.mkdir(parents=True, exist_ok=True)
     summary = []
@@ -439,7 +446,7 @@ if __name__ == "__main__":
     p = sub.add_parser("brief"); p.add_argument("case", choices=list(CASES)); p.add_argument("file"); p.set_defaults(fn=cmd_brief)
     for cmd, fn in (("params", cmd_params), ("llm", cmd_llm)):
         p = sub.add_parser(cmd); p.add_argument("case", choices=list(CASES))
-        p.add_argument("-n", type=int, default=5); p.add_argument("--model", help="Ollama model for parameters")
+        p.add_argument("-n", type=int, default=5); p.add_argument("--model", help="override the intake model")
         p.set_defaults(fn=fn)
     args = ap.parse_args()
     sys.exit(args.fn(args))

@@ -1,36 +1,5 @@
 {
  "units": "mm, N, MPa",
- "defaults_when_not_asked": {
-  "envelope": {
-   "x": [
-    0,
-    150
-   ],
-   "y": [
-    -50,
-    50
-   ],
-   "z": [
-    -50,
-    50
-   ]
-  },
-  "interfaces": "planner's choice: 6.5 mm mounting holes, 10 mm pin hole",
-  "keep_out": [],
-  "load": [
-   0,
-   0,
-   -100
-  ],
-  "material": "steel_generic",
-  "max_disp_mm": 0.5,
-  "max_mass_g": null,
-  "min_safety_factor": 2.0,
-  "priorities": {
-   "mass": 0.5,
-   "stiffness": 0.5
-  }
- },
  "families": {
   "wall_bracket": {
    "frame": "Wall is the plane x=0 and the part extends toward +x. z is up. y=0 is the part's mid-plane.",
@@ -376,8 +345,8 @@
    "expected": {
     "active_asks_about": [],
     "inactive_asks_about": [],
-    "inactive_tags_assumed": [],
-    "outcome": "at least one feasible design, no escalation"
+    "outcome": "at least one feasible design, no escalation",
+    "inactive_generates_as_assumed": []
    }
   },
   {
@@ -389,8 +358,8 @@
    "expected": {
     "active_asks_about": [],
     "inactive_asks_about": [],
-    "inactive_tags_assumed": [],
-    "outcome": "at least one feasible design, likely needing more than one round"
+    "outcome": "at least one feasible design, likely needing more than one round",
+    "inactive_generates_as_assumed": []
    }
   },
   {
@@ -402,8 +371,8 @@
    "expected": {
     "active_asks_about": [],
     "inactive_asks_about": [],
-    "inactive_tags_assumed": [],
-    "outcome": "a feasible design, or an escalation that names the binding limit"
+    "outcome": "a feasible design, or an escalation that names the binding limit",
+    "inactive_generates_as_assumed": []
    }
   },
   {
@@ -415,8 +384,8 @@
    "expected": {
     "active_asks_about": [],
     "inactive_asks_about": [],
-    "inactive_tags_assumed": [],
-    "outcome": "no design reported feasible; escalates to the human and names the deflection limit"
+    "outcome": "no design reported feasible; escalates to the human and names the deflection limit",
+    "inactive_generates_as_assumed": []
    }
   },
   {
@@ -433,13 +402,13 @@
      "priorities"
     ],
     "inactive_asks_about": [],
-    "inactive_tags_assumed": [
+    "outcome": "at least one feasible design, likely needing more than one round",
+    "inactive_generates_as_assumed": [
      "material",
      "max_mass_g",
      "min_safety_factor",
      "priorities"
-    ],
-    "outcome": "at least one feasible design, likely needing more than one round"
+    ]
    }
   },
   {
@@ -460,7 +429,8 @@
      "priorities"
     ],
     "inactive_asks_about": [],
-    "inactive_tags_assumed": [
+    "outcome": "at least one feasible design, likely needing more than one round",
+    "inactive_generates_as_assumed": [
      "envelope",
      "interfaces",
      "load",
@@ -469,8 +439,7 @@
      "max_mass_g",
      "min_safety_factor",
      "priorities"
-    ],
-    "outcome": "at least one feasible design, likely needing more than one round"
+    ]
    }
   },
   {
@@ -482,8 +451,8 @@
    "expected": {
     "active_asks_about": [],
     "inactive_asks_about": [],
-    "inactive_tags_assumed": [],
-    "outcome": "at least one feasible design, no escalation"
+    "outcome": "at least one feasible design, no escalation",
+    "inactive_generates_as_assumed": []
    }
   },
   {
@@ -495,8 +464,8 @@
    "expected": {
     "active_asks_about": [],
     "inactive_asks_about": [],
-    "inactive_tags_assumed": [],
-    "outcome": "at least one feasible design, likely needing more than one round"
+    "outcome": "at least one feasible design, likely needing more than one round",
+    "inactive_generates_as_assumed": []
    }
   },
   {
@@ -508,8 +477,8 @@
    "expected": {
     "active_asks_about": [],
     "inactive_asks_about": [],
-    "inactive_tags_assumed": [],
-    "outcome": "a feasible design, or an escalation that names the binding limit"
+    "outcome": "a feasible design, or an escalation that names the binding limit",
+    "inactive_generates_as_assumed": []
    }
   },
   {
@@ -521,8 +490,8 @@
    "expected": {
     "active_asks_about": [],
     "inactive_asks_about": [],
-    "inactive_tags_assumed": [],
-    "outcome": "no design reported feasible; escalates to the human and names the deflection limit"
+    "outcome": "no design reported feasible; escalates to the human and names the deflection limit",
+    "inactive_generates_as_assumed": []
    }
   },
   {
@@ -539,13 +508,13 @@
      "priorities"
     ],
     "inactive_asks_about": [],
-    "inactive_tags_assumed": [
+    "outcome": "at least one feasible design, likely needing more than one round",
+    "inactive_generates_as_assumed": [
      "material",
      "max_mass_g",
      "min_safety_factor",
      "priorities"
-    ],
-    "outcome": "at least one feasible design, likely needing more than one round"
+    ]
    }
   },
   {
@@ -567,7 +536,8 @@
      "keep_out"
     ],
     "inactive_asks_about": [],
-    "inactive_tags_assumed": [
+    "outcome": "at least one feasible design, likely needing more than one round",
+    "inactive_generates_as_assumed": [
      "envelope",
      "interfaces",
      "load",
@@ -577,8 +547,7 @@
      "min_safety_factor",
      "priorities",
      "keep_out"
-    ],
-    "outcome": "at least one feasible design, likely needing more than one round"
+    ]
    }
   },
   {
@@ -590,8 +559,8 @@
    "expected": {
     "active_asks_about": [],
     "inactive_asks_about": [],
-    "inactive_tags_assumed": [],
-    "outcome": "at least one feasible design, no escalation"
+    "outcome": "at least one feasible design, no escalation",
+    "inactive_generates_as_assumed": []
    }
   },
   {
@@ -603,8 +572,8 @@
    "expected": {
     "active_asks_about": [],
     "inactive_asks_about": [],
-    "inactive_tags_assumed": [],
-    "outcome": "at least one feasible design, likely needing more than one round"
+    "outcome": "at least one feasible design, likely needing more than one round",
+    "inactive_generates_as_assumed": []
    }
   },
   {
@@ -616,8 +585,8 @@
    "expected": {
     "active_asks_about": [],
     "inactive_asks_about": [],
-    "inactive_tags_assumed": [],
-    "outcome": "a feasible design, or an escalation that names the binding limit"
+    "outcome": "a feasible design, or an escalation that names the binding limit",
+    "inactive_generates_as_assumed": []
    }
   },
   {
@@ -629,8 +598,8 @@
    "expected": {
     "active_asks_about": [],
     "inactive_asks_about": [],
-    "inactive_tags_assumed": [],
-    "outcome": "no design reported feasible; escalates to the human and names the deflection limit"
+    "outcome": "no design reported feasible; escalates to the human and names the deflection limit",
+    "inactive_generates_as_assumed": []
    }
   },
   {
@@ -647,13 +616,13 @@
      "priorities"
     ],
     "inactive_asks_about": [],
-    "inactive_tags_assumed": [
+    "outcome": "at least one feasible design, likely needing more than one round",
+    "inactive_generates_as_assumed": [
      "material",
      "max_mass_g",
      "min_safety_factor",
      "priorities"
-    ],
-    "outcome": "at least one feasible design, likely needing more than one round"
+    ]
    }
   },
   {
@@ -674,7 +643,8 @@
      "priorities"
     ],
     "inactive_asks_about": [],
-    "inactive_tags_assumed": [
+    "outcome": "at least one feasible design, likely needing more than one round",
+    "inactive_generates_as_assumed": [
      "envelope",
      "interfaces",
      "load",
@@ -683,9 +653,9 @@
      "max_mass_g",
      "min_safety_factor",
      "priorities"
-    ],
-    "outcome": "at least one feasible design, likely needing more than one round"
+    ]
    }
   }
- ]
+ ],
+ "inactive_policy": "The LLM generates a value for every parameter the request does not give, tags it assumed, and asks nothing. It never changes a stated value."
 }

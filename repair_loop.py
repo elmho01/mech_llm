@@ -1,6 +1,7 @@
 # repair_loop.py
 import json, pathlib, re, time, uuid
-from builder_llm import client, MODEL, SYSTEM
+import ledger, llm
+from builder_llm import SYSTEM
 from cad_tool import build
 import hashlib, datetime
 
@@ -29,8 +30,9 @@ def make_feedback(res):
     return (issue + "\n\nFix the script. Return the complete corrected script "
             "in a single python code block, following the original rules.")
 
-def run_design(brief, max_attempts=2, workdir="runs", temperature=0.4, parent_context=None, seed=None):
-    design_id = uuid.uuid4().hex[:8]
+def run_design(brief, max_attempts=2, workdir="runs", temperature=0.4, parent_context=None, seed=None,
+               design_id=None, profile=None):
+    design_id = design_id or uuid.uuid4().hex[:8]
     d = pathlib.Path(workdir) / design_id
     d.mkdir(parents=True, exist_ok=True)
     attempts, last_text, feedback = [], None, None
@@ -43,10 +45,10 @@ def run_design(brief, max_attempts=2, workdir="runs", temperature=0.4, parent_co
             messages += [{"role": "assistant", "content": last_text},
                          {"role": "user", "content": feedback}]
 
-        t0 = time.time()
-        r = client.chat.completions.create(model=MODEL, temperature=temperature, messages=messages, **({} if seed is None else {"seed": seed + k}))
-        llm_s = time.time() - t0
-        last_text = r.choices[0].message.content
+        with ledger.tags(design_id=design_id):
+            r = llm.complete("builder", messages, profile=profile, temperature=temperature,
+                             seed=None if seed is None else seed + k)
+        last_text = r.text
         script = d / f"attempt{k}.py"
         script.write_text(extract_code(last_text))
 
@@ -56,16 +58,18 @@ def run_design(brief, max_attempts=2, workdir="runs", temperature=0.4, parent_co
         t1 = time.time()
         res = build(str(script), str(step))
         cad_s = time.time() - t1
+        with ledger.tags(design_id=design_id):
+            ledger.record_tool("cad", cad_s, ok=res["ok"])
 
         row = {"ts": datetime.datetime.now().isoformat(timespec="seconds"),
                "design_id": design_id, "attempt": k, "had_parent": parent_context is not None,
-               "model": MODEL, "temperature": temperature,
+               "model": r.model, "backend": r.backend, "temperature": temperature,
                "ok": res["ok"], "stage": res["stage"], "error_class": error_class(res),
                "error": res.get("error") or res.get("problems"),
-               "finish_reason": r.choices[0].finish_reason,
-               "prompt_tokens": r.usage.prompt_tokens,
-               "completion_tokens": r.usage.completion_tokens,
-               "llm_s": round(llm_s, 2), "cad_s": round(cad_s, 2),
+               "finish_reason": r.finish_reason,
+               "prompt_tokens": r.input_tokens,
+               "completion_tokens": r.output_tokens,
+               "llm_s": round(r.seconds, 2), "cad_s": round(cad_s, 2),
                "script_sha": sha(script), "step_sha": sha(step),
                "volume_mm3": res.get("volume_mm3"), "bbox_mm": res.get("bbox_mm"),
                "seed": None if seed is None else seed + k}

@@ -1,9 +1,9 @@
 # builder_llm.py
 import re
-from openai import OpenAI
+import llm
 
-client = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama")
-MODEL = "cad_llm"   # exactly as shown by `ollama list`
+# the Builder model for the active profile (see llm_config.json)
+MODEL = llm.role_settings("builder")["model"]
 
 SYSTEM = """You write CadQuery (Python) scripts for mechanical parts.
 Rules:
@@ -23,11 +23,8 @@ CadQuery API notes:
 - sortByArea does not exist."""
 
 def generate(brief: str, temperature=0.2):
-    r = client.chat.completions.create(
-        model=MODEL, temperature=temperature,
-        messages=[{"role": "system", "content": SYSTEM},
-                  {"role": "user", "content": brief}])
-    text = r.choices[0].message.content
-    m = re.search(r"```(?:python)?\n(.*?)```", text, re.S)
-    code = m.group(1) if m else text
-    return code, r.usage            # usage gives token counts for the cost log
+    r = llm.complete("builder", [{"role": "system", "content": SYSTEM},
+                                 {"role": "user", "content": brief}], temperature=temperature)
+    m = re.search(r"```(?:python)?\n(.*?)```", r.text, re.S)
+    code = m.group(1) if m else r.text
+    return code, r              # r carries token counts, time and cost

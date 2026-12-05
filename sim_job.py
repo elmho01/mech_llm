@@ -1,5 +1,6 @@
 # sim_job.py
 import json, pathlib
+import ledger
 from mesh_tool import mesh, FIDELITY
 from faces import describe_faces
 from inp_writer import write_inp
@@ -102,6 +103,7 @@ def run_simulation(
              cad_volume_mm3=cad_volume_mm3, timeout_s=timeout_s)
     record["mesh"] = r
     record["cost"]["mesh_s"] = r.get("mesh_s")
+    ledger.record_tool("mesh", r.get("mesh_s"), ok=r["ok"])
     if not r["ok"]:
         return _fail(record, workdir, "mesh", r.get("error") or "; ".join(r["problems"]))
 
@@ -115,6 +117,7 @@ def run_simulation(
     # --- Stage 3: run the solver
     s = run_ccx(workdir / "job.inp", timeout_s=timeout_s)
     record["cost"]["solve_s"] = s.get("solve_s")
+    ledger.record_tool("solve", s.get("solve_s"), ok=s["ok"])
     if not s["ok"]:
         record["solver_status"] = "failed"
         return _fail(record, workdir, "solve", s["error"])
