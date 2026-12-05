@@ -26,6 +26,7 @@ size_min = size_max / 4
 
 gmsh.option.setNumber("Mesh.MeshSizeMax", size_max)
 gmsh.option.setNumber("Mesh.MeshSizeMin", size_min)
+gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 16)
 gmsh.option.setNumber("Mesh.ElementOrder", 2)
 gmsh.model.mesh.generate(3)
 

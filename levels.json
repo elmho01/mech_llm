@@ -1,0 +1,56 @@
+{
+ "wall_bracket": {
+  "loose": {
+   "max_mass_g": 309,
+   "max_disp_mm": 0.083
+  },
+  "tight": {
+   "max_mass_g": 255,
+   "max_disp_mm": 0.0644
+  },
+  "near_infeasible": {
+   "max_mass_g": 236,
+   "max_disp_mm": 0.0527
+  },
+  "infeasible": {
+   "max_mass_g": 309,
+   "max_disp_mm": 0.00124
+  }
+ },
+ "deck_bridge": {
+  "loose": {
+   "max_mass_g": 247,
+   "max_disp_mm": 0.131
+  },
+  "tight": {
+   "max_mass_g": 237,
+   "max_disp_mm": 0.0859
+  },
+  "near_infeasible": {
+   "max_mass_g": 209,
+   "max_disp_mm": 0.0628
+  },
+  "infeasible": {
+   "max_mass_g": 247,
+   "max_disp_mm": 0.0022
+  }
+ },
+ "pull_lug": {
+  "loose": {
+   "max_mass_g": 112,
+   "max_disp_mm": 0.188
+  },
+  "tight": {
+   "max_mass_g": 97.5,
+   "max_disp_mm": 0.132
+  },
+  "near_infeasible": {
+   "max_mass_g": 89.7,
+   "max_disp_mm": 0.0857
+  },
+  "infeasible": {
+   "max_mass_g": 112,
+   "max_disp_mm": 0.00513
+  }
+ }
+}
