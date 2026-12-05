@@ -197,19 +197,25 @@ Deletes any old `.dat` file, then runs CalculiX in the deck's folder with `OMP_N
 
 Reads a CalculiX `.dat` file into `{(kind, set_name): array}`, where `kind` is `displacements`, `stresses` or `total force`.
 
-### `compute_metrics(dat_path, material, cad_volume_mm3, load_force_n, eq_tol=1e-3)` in `results.py`
+### `compute_metrics(dat_path, frd_path, nodes_path, material, cad_volume_mm3, load_force_n, singular_radius_mm=3.0, eq_tol=1e-3)` in `results.py`
 
 | Metric | Definition |
 |---|---|
 | `mass_t` | CAD volume × density |
 | `max_disp_mm` | Largest displacement magnitude over all nodes |
 | `stiffness_n_per_mm` | Force ÷ mean load-face displacement along the force; `None` if that displacement is not positive |
-| `peak_stress_mpa` | Largest von Mises stress at any integration point |
-| `stress_p99_mpa` | 99th percentile of the same values |
-| `safety_factor` | Yield strength ÷ peak stress |
+| `peak_stress_mpa` | Largest nodal von Mises stress anywhere, singularities included |
+| `design_stress_mpa` | Largest nodal von Mises stress at least `singular_radius_mm` from every support node |
+| `stress_p99_mpa` | 99th percentile of integration-point von Mises stress |
+| `excluded_node_fraction` | Share of nodes inside the excluded region |
+| `safety_factor` | Yield strength ÷ design stress |
 | `equilibrium_residual` | Size of (reaction + applied force) ÷ applied force |
 
-A residual above `eq_tol` adds a warning but does not fail the run.
+A residual above `eq_tol` fails the run.
+
+### `check_convergence(...)` in `converge.py`
+
+Solves a part at coarse, medium and fine, and compares the last two levels (displacement within 2%, design stress within 7%). Stress that keeps climbing across all three meshes without its steps shrinking is also reported as not converged. See `step4_test.py` for cases with hand calculations.
 
 ## Shared infrastructure
 
@@ -244,10 +250,10 @@ Displacement is within about 1% of beam theory at all three levels. Peak stress 
 ## Known limitations
 
 - **Generated code is not sandboxed.** `cad_harness.py` executes model-written Python with your user permissions. The subprocess and timeout do not restrict file or network access.
-- **Safety factor uses the raw peak stress,** including spikes at singularities. `stress_p99_mpa` is reported but not used.
+- **Only support singularities are excluded from the safety factor.** Sharp inside corners still raise the design stress with refinement; `check_convergence()` flags this. A real weak spot within `singular_radius_mm` of a support is not counted.
 - **Face selection is manual.** Nothing yet chooses supports and loads from the brief.
 - **Analysis scope is narrow:** linear static, one material, one total force vector, and the same blocked directions on all support faces.
-- **No automatic mesh-convergence check.** `run_simulation()` also runs the solver on one thread, with no argument to change it.
+- **The mesh-convergence check is not automatic.** `run_simulation()` also runs the solver on one thread, with no argument to change it.
 
 ## Repository layout
 

@@ -32,7 +32,7 @@
   },
   "infeasible": {
    "max_mass_g": 247,
-   "max_disp_mm": 0.0022
+   "max_disp_mm": 0.00221
   }
  },
  "pull_lug": {

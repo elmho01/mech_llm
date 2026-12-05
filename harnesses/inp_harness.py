@@ -48,6 +48,25 @@ for fc in spec["load_faces"]:
             for i in tri[3:]:                            # the 3 mid-edge nodes
                 weight[int(i)] = weight.get(int(i), 0.0) + area / 3
 
+# --- Nodal forces. A force put on a blocked direction of a support node goes straight
+# into the support and upsets the equilibrium check, so where the load faces touch the
+# supports, that direction's share is moved onto the free load nodes.
+held, cloads, moved = set(support_nodes), [], 0.0
+for d, comp in enumerate(spec["load_force_n"], start=1):
+    if comp == 0:
+        continue
+    use = {i: w for i, w in weight.items() if not (d in spec["support_dofs"] and i in held)}
+    total = sum(use.values())
+    if total <= 0:
+        raise RuntimeError("every loaded node is also a support node")
+    moved = max(moved, 1 - total / total_area)
+    cloads += [(i, d, comp * w / total) for i, w in use.items()]
+
+# Node positions and support nodes, used later to find stress next to supports.
+nodes_path = inp.rsplit(".", 1)[0] + ".nodes.npz"
+np.savez(nodes_path, ids=np.array(list(xyz), dtype=int), xyz=np.array(list(xyz.values())),
+         support=np.array(support_nodes, dtype=int))
+
 # --- Write the CalculiX input file. Lines starting with * are keywords.
 m = spec["material"]
 with open(inp, "w") as f:
@@ -80,10 +99,8 @@ with open(inp, "w") as f:
     print("*STEP", file=f)
     print("*STATIC", file=f)                    # linear static analysis
     print("*CLOAD", file=f)                     # forces on nodes: node, direction, value
-    for nid, w in weight.items():
-        for d, comp in enumerate(spec["load_force_n"], start=1):
-            if comp != 0:
-                print(f"{nid}, {d}, {comp * w / total_area:.8g}", file=f)
+    for nid, d, value in cloads:
+        print(f"{nid}, {d}, {value:.8g}", file=f)
     print("*NODE PRINT, NSET=LOAD", file=f)     # displacement of the load nodes
     print("U", file=f)
     print("*NODE PRINT, NSET=SUPPORT, TOTALS=ONLY", file=f)  # total reaction force
@@ -91,6 +108,8 @@ with open(inp, "w") as f:
     print("*NODE PRINT, NSET=NALL", file=f)      # displacement of every node
     print("U", file=f)
     print("*EL PRINT, ELSET=EALL", file=f)       # stress at each integration point
+    print("S", file=f)
+    print("*EL FILE", file=f)                   # nodal stresses, written to the .frd file
     print("S", file=f)
     print("*END STEP", file=f)
 
@@ -100,4 +119,5 @@ gmsh.finalize()
 print(json.dumps({"n_nodes": len(xyz), "n_tets": len(tet_ids),
                   "n_support_nodes": len(support_nodes),
                   "n_load_nodes": len(load_nodes),
-                  "load_area_mm2": total_area}))
+                  "load_area_mm2": total_area,
+                  "load_moved_fraction": moved, "nodes_path": nodes_path}))

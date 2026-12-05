@@ -45,6 +45,7 @@ def run_simulation(
     fidelity="coarse",          # "coarse", "medium" or "fine"
     workdir=None,               # output folder; default sits next to the STEP file
     timeout_s=120,              # time limit for each stage
+    singular_radius_mm=3.0,     # stress closer than this to a support is not used for safety factor
 ):
     step = pathlib.Path(step_path)
     workdir = pathlib.Path(workdir) if workdir else step.parent / f"{step.stem}_sim"
@@ -59,11 +60,11 @@ def run_simulation(
                    "load_faces": list(load_faces or []),
                    "load_force_n": list(load_force_n or []),
                    "support_dofs": list(support_dofs), "material": material,
-                   "fidelity": fidelity},
+                   "fidelity": fidelity, "singular_radius_mm": singular_radius_mm},
         "mesh": None,
         "solver_status": "not_run",
         "metrics": {"mass_t": None, "max_disp_mm": None, "stiffness_n_per_mm": None,
-                    "peak_stress_mpa": None, "safety_factor": None},
+                    "peak_stress_mpa": None, "design_stress_mpa": None, "safety_factor": None},
         "warnings": [],
         "cost": {"mesh_s": None},
     }
@@ -95,8 +96,9 @@ def run_simulation(
                      f"unknown face numbers {sorted(bad)}; this part has faces {sorted(known)}")
     record["faces"] = f["faces"]
 
-    if set(support_faces) & set(load_faces):
-        record["warnings"].append("a face is listed as both support and load")
+    both = set(support_faces) & set(load_faces)
+    if both:
+        return _fail(record, workdir, "inputs", f"faces {sorted(both)} are listed as both support and load")
 
     # --- Stage 1: mesh
     r = mesh(step, workdir / "mesh.msh", fidelity=fidelity,
@@ -113,6 +115,12 @@ def run_simulation(
     record["inp"] = w
     if not w["ok"]:
         return _fail(record, workdir, "inp", w["error"])
+    moved = w["load_moved_fraction"]
+    if moved > 0.25:
+        return _fail(record, workdir, "inp", f"{moved:.0%} of the load area touches the supports; "
+                                             "choose load faces away from the supports")
+    if moved > 0:
+        record["warnings"].append(f"{moved:.1%} of the load moved off nodes shared with a support")
 
     # --- Stage 3: run the solver
     s = run_ccx(workdir / "job.inp", timeout_s=timeout_s)
@@ -124,7 +132,8 @@ def run_simulation(
     record["solver_status"] = "finished"
 
     # --- Stage 4: read the results into metrics
-    res = compute_metrics(s["dat_path"], mat, cad_volume_mm3, load_force_n)
+    res = compute_metrics(s["dat_path"], s["frd_path"], w["nodes_path"], mat, cad_volume_mm3,
+                          load_force_n, singular_radius_mm)
     if not res["ok"]:
         return _fail(record, workdir, "results", res["error"])
     record["metrics"].update(res["metrics"])      # fills in the empty metric slots

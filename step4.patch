@@ -1,0 +1,562 @@
+diff --git a/README.md b/README.md
+index 6d22326..4cd327c 100644
+--- a/README.md
++++ b/README.md
+@@ -197,19 +197,25 @@ Deletes any old `.dat` file, then runs CalculiX in the deck's folder with `OMP_N
+ 
+ Reads a CalculiX `.dat` file into `{(kind, set_name): array}`, where `kind` is `displacements`, `stresses` or `total force`.
+ 
+-### `compute_metrics(dat_path, material, cad_volume_mm3, load_force_n, eq_tol=1e-3)` in `results.py`
++### `compute_metrics(dat_path, frd_path, nodes_path, material, cad_volume_mm3, load_force_n, singular_radius_mm=3.0, eq_tol=1e-3)` in `results.py`
+ 
+ | Metric | Definition |
+ |---|---|
+ | `mass_t` | CAD volume × density |
+ | `max_disp_mm` | Largest displacement magnitude over all nodes |
+ | `stiffness_n_per_mm` | Force ÷ mean load-face displacement along the force; `None` if that displacement is not positive |
+-| `peak_stress_mpa` | Largest von Mises stress at any integration point |
+-| `stress_p99_mpa` | 99th percentile of the same values |
+-| `safety_factor` | Yield strength ÷ peak stress |
++| `peak_stress_mpa` | Largest nodal von Mises stress anywhere, singularities included |
++| `design_stress_mpa` | Largest nodal von Mises stress at least `singular_radius_mm` from every support node |
++| `stress_p99_mpa` | 99th percentile of integration-point von Mises stress |
++| `excluded_node_fraction` | Share of nodes inside the excluded region |
++| `safety_factor` | Yield strength ÷ design stress |
+ | `equilibrium_residual` | Size of (reaction + applied force) ÷ applied force |
+ 
+-A residual above `eq_tol` adds a warning but does not fail the run.
++A residual above `eq_tol` fails the run.
++
++### `check_convergence(...)` in `converge.py`
++
++Solves a part at coarse, medium and fine, and compares the last two levels (displacement within 2%, design stress within 7%). See `step4_test.py` for cases with hand calculations.
+ 
+ ## Shared infrastructure
+ 
+@@ -244,10 +250,10 @@ Displacement is within about 1% of beam theory at all three levels. Peak stress
+ ## Known limitations
+ 
+ - **Generated code is not sandboxed.** `cad_harness.py` executes model-written Python with your user permissions. The subprocess and timeout do not restrict file or network access.
+-- **Safety factor uses the raw peak stress,** including spikes at singularities. `stress_p99_mpa` is reported but not used.
++- **Only support singularities are excluded from the safety factor.** Sharp inside corners still raise the design stress with refinement; `check_convergence()` flags this. A real weak spot within `singular_radius_mm` of a support is not counted.
+ - **Face selection is manual.** Nothing yet chooses supports and loads from the brief.
+ - **Analysis scope is narrow:** linear static, one material, one total force vector, and the same blocked directions on all support faces.
+-- **No automatic mesh-convergence check.** `run_simulation()` also runs the solver on one thread, with no argument to change it.
++- **The mesh-convergence check is not automatic.** `run_simulation()` also runs the solver on one thread, with no argument to change it.
+ 
+ ## Repository layout
+ 
+diff --git a/converge.py b/converge.py
+new file mode 100644
+index 0000000..abcc4af
+--- /dev/null
++++ b/converge.py
+@@ -0,0 +1,44 @@
++"""Mesh-convergence check: solve one part at rising fidelity and compare the last two levels."""
++import pathlib
++
++from sim_job import run_simulation
++
++
++def check_convergence(step_path, cad_volume_mm3, support_faces, load_faces, load_force_n,
++                      material="steel_generic", levels=("coarse", "medium", "fine"),
++                      disp_tol=0.02, stress_tol=0.07, min_growth=1.2, workdir=None, **sim_args):
++    """Returns {"ok", "verdict", "disp_change", "stress_change", "rows", "records"}.
++
++    verdict:
++      converged             displacement and design stress both changed less than their tolerance
++      stress_not_converged  displacement settled but stress did not (often a sharp inside corner)
++      not_converged         displacement is still moving; do not trust either number
++      inconclusive          the finer level did not add enough elements to be a test
++    """
++    step = pathlib.Path(step_path)
++    base = pathlib.Path(workdir) if workdir else step.parent / f"{step.stem}_conv"
++    rows, records = [], []
++    for level in levels:
++        r = run_simulation(step, cad_volume_mm3, support_faces, load_faces, load_force_n,
++                           material, fidelity=level, workdir=base / level, **sim_args)
++        records.append(r)
++        if r["status"] != "success":
++            return {"ok": False, "error": f"{level}: {r['stage']}: {r['error']}",
++                    "rows": rows, "records": records}
++        m = r["metrics"]
++        rows.append({"fidelity": level, "n_tets": r["mesh"]["n_tets"],
++                     "max_disp_mm": m["max_disp_mm"], "design_stress_mpa": m["design_stress_mpa"],
++                     "peak_stress_mpa": m["peak_stress_mpa"], "safety_factor": m["safety_factor"]})
++    a, b = rows[-2], rows[-1]
++    change = lambda key: abs(b[key] - a[key]) / abs(b[key])
++    disp, stress = change("max_disp_mm"), change("design_stress_mpa")
++    if b["n_tets"] < min_growth * a["n_tets"]:
++        verdict = "inconclusive"
++    elif disp > disp_tol:
++        verdict = "not_converged"
++    elif stress > stress_tol:
++        verdict = "stress_not_converged"
++    else:
++        verdict = "converged"
++    return {"ok": True, "verdict": verdict, "disp_change": disp, "stress_change": stress,
++            "rows": rows, "records": records}
+diff --git a/harnesses/inp_harness.py b/harnesses/inp_harness.py
+index dbe4e61..79683bb 100644
+--- a/harnesses/inp_harness.py
++++ b/harnesses/inp_harness.py
+@@ -48,6 +48,25 @@ for fc in spec["load_faces"]:
+             for i in tri[3:]:                            # the 3 mid-edge nodes
+                 weight[int(i)] = weight.get(int(i), 0.0) + area / 3
+ 
++# --- Nodal forces. A force put on a blocked direction of a support node goes straight
++# into the support and upsets the equilibrium check, so where the load faces touch the
++# supports, that direction's share is moved onto the free load nodes.
++held, cloads, moved = set(support_nodes), [], 0.0
++for d, comp in enumerate(spec["load_force_n"], start=1):
++    if comp == 0:
++        continue
++    use = {i: w for i, w in weight.items() if not (d in spec["support_dofs"] and i in held)}
++    total = sum(use.values())
++    if total <= 0:
++        raise RuntimeError("every loaded node is also a support node")
++    moved = max(moved, 1 - total / total_area)
++    cloads += [(i, d, comp * w / total) for i, w in use.items()]
++
++# Node positions and support nodes, used later to find stress next to supports.
++nodes_path = inp.rsplit(".", 1)[0] + ".nodes.npz"
++np.savez(nodes_path, ids=np.array(list(xyz), dtype=int), xyz=np.array(list(xyz.values())),
++         support=np.array(support_nodes, dtype=int))
++
+ # --- Write the CalculiX input file. Lines starting with * are keywords.
+ m = spec["material"]
+ with open(inp, "w") as f:
+@@ -80,10 +99,8 @@ with open(inp, "w") as f:
+     print("*STEP", file=f)
+     print("*STATIC", file=f)                    # linear static analysis
+     print("*CLOAD", file=f)                     # forces on nodes: node, direction, value
+-    for nid, w in weight.items():
+-        for d, comp in enumerate(spec["load_force_n"], start=1):
+-            if comp != 0:
+-                print(f"{nid}, {d}, {comp * w / total_area:.8g}", file=f)
++    for nid, d, value in cloads:
++        print(f"{nid}, {d}, {value:.8g}", file=f)
+     print("*NODE PRINT, NSET=LOAD", file=f)     # displacement of the load nodes
+     print("U", file=f)
+     print("*NODE PRINT, NSET=SUPPORT, TOTALS=ONLY", file=f)  # total reaction force
+@@ -92,6 +109,8 @@ with open(inp, "w") as f:
+     print("U", file=f)
+     print("*EL PRINT, ELSET=EALL", file=f)       # stress at each integration point
+     print("S", file=f)
++    print("*EL FILE", file=f)                   # nodal stresses, written to the .frd file
++    print("S", file=f)
+     print("*END STEP", file=f)
+ 
+ gmsh.finalize()
+@@ -100,4 +119,5 @@ gmsh.finalize()
+ print(json.dumps({"n_nodes": len(xyz), "n_tets": len(tet_ids),
+                   "n_support_nodes": len(support_nodes),
+                   "n_load_nodes": len(load_nodes),
+-                  "load_area_mm2": total_area}))
+\ No newline at end of file
++                  "load_area_mm2": total_area,
++                  "load_moved_fraction": moved, "nodes_path": nodes_path}))
+\ No newline at end of file
+diff --git a/results.py b/results.py
+index 1a32b1a..c20753e 100644
+--- a/results.py
++++ b/results.py
+@@ -25,7 +25,45 @@ def parse_dat(path):
+     return sections
+ 
+ 
+-def compute_metrics(dat_path, material, cad_volume_mm3, load_force_n, eq_tol=1e-3):
++def parse_frd_stress(path):
++    """Nodal stresses from a CalculiX .frd file: (node ids, array of 6 components)."""
++    ids, rows, inside = [], [], False
++    with open(path) as f:
++        for line in f:
++            if line.startswith(" -4"):
++                inside = line.split()[1] == "STRESS"
++            elif inside and line.startswith(" -1"):     # fixed width: id is 10 wide, values 12
++                ids.append(int(line[3:13]))
++                rows.append([float(line[13 + 12 * k:25 + 12 * k]) for k in range(6)])
++            elif inside and line.startswith(" -3"):
++                break
++    return np.array(ids, dtype=int), np.array(rows, dtype=float)
++
++
++def von_mises(s):
++    """s has columns sxx, syy, szz and the three shears (their order does not matter)."""
++    sxx, syy, szz, s1, s2, s3 = s.T
++    return np.sqrt(0.5 * ((sxx - syy) ** 2 + (syy - szz) ** 2 + (szz - sxx) ** 2)
++                   + 3 * (s1 ** 2 + s2 ** 2 + s3 ** 2))
++
++
++def near_points(xyz, targets, radius, chunk=2000):
++    """True for each point of xyz closer than `radius` to any target point."""
++    near = np.zeros(len(xyz), dtype=bool)
++    lo, hi = targets.min(axis=0) - radius, targets.max(axis=0) + radius
++    cand = np.flatnonzero(((xyz >= lo) & (xyz <= hi)).all(axis=1))
++    for k in range(0, len(cand), chunk):
++        idx = cand[k:k + chunk]
++        p = xyz[idx]
++        t = targets[((targets >= p.min(axis=0) - radius) & (targets <= p.max(axis=0) + radius)).all(axis=1)]
++        if len(t):
++            d2 = ((p[:, None, :] - t[None, :, :]) ** 2).sum(axis=2)
++            near[idx] = (d2 < radius ** 2).any(axis=1)
++    return near
++
++
++def compute_metrics(dat_path, frd_path, nodes_path, material, cad_volume_mm3, load_force_n,
++                    singular_radius_mm=3.0, eq_tol=1e-3):
+     sec = parse_dat(dat_path)
+     needed = [("displacements", "NALL"), ("displacements", "LOAD"),
+               ("stresses", "EALL"), ("total force", "SUPPORT")]
+@@ -33,31 +71,61 @@ def compute_metrics(dat_path, material, cad_volume_mm3, load_force_n, eq_tol=1e-
+     if missing:
+         return {"ok": False, "error": f"missing results sections: {missing}"}
+ 
++    F = np.array(load_force_n, dtype=float)
++    F_mag = np.linalg.norm(F)
++
++    # Equilibrium comes first: if the support reactions do not cancel the applied
++    # force, none of the other numbers can be trusted. "not <=" also catches NaN.
++    rf = sec[("total force", "SUPPORT")][0]
++    residual = np.linalg.norm(rf + F) / F_mag
++    if not residual <= eq_tol:
++        return {"ok": False, "error": f"equilibrium check failed: residual {residual:.2e} exceeds {eq_tol}; "
++                                      f"applied {F.tolist()} N, support reaction {rf.tolist()} N. "
++                                      "Check that the supports block every direction the load acts in."}
++
+     # Largest movement of any node (columns: node id, ux, uy, uz).
+     u_all = sec[("displacements", "NALL")][:, 1:4]
++    if not np.isfinite(u_all).all():
++        return {"ok": False, "error": "displacements contain NaN or infinity"}
+     max_disp = np.linalg.norm(u_all, axis=1).max()
+ 
+     # Stiffness: force divided by how far the load face moves ALONG the force.
+-    F = np.array(load_force_n, dtype=float)
+-    F_mag = np.linalg.norm(F)
+     u_load = sec[("displacements", "LOAD")][:, 1:4]
+     delta = (u_load @ (F / F_mag)).mean()            # average over the load face's nodes
+     stiffness = F_mag / delta if delta > 0 else None
+ 
+-    # Von Mises stress at every integration point (columns: elem, point, sxx..syz).
+-    sxx, syy, szz, sxy, sxz, syz = sec[("stresses", "EALL")][:, 2:8].T
+-    vm = np.sqrt(0.5 * ((sxx - syy) ** 2 + (syy - szz) ** 2 + (szz - sxx) ** 2)
+-                 + 3 * (sxy ** 2 + sxz ** 2 + syz ** 2))
+-    peak = vm.max()
+-    p99 = np.percentile(vm, 99)       # ignores the worst 1%, which shows how much a few spike elements matter
++    # Spread of integration-point stresses (columns: elem, point, sxx..syz).
++    p99 = np.percentile(von_mises(sec[("stresses", "EALL")][:, 2:8]), 99)
+ 
+-    # Equilibrium: the support reactions should cancel the applied force.
+-    rf = sec[("total force", "SUPPORT")][0]
+-    residual = np.linalg.norm(rf + F) / F_mag
++    # Nodal stresses. A held face produces a stress singularity along its boundary:
++    # the value there grows without limit as the mesh is refined. The design stress
++    # is therefore the largest value at least singular_radius_mm from every support
++    # node. The distance is in mm, so it is the same at every mesh fidelity.
++    ids, stress = parse_frd_stress(frd_path)
++    if not len(ids):
++        return {"ok": False, "error": "no nodal stresses in the .frd file"}
++    n = np.load(nodes_path)
++    row = {int(i): k for k, i in enumerate(n["ids"])}
++    xyz = n["xyz"][[row[int(i)] for i in ids]]
++    support = n["xyz"][[row[int(i)] for i in n["support"]]]
++    vm = von_mises(stress)
++    if not np.isfinite(vm).all():
++        return {"ok": False, "error": "stresses contain NaN or infinity"}
++    keep = ~near_points(xyz, support, singular_radius_mm) if singular_radius_mm > 0 else np.ones(len(vm), bool)
++    if not keep.any():
++        return {"ok": False, "error": f"every node is within {singular_radius_mm} mm of a support; "
++                                      "no region is left to evaluate stress"}
++    peak = vm.max()
++    design = vm[keep].max()
++    if not design > 0:
++        return {"ok": False, "error": "design stress is zero"}
++    excluded = 1 - keep.mean()
+ 
+     warnings = []
+-    if residual > eq_tol:
+-        warnings.append(f"equilibrium residual {residual:.2e} exceeds {eq_tol}")
++    if excluded > 0.5:
++        warnings.append(f"{excluded:.0%} of nodes lie within {singular_radius_mm} mm of a support")
++    if peak > 2 * design:
++        warnings.append(f"peak stress next to a support is {peak / design:.1f}x the design stress")
+ 
+     return {"ok": True, "warnings": warnings,
+             "metrics": {
+@@ -65,6 +133,8 @@ def compute_metrics(dat_path, material, cad_volume_mm3, load_force_n, eq_tol=1e-
+                 "max_disp_mm": float(max_disp),
+                 "stiffness_n_per_mm": None if stiffness is None else float(stiffness),
+                 "peak_stress_mpa": float(peak),
++                "design_stress_mpa": float(design),
+                 "stress_p99_mpa": float(p99),
+-                "safety_factor": float(material["yield_mpa"] / peak),
+-                "equilibrium_residual": float(residual)}}
+\ No newline at end of file
++                "excluded_node_fraction": float(excluded),
++                "safety_factor": float(material["yield_mpa"] / design),
++                "equilibrium_residual": float(residual)}}
+diff --git a/schemas.py b/schemas.py
+index 8bbd7c8..9e6ebc9 100644
+--- a/schemas.py
++++ b/schemas.py
+@@ -174,7 +174,9 @@ class Metrics(Strict):
+     max_disp_mm: float | None = None
+     stiffness_n_per_mm: float | None = None
+     peak_stress_mpa: float | None = None
++    design_stress_mpa: float | None = None
+     stress_p99_mpa: float | None = None
++    excluded_node_fraction: float | None = None
+     safety_factor: float | None = None
+     equilibrium_residual: float | None = None
+ 
+diff --git a/sim_job.py b/sim_job.py
+index 79fddf0..295c467 100644
+--- a/sim_job.py
++++ b/sim_job.py
+@@ -45,6 +45,7 @@ def run_simulation(
+     fidelity="coarse",          # "coarse", "medium" or "fine"
+     workdir=None,               # output folder; default sits next to the STEP file
+     timeout_s=120,              # time limit for each stage
++    singular_radius_mm=3.0,     # stress closer than this to a support is not used for safety factor
+ ):
+     step = pathlib.Path(step_path)
+     workdir = pathlib.Path(workdir) if workdir else step.parent / f"{step.stem}_sim"
+@@ -59,11 +60,11 @@ def run_simulation(
+                    "load_faces": list(load_faces or []),
+                    "load_force_n": list(load_force_n or []),
+                    "support_dofs": list(support_dofs), "material": material,
+-                   "fidelity": fidelity},
++                   "fidelity": fidelity, "singular_radius_mm": singular_radius_mm},
+         "mesh": None,
+         "solver_status": "not_run",
+         "metrics": {"mass_t": None, "max_disp_mm": None, "stiffness_n_per_mm": None,
+-                    "peak_stress_mpa": None, "safety_factor": None},
++                    "peak_stress_mpa": None, "design_stress_mpa": None, "safety_factor": None},
+         "warnings": [],
+         "cost": {"mesh_s": None},
+     }
+@@ -95,8 +96,9 @@ def run_simulation(
+                      f"unknown face numbers {sorted(bad)}; this part has faces {sorted(known)}")
+     record["faces"] = f["faces"]
+ 
+-    if set(support_faces) & set(load_faces):
+-        record["warnings"].append("a face is listed as both support and load")
++    both = set(support_faces) & set(load_faces)
++    if both:
++        return _fail(record, workdir, "inputs", f"faces {sorted(both)} are listed as both support and load")
+ 
+     # --- Stage 1: mesh
+     r = mesh(step, workdir / "mesh.msh", fidelity=fidelity,
+@@ -113,6 +115,12 @@ def run_simulation(
+     record["inp"] = w
+     if not w["ok"]:
+         return _fail(record, workdir, "inp", w["error"])
++    moved = w["load_moved_fraction"]
++    if moved > 0.25:
++        return _fail(record, workdir, "inp", f"{moved:.0%} of the load area touches the supports; "
++                                             "choose load faces away from the supports")
++    if moved > 0:
++        record["warnings"].append(f"{moved:.1%} of the load moved off nodes shared with a support")
+ 
+     # --- Stage 3: run the solver
+     s = run_ccx(workdir / "job.inp", timeout_s=timeout_s)
+@@ -124,7 +132,8 @@ def run_simulation(
+     record["solver_status"] = "finished"
+ 
+     # --- Stage 4: read the results into metrics
+-    res = compute_metrics(s["dat_path"], mat, cad_volume_mm3, load_force_n)
++    res = compute_metrics(s["dat_path"], s["frd_path"], w["nodes_path"], mat, cad_volume_mm3,
++                          load_force_n, singular_radius_mm)
+     if not res["ok"]:
+         return _fail(record, workdir, "results", res["error"])
+     record["metrics"].update(res["metrics"])      # fills in the empty metric slots
+diff --git a/solver.py b/solver.py
+index 050ea85..bc14516 100644
+--- a/solver.py
++++ b/solver.py
+@@ -3,11 +3,12 @@ import subprocess, pathlib, time, os
+ 
+ def run_ccx(inp_path, timeout_s=300, ccx_cmd="ccx", n_cpus=1):
+     inp = pathlib.Path(inp_path).resolve()
+-    dat = inp.with_suffix(".dat")
++    dat, frd = inp.with_suffix(".dat"), inp.with_suffix(".frd")
+ 
+     # Delete any old results first. Otherwise, if ccx failed quietly, we
+     # would read the previous run's file and report its numbers as new.
+     dat.unlink(missing_ok=True)
++    frd.unlink(missing_ok=True)
+ 
+     env = dict(os.environ, OMP_NUM_THREADS=str(n_cpus))   # how many CPU threads ccx may use
+ 
+@@ -28,4 +29,4 @@ def run_ccx(inp_path, timeout_s=300, ccx_cmd="ccx", n_cpus=1):
+     text = p.stdout + p.stderr
+     if p.returncode != 0 or "*ERROR" in text or "Job finished" not in p.stdout:
+         return {"ok": False, "stage": "solve", "error": text[-1500:], "solve_s": solve_s}
+-    return {"ok": True, "stage": "solve", "solve_s": solve_s, "dat_path": str(dat)}
+\ No newline at end of file
++    return {"ok": True, "stage": "solve", "solve_s": solve_s, "dat_path": str(dat), "frd_path": str(frd)}
+\ No newline at end of file
+diff --git a/step4_test.py b/step4_test.py
+new file mode 100644
+index 0000000..f33a43b
+--- /dev/null
++++ b/step4_test.py
+@@ -0,0 +1,158 @@
++"""Step 4 checks. Run from the repo root.
++
++  python step4_test.py offline          made-up solver files: equilibrium, singularity filter, parsing
++  python step4_test.py cases            solve three parts with hand calculations, plus one sharp corner
++  python step4_test.py cases bar        one case only: bar, cantilever, plate or corner
++"""
++import argparse, json, pathlib, sys, tempfile
++
++import cadquery as cq
++import numpy as np
++
++from converge import check_convergence
++from faces import describe_faces
++from results import compute_metrics
++from sim_job import MATERIALS
++
++OUT = pathlib.Path("runs/step4")
++STEEL = MATERIALS["steel_generic"]
++RESULTS = []
++
++
++def check(name, ok, detail=""):
++    RESULTS.append(bool(ok))
++    print(f"  {'PASS' if ok else 'FAIL'}  {name}" + (f"   {detail}" if detail else ""))
++
++
++# ---------------- offline: hand-made solver files ----------------
++def fake_files(d, reaction, stresses=(500.0, 40.0, 20.0)):
++    """Three nodes at x = 0 (held), 2 and 10 mm, with the given uniaxial stresses."""
++    def block(title, rows):
++        return [f" {title} and time  0.1000000E+01", ""] + rows + [""]
++    dat = (block("displacements (vx,vy,vz) for set NALL", [f"{i} 0.0 0.0 {-0.001 * i}" for i in (1, 2, 3)])
++           + block("displacements (vx,vy,vz) for set LOAD", ["3 0.0 0.0 -0.003"])
++           + block("stresses (elem, integ.pnt.,sxx,syy,szz,sxy,sxz,syz) for set EALL", ["1 1 30 0 0 0 0 0"])
++           + block("total force (fx,fy,fz) for set SUPPORT", [" ".join(map(str, reaction))]))
++    (d / "job.dat").write_text("\n".join(dat))
++    frd = [" -4  STRESS      6    1", " -5  SXX         1    4    1    1"]
++    frd += [f" -1{i:10d}{s:12.5E}" + f"{0:12.5E}" * 5 for i, s in enumerate(stresses, start=1)]
++    (d / "job.frd").write_text("\n".join(frd + [" -3"]) + "\n")
++    np.savez(d / "job.nodes.npz", ids=np.array([1, 2, 3]),
++             xyz=np.array([[0.0, 0, 0], [2.0, 0, 0], [10.0, 0, 0]]), support=np.array([1]))
++    return d / "job.dat", d / "job.frd", d / "job.nodes.npz"
++
++
++def offline(_):
++    def run(reaction, radius=3.0):
++        d = pathlib.Path(tempfile.mkdtemp())
++        return compute_metrics(*fake_files(d, reaction), STEEL, 1000.0, (0, 0, -100),
++                               singular_radius_mm=radius)
++    good = run((0, 0, 100))
++    m = good.get("metrics", {})
++    check("balanced reactions succeed", good["ok"], good.get("error", ""))
++    check("raw peak is 500 MPa", abs(m.get("peak_stress_mpa", 0) - 500) < 1e-6)
++    check("design stress is 20 MPa with a 3 mm radius", abs(m.get("design_stress_mpa", 0) - 20) < 1e-6)
++    check("safety factor uses design stress (250/20)", abs(m.get("safety_factor", 0) - 12.5) < 1e-6)
++    check("a 1 mm radius keeps the 40 MPa node",
++          abs(run((0, 0, 100), 1.0)["metrics"]["design_stress_mpa"] - 40) < 1e-6)
++    check("radius 0 excludes nothing",
++          abs(run((0, 0, 100), 0)["metrics"]["design_stress_mpa"] - 500) < 1e-6)
++    check("0.05% reaction error passes", run((0, 0, 100.05))["ok"])
++    check("1% reaction error fails the run", not run((0, 0, 99))["ok"])
++    check("NaN reaction fails the run", not run((0, 0, float("nan")))["ok"])
++    check("radius covering the whole part fails the run", not run((0, 0, 100), 50)["ok"])
++
++
++# ---------------- cases with hand calculations ----------------
++def bar():
++    return cq.Workplane("XY").box(100, 10, 10, centered=(False, True, True))
++
++def plate():
++    p = cq.Workplane("XY").box(120, 40, 5, centered=(False, True, True))
++    return p.cut(cq.Workplane("XY", origin=(60, 0, -10)).circle(5).extrude(20))
++
++def corner():
++    leg = cq.Workplane("XY").box(10, 10, 50, centered=(False, True, False))
++    arm = cq.Workplane("XY", origin=(0, 0, 40)).box(60, 10, 10, centered=(False, True, False))
++    return leg.union(arm).clean()
++
++def cantilever_hand():
++    P, L, b, h, r = 100.0, 100.0, 10.0, 10.0, 3.0
++    E, nu = STEEL["E_mpa"], STEEL["nu"]
++    I, A, G = b * h ** 3 / 12, b * h, E / (2 * (1 + nu))
++    kappa = 10 * (1 + nu) / (12 + 11 * nu)                 # shear factor, rectangle
++    disp = P * L ** 3 / (3 * E * I) + P * L / (kappa * G * A)
++    stress = 6 * P * (L - r) / (b * h ** 2)                # bending stress r mm from the root
++    return disp, stress
++
++def plate_hand():
++    F, W, t, d = 5000.0, 40.0, 5.0, 10.0
++    x = d / W
++    kt = 3 - 3.13 * x + 3.66 * x ** 2 - 1.53 * x ** 3     # finite-width plate with a central hole
++    return kt * F / ((W - d) * t)
++
++def cases_table():
++    bar_stress = 1000.0 / 100.0                                  # F / A
++    bar_disp = 1000.0 * 100.0 / (100.0 * STEEL["E_mpa"])         # F L / (A E)
++    cd, cs = cantilever_hand()
++    return {
++        # name: (part, support (axis, value), load (axis, value), force, {metric: (hand, tolerance)})
++        "bar": (bar, ("x", 0), ("x", 100), (1000, 0, 0),
++                {"max_disp_mm": (bar_disp, 0.025), "design_stress_mpa": (bar_stress, 0.06)}),
++        "cantilever": (bar, ("x", 0), ("x", 100), (0, 0, -100),
++                       {"max_disp_mm": (cd, 0.015), "design_stress_mpa": (cs, 0.06)}),
++        "plate": (plate, ("x", 0), ("x", 120), (5000, 0, 0),
++                  {"design_stress_mpa": (plate_hand(), 0.07)}),
++        "corner": (corner, ("z", 0), ("x", 60), (0, 0, -100), {}),
++    }
++
++def end_face(faces, axis, value):
++    k = "xyz".index(axis)
++    hits = [f["face"] for f in faces if f["type"] == "Plane"
++            and abs(f["center_mm"][k] - value) < 0.1 and f["extent_mm"][k] < 0.1]
++    if len(hits) != 1:
++        raise RuntimeError(f"expected one face at {axis}={value}, found {hits}")
++    return hits
++
++def cases(a):
++    OUT.mkdir(parents=True, exist_ok=True)
++    table, report = cases_table(), {}
++    for name in ([a.case] if a.case else table):
++        make, sup, load, force, expect = table[name]
++        step = OUT / f"{name}.step"
++        shape = make()
++        cq.exporters.export(shape, str(step))
++        faces = describe_faces(step)["faces"]
++        c = check_convergence(step, shape.val().Volume(), end_face(faces, *sup), end_face(faces, *load),
++                              force, timeout_s=600)
++        print(f"\n{name}")
++        if not c["ok"]:
++            check("all levels solve", False, c["error"])
++            continue
++        for r in c["rows"]:
++            print(f"  {r['fidelity']:7s} tets {r['n_tets']:7d}  disp {r['max_disp_mm']:.6f}  "
++                  f"design {r['design_stress_mpa']:8.2f}  peak {r['peak_stress_mpa']:8.2f}  SF {r['safety_factor']:.2f}")
++        print(f"  verdict {c['verdict']}  (disp change {c['disp_change']:.2%}, stress change {c['stress_change']:.2%})")
++        fine = c["rows"][-1]
++        for key, (hand, tol) in expect.items():
++            err = fine[key] / hand - 1
++            check(f"{key}: hand {hand:.6g}, fine {fine[key]:.6g} ({err:+.1%}, allowed {tol:.1%})", abs(err) <= tol)
++        if name == "corner":
++            check("sharp inside corner is flagged stress_not_converged", c["verdict"] == "stress_not_converged")
++        else:
++            check("verdict is converged", c["verdict"] == "converged")
++        report[name] = {k: c[k] for k in ("verdict", "disp_change", "stress_change", "rows")}
++    (OUT / "report.json").write_text(json.dumps(report, indent=1))
++
++
++if __name__ == "__main__":
++    ap = argparse.ArgumentParser()
++    sub = ap.add_subparsers(dest="cmd", required=True)
++    sub.add_parser("offline").set_defaults(fn=offline)
++    p = sub.add_parser("cases")
++    p.add_argument("case", nargs="?", choices=["bar", "cantilever", "plate", "corner"])
++    p.set_defaults(fn=cases)
++    args = ap.parse_args()
++    args.fn(args)
++    print(f"\n{sum(RESULTS)}/{len(RESULTS)} passed")
++    sys.exit(0 if all(RESULTS) else 1)

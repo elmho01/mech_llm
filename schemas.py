@@ -174,7 +174,9 @@ class Metrics(Strict):
     max_disp_mm: float | None = None
     stiffness_n_per_mm: float | None = None
     peak_stress_mpa: float | None = None
+    design_stress_mpa: float | None = None
     stress_p99_mpa: float | None = None
+    excluded_node_fraction: float | None = None
     safety_factor: float | None = None
     equilibrium_residual: float | None = None
 
