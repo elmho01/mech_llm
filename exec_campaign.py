@@ -30,7 +30,7 @@ interrupted (a thread, a subprocess or a model call cannot be stopped from async
 
 Everything the controller chooses per launch comes from value_table.json (or the dict you pass as `table`).
 """
-import asyncio, copy, json, os, pathlib, threading, time, uuid
+import asyncio, contextlib, copy, json, os, pathlib, threading, time, uuid
 from dataclasses import dataclass, field
 
 from aucam import (CampaignBudget, CampaignController, CampaignManager, CampaignSpec, FIFOSchedulingPolicy,
@@ -44,6 +44,39 @@ TABLE_PATH = pathlib.Path(__file__).parent / "value_table.json"
 MODES = ("static", "rules")
 STAGES = ("design", "setup", "solve")
 RESULT_STAGE = {"design": "design", "setup": "setup", "solve": "simulate"}   # the stage names of a ResultRecord
+
+
+_ASYNC = {"depth": 0, "create": None, "path": None}
+
+
+@contextlib.contextmanager
+def asyncflow_dir(path):
+    """Keep radical.asyncflow's `asyncflow.session.<id>` folders under `path` instead of the current folder.
+
+    AuCaM creates its WorkflowEngine without a work_dir, so asyncflow writes its session folder (task stdout and
+    stderr files, telemetry) into whatever folder the process was started from. While this is active,
+    WorkflowEngine.create gets work_dir=path unless the caller passes one. Nested use keeps the outermost path,
+    and the original create is put back when the outermost block exits."""
+    from radical.asyncflow import WorkflowEngine
+    if _ASYNC["depth"] == 0:
+        path = pathlib.Path(path).resolve()
+        path.mkdir(parents=True, exist_ok=True)
+        original = WorkflowEngine.__dict__["create"]
+        make = original.__func__
+
+        async def create(cls, *args, **kw):
+            kw.setdefault("work_dir", str(_ASYNC["path"]))
+            return await make(cls, *args, **kw)
+
+        _ASYNC.update(create=original, path=path)
+        WorkflowEngine.create = classmethod(create)
+    _ASYNC["depth"] += 1
+    try:
+        yield _ASYNC["path"]
+    finally:
+        _ASYNC["depth"] -= 1
+        if _ASYNC["depth"] == 0:
+            WorkflowEngine.create = _ASYNC["create"]
 
 
 def load_table(table=None):
@@ -409,13 +442,15 @@ class CampaignRun:
 
 
 async def run_campaign(jobs, *, mode="rules", workdir="runs/step7", table=None, name=None, cm=None, board=None,
-                       fns=None, policy_interval_s=1.0, idle_exit_s=120.0, spending=None, summary_path=None):
+                       fns=None, policy_interval_s=1.0, idle_exit_s=120.0, spending=None, summary_path=None,
+                       async_dir=None):
     """Run one execution campaign over `jobs` and return a CampaignRun.
 
     mode: "static" or "rules". table: value table (None, path or dict). board: a CancelBoard, to cancel designs
     from outside. fns: replace "design", "setup" and/or "solve" stage functions (tests). cm: reuse a
     CampaignManager, for several campaigns in one process (one at a time). spending: campaign limits per
     dimension, for example {"local_tokens": 500000}. The ledger rows of the campaign carry run_id=name.
+    async_dir: where radical.asyncflow puts its asyncflow.session.<id> folder; default <workdir>/asyncflow.
     """
     name = name or f"exec_{uuid.uuid4().hex[:6]}"
     table = load_table(table)
@@ -426,7 +461,8 @@ async def run_campaign(jobs, *, mode="rules", workdir="runs/step7", table=None, 
     spec = build_spec(controller, table, name=name, policy_interval_s=policy_interval_s,
                       idle_exit_s=idle_exit_s, spending=spending, summary_path=summary_path)
     try:
-        outcome = await (cm or CampaignManager(install_signal_handlers=False)).run(spec)
+        with asyncflow_dir(async_dir or controller.workdir / "asyncflow"):
+            outcome = await (cm or CampaignManager(install_signal_handlers=False)).run(spec)
     finally:
         _RUNS.pop(name, None)
     if not controller.is_goal_reached():
