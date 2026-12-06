@@ -173,7 +173,7 @@ Bad inputs and stage failures that the tools detect come back as a `failed` reco
 
 ### `describe_faces(step_path, timeout_s=60)` in `faces.py`
 
-Returns `{"ok": True, "faces": [...]}`. Each face has `face` (the number used for supports and loads), `type`, `area_mm2`, `center_mm` and `extent_mm`. Each cylinder face also has `axis`, `axis_point`, `radius_mm` and `bbox_mm`, fitted from sample points and surface normals (left out when the fit fails, for example on a very narrow arc). Face numbers belong to one geometry, so list them again for every new part. On failure the result is `{"ok": False, "error": ...}`.
+Returns `{"ok": True, "faces": [...]}`. Each face has `face` (the number used for supports and loads), `type`, `area_mm2`, `center_mm` and `extent_mm`. Face numbers belong to one geometry, so list them again for every new part. On failure the result is `{"ok": False, "error": ...}`.
 
 ### `mesh(step_path, msh_path, fidelity="coarse", size_floor=0.5, timeout_s=60, cad_volume_mm3=None, vol_tol=0.01, sicn_floor=0.05)` in `mesh_tool.py`
 
@@ -230,8 +230,6 @@ The LLM in the `setup` role picks support and load faces from the face table. Th
 | Code check | Faces exist, no face is both support and load, face type and hole diameter agree with what the model says the interface is. Rejections are fed back |
 | Double-check | Asked once each: a reported missing interface, and one combined question about doubts: unpicked cylinders the same size as picked ones or touching them (for example the other half of a split bore), holes much longer than wide (over 4 diameters), a support far from the other supports (needs three holes). None of these is proof, and a repeated answer is accepted with a warning |
 | Solve repair | A failure in the input deck, solver or equilibrium check goes back to the model. Mesh and face-listing failures and timeouts do not |
-
-**Split bores.** The CAD file can store one hole's wall as several faces (two halves, or pieces end to end). `bores.py` joins cylinder faces that share an axis line (within 0.8 degrees and 0.1 mm) and a radius (within 0.05 mm), using the fitted values from the face lister. The setup agent sees one entry per hole, with the lowest face number and a note that it is stored as several CAD faces, and the area, centre and extent of the whole hole. Naming any piece, or several, counts as choosing the hole. `choice`, the attempt rows and the solver get every piece, and a row's `agent_said` shows what the agent named when that differs. A face without the fitted values is never joined. `python step5_test.py bores part.step` prints the fits and the joined bores for a STEP file.
 
 `max_attempts=3` limits the model's answers (a double-check adds one); `max_attempts=1` turns all feedback off. The returned `sim` fits `result_from_records()`, and a record is saved as `setup_record.json`. `setup_agent.py` does not read any answer key. For now, `step5_test.py` scores its choices against the temporary test keys in `briefs.json`.
 

@@ -11,7 +11,6 @@ import json, math, os, pathlib, time
 
 import ledger, llm
 import visualize
-from bores import expand, merge_bores, representatives
 from faces import describe_faces
 from schemas import Strict
 from sim_job import run_simulation
@@ -66,14 +65,8 @@ class SetupChoice(Strict):
 
 # ---------------- prompt ----------------
 def face_table(faces):
-    def line(f):
-        text = (f"face {f['face']}: {f['type']}, area {f['area_mm2']}, "
-                f"center {f['center_mm']}, extent {f['extent_mm']}")
-        if f.get("pieces"):         # a bore the CAD file stores in several faces, shown as one
-            text += (f" (one hole, stored as CAD faces {'+'.join(map(str, f['pieces']))}; "
-                     f"choosing {f['face']} chooses all of them)")
-        return text
-    return "\n".join(line(f) for f in faces)
+    return "\n".join(f"face {f['face']}: {f['type']}, area {f['area_mm2']}, "
+                     f"center {f['center_mm']}, extent {f['extent_mm']}" for f in faces)
 
 
 def user_prompt(job, faces):
@@ -243,10 +236,6 @@ def run_setup(job, step_path, cad_volume_mm3, workdir=None, max_attempts=3, prof
 
     view: also draw the part and every face choice to workdir/view.png, returned as
     "view_path". Defaults to on when the environment has MECH_LLM_VIEWS=1.
-
-    Bores: cylinder faces with the same axis and radius are one hole stored in several CAD faces
-    (bores.py). The agent sees one entry per hole, naming any piece stands for the whole hole,
-    and the faces sent to the solver, and kept in "choice", are every piece.
     """
     step = pathlib.Path(step_path)
     workdir = pathlib.Path(workdir) if workdir else step.parent / f"{step.stem}_setup"
@@ -281,8 +270,7 @@ def run_setup(job, step_path, cad_volume_mm3, workdir=None, max_attempts=3, prof
         table = list_faces(step)
         if not table["ok"]:
             return finish("failed", "faces", table["error"], stage="faces")
-        faces, members = merge_bores(table["faces"])    # a split bore is one entry
-        rep = representatives(members)
+        faces = table["faces"]
         if len(faces) > MAX_FACES:
             return finish("failed", "faces", f"{len(faces)} faces, more than the limit of {MAX_FACES}",
                           stage="faces")
@@ -321,16 +309,8 @@ def run_setup(job, step_path, cad_volume_mm3, workdir=None, max_attempts=3, prof
                 last = ("invalid_choice", f"reply is not in the required form: {str(e)[:1000]}", "setup", None)
                 say(f"That reply could not be read: {str(e)[:500]}\nReturn only the JSON object.")
                 continue
-            if rep:      # the agent may name any piece of a joined bore; it stands for the whole bore
-                said = {"support": sorted(choice.support.faces), "load": sorted(choice.load.faces)}
-                choice = choice.model_copy(update={
-                    role: getattr(choice, role).model_copy(
-                        update={"faces": sorted({rep.get(n, n) for n in getattr(choice, role).faces})})
-                    for role in ("support", "load")})
-                if said != {"support": choice.support.faces, "load": choice.load.faces}:
-                    row["agent_said"] = said
-            row.update(support_faces=expand(choice.support.faces, members),
-                       load_faces=expand(choice.load.faces, members),
+            row.update(support_faces=sorted(choice.support.faces),
+                       load_faces=sorted(choice.load.faces),
                        missing=choice.missing, note=choice.note)
 
             if choice.missing and not (choice.support.faces and choice.load.faces):
@@ -361,8 +341,8 @@ def run_setup(job, step_path, cad_volume_mm3, workdir=None, max_attempts=3, prof
                 say(doubt_message(doubts))
                 continue
 
-            picked = {"support_faces": expand(choice.support.faces, members),
-                      "load_faces": expand(choice.load.faces, members)}
+            picked = {"support_faces": sorted(choice.support.faces),
+                      "load_faces": sorted(choice.load.faces)}
             out["choice"] = picked
             out["warnings"] = []
             if choice.missing:

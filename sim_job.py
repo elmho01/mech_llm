@@ -30,11 +30,8 @@ SINGULAR_DEFAULT_MM = 3.0
 
 
 def hole_diameter_mm(face):
-    """Diameter of a cylinder face: twice its fitted radius when the face lister gave one, else
-    the mean of the two bounding-box extents closest in size (a face that is only part of a
-    bore can give too small a value this way)."""
-    if face.get("radius_mm"):
-        return 2 * face["radius_mm"]
+    """Diameter of a cylinder face from its bounding box: the mean of the two extents closest
+    in size. A face that is only part of a bore can give too small a value."""
     e = sorted(face["extent_mm"])
     a, b = min(((e[0], e[1]), (e[1], e[2])), key=lambda p: p[1] - p[0])
     return (a + b) / 2
