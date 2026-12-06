@@ -14,9 +14,10 @@ gmsh.model.occ.synchronize()
 # NEW: measure the length of every edge (dimension 1) in the CAD shape.
 # getEntities(1) lists the edges as (dim, tag) pairs, and getMass(1, tag)
 # returns an edge's length in mm.
-lengths = [gmsh.model.occ.getMass(1, tag)
-            for _, tag in gmsh.model.getEntities(1)]
-shortest = min(lengths)
+edges = [(gmsh.model.occ.getMass(1, tag), tag) for _, tag in gmsh.model.getEntities(1)]
+shortest, shortest_tag = min(edges)
+bb = gmsh.model.getBoundingBox(1, shortest_tag)       # xmin, ymin, zmin, xmax, ymax, zmax
+shortest_at = [round((bb[i] + bb[i + 3]) / 2, 1) for i in range(3)]
 
 # NEW: element size = shortest edge / elements across, but never below the
 # floor. The floor stops a tiny fillet or chamfer from forcing an
@@ -28,7 +29,11 @@ gmsh.option.setNumber("Mesh.MeshSizeMax", size_max)
 gmsh.option.setNumber("Mesh.MeshSizeMin", size_min)
 gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 16)
 gmsh.option.setNumber("Mesh.ElementOrder", 2)
-gmsh.model.mesh.generate(3)
+try:
+    gmsh.model.mesh.generate(3)
+except Exception as e:      # a one-line reason, not a traceback: the Builder is shown this text
+    print(f"gmsh could not mesh the part: {' '.join(str(e).split())[:400]}", file=sys.stderr)
+    sys.exit(1)
 
 node_tags, _, _ = gmsh.model.mesh.getNodes()
 types, elem_tags, _ = gmsh.model.mesh.getElements(dim=3)
@@ -48,5 +53,6 @@ print(json.dumps({
     "n_inverted": int((sicn <= 0).sum()),
     "mesh_volume_mm3": float(vols.sum()),
     "shortest_edge_mm": float(shortest),    # NEW: so we can see what drove the size
+    "shortest_edge_at_mm": shortest_at,     # where that edge is (its middle)
     "size_max_mm": float(size_max),         # NEW: the size actually used
 }))

@@ -13,7 +13,8 @@ import argparse, ast, datetime, json, os, pathlib, sys, tempfile, threading
 
 import ledger, llm
 import step2_test as s2
-from pipeline import run_job
+from mesh_tool import MAX_NODES, mesh
+from pipeline import geometry_fault, run_job
 from schemas import JobSpec, ResultRecord
 from step3_test import make_job
 from step5_test import bad_sim, good_sim
@@ -185,6 +186,23 @@ def offline(_):
     check("running the same design_id again adds to the ledger total", r2.cost.local_tokens == 600
           and r2.cost.cpu_core_s > r.cost.cpu_core_s, (r.cost, r2.cost))
     check("a second run gets its own try folder", (d / "try2").exists() and r2.job_attempts == 1)
+
+    print("mesh size guard, real mesher")
+    m = mesh(r.step_path, work / "guard.msh", max_nodes=100)
+    msg = m["problems"][0] if m["problems"] else ""
+    check("a mesh over the node limit fails before the solve",
+          not m["ok"] and msg.startswith("mesh too fine to solve") and m["n_nodes"] > 100, m)
+    check("the message gives the node count, the shortest edge, where it is and what to do",
+          f"{m['n_nodes']:,} nodes" in msg and f"{m['shortest_edge_mm']:.2f} mm near x=" in msg
+          and "at least 2 mm long" in msg, msg)
+    check("the shortest edge's position is in the mesh result",
+          len(m["shortest_edge_at_mm"]) == 3 and all(isinstance(v, float) for v in m["shortest_edge_at_mm"]), m)
+    check("no limit means no check", mesh(r.step_path, work / "guard2.msh", max_nodes=None)["ok"])
+    check("the default limit passes the normal test part",
+          mesh(r.step_path, work / "guard3.msh")["ok"] and MAX_NODES == 500_000)
+    too_fine = {"status": "failed", "reason": "simulation", "stage": "mesh", "error": msg}
+    check("a mesh that is too fine counts as a design fault, so the Builder gets a retry",
+          geometry_fault(too_fine) and "timeout" not in msg)
 
     print("stage joins, fake solver")
     job, r = go([reply_for(SCRIPT)], tag="ok1")

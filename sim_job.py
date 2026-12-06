@@ -1,7 +1,7 @@
 # sim_job.py
 import json, pathlib
 import ledger
-from mesh_tool import mesh, FIDELITY
+from mesh_tool import mesh, FIDELITY, MAX_NODES
 from faces import describe_faces
 from inp_writer import write_inp
 from solver import run_ccx
@@ -75,6 +75,7 @@ def run_simulation(
     singular_radius_mm=None,    # stress closer than this to a support is not used for safety factor;
                                 # None: singular_factor x the largest support hole radius, else 3 mm
     singular_factor=SINGULAR_FACTOR,
+    max_nodes=MAX_NODES,        # a mesh with more nodes is not solved (None: no limit)
 ):
     step = pathlib.Path(step_path)
     workdir = pathlib.Path(workdir) if workdir else step.parent / f"{step.stem}_sim"
@@ -136,12 +137,13 @@ def run_simulation(
         singular_radius_mm, basis = auto_singular_radius(f["faces"], support_faces, singular_factor)
     else:
         basis = "given"
-    record["inputs"].update(singular_radius_mm=singular_radius_mm, singular_radius_basis=basis)
+    record["inputs"].update(singular_radius_mm=singular_radius_mm, singular_radius_basis=basis,
+                           max_nodes=max_nodes)
     record["metrics"]["singular_radius_mm"] = singular_radius_mm
 
     # --- Stage 1: mesh
     r = mesh(step, workdir / "mesh.msh", fidelity=fidelity,
-             cad_volume_mm3=cad_volume_mm3, timeout_s=timeout_s)
+             cad_volume_mm3=cad_volume_mm3, timeout_s=timeout_s, max_nodes=max_nodes)
     record["mesh"] = r
     record["cost"]["mesh_s"] = r.get("mesh_s")
     ledger.record_tool("mesh", r.get("mesh_s"), ok=r["ok"])
