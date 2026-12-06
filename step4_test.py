@@ -12,7 +12,7 @@ import numpy as np
 from converge import check_convergence, still_climbing
 from faces import describe_faces
 from results import compute_metrics
-from sim_job import MATERIALS
+from sim_job import MATERIALS, auto_singular_radius, hole_diameter_mm
 
 OUT = pathlib.Path("runs/step4")
 STEEL = MATERIALS["steel_generic"]
@@ -65,6 +65,17 @@ def offline(_):
     check("measured sharp-corner stresses count as still climbing", still_climbing(h, (40.50, 44.32, 47.34)))
     check("shrinking steps count as settling", not still_climbing(h, (40.0, 46.0, 48.0)))
     check("a rise under 2% is treated as noise", not still_climbing(h, (56.0, 57.0, 57.8)))
+
+    print("singular radius from the support hole size")
+    cyl = lambda n, ext: {"face": n, "type": "Cylinder", "extent_mm": ext}
+    table = [cyl(1, [6.5, 6.5, 10]), cyl(2, [10, 12, 10]), {"face": 3, "type": "Plane", "extent_mm": [0, 60, 70]}]
+    check("diameter of a full bore", hole_diameter_mm(table[0]) == 6.5)
+    check("diameter of a 10 mm hole in a 12 mm long face", hole_diameter_mm(table[1]) == 10)
+    check("1.5 x the radius of a 6.5 mm hole is 4.875 mm", auto_singular_radius(table, [1]) == (4.875, "hole"))
+    check("the largest support hole counts", auto_singular_radius(table, [1, 2]) == (7.5, "hole"))
+    check("flat supports keep 3 mm", auto_singular_radius(table, [3]) == (3.0, "default"))
+    check("a mix of flat and hole supports uses the hole", auto_singular_radius(table, [1, 3]) == (4.875, "hole"))
+    check("the factor can be changed", auto_singular_radius(table, [1], 1.0) == (3.25, "hole"))
 
 
 # ---------------- cases with hand calculations ----------------

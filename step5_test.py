@@ -4,6 +4,7 @@
   python step5_test.py show FAMILY                  print exactly what the setup agent is sent
   python step5_test.py score [FAMILY ...] -n 3      real setup model on reference parts, scored on the key
   python step5_test.py part FAMILY part.step        same for one STEP file, e.g. a Builder output
+  python step5_test.py bores part.step              each cylinder's fitted axis and radius, and which faces join as one bore
 
 score and part take --profile P, --no-solve, --max-attempts N and --no-schema.
 The face keys are temporary test scaffolding. They are used only in this file, after the agent
@@ -15,9 +16,11 @@ import cadquery as cq
 
 import ledger, llm
 import step2_test as s2
+from bores import expand, merge_bores, representatives, same_bore
 from faces import describe_faces
 from schemas import result_from_records
-from setup_agent import SYSTEM, SetupChoice, check_choice, run_setup, unpicked_twins, user_prompt
+from setup_agent import (SYSTEM, face_table, SetupChoice, check_choice, doubt_message, far_supports, find_doubts,
+                         long_bores, run_setup, unpicked_pieces, unpicked_twins, user_prompt)
 from step3_test import make_job
 
 OUT = pathlib.Path("runs/step5")
@@ -148,6 +151,17 @@ def cmd_score(a):
     print(ledger.summary(run_id="step5"))
     print("(ledger table covers every step5 run so far)")
     print("wrote", OUT / f"score_{profile}_{stamp}.json")
+
+
+def cmd_bores(a):
+    t = describe_faces(a.step)
+    if not t["ok"]:
+        raise SystemExit(t["error"])
+    for f in (f for f in t["faces"] if f["type"] == "Cylinder"):
+        print(f"face {f['face']:3d}  radius {f.get('radius_mm')}  axis {f.get('axis')}  "
+              f"axis point {f.get('axis_point')}  extent {f['extent_mm']}")
+    merged, members = merge_bores(t["faces"])
+    print(f"{len(t['faces'])} faces -> {len(merged)} entries; joined bores: {members or 'none'}")
 
 
 def cmd_part(a):
@@ -290,6 +304,84 @@ def offline(_):
           and out["sim"] is None, out)
     out, _ = run([])
     check("a failed model call is a structured failure", out["reason"] == "llm_error", out)
+    print("further doubts")
+    def pick(sup, load, s_d=6.5, l_d=10):
+        return SetupChoice.model_validate_json(answer(support=sup, load=load, s_d=s_d, l_d=l_d))
+    HOLES = [F(1, "Cylinder", [0, 0, 0], [6.5, 6.5, 10]), F(2, "Cylinder", [40, 0, 0], [6.5, 6.5, 10]),
+             F(3, "Cylinder", [0, 40, 0], [6.5, 6.5, 10]), F(4, "Cylinder", [40, 40, 0], [6.5, 6.5, 10]),
+             F(5, "Cylinder", [20, 20, 30], [10, 12, 10])]
+    half = [F(1, "Cylinder", [0, 0, 0], [6.5, 6.5, 10]), F(2, "Cylinder", [0.6, 0.6, 0], [6.5, 3.3, 10]),
+            F(3, "Cylinder", [40, 0, 0], [6.5, 6.5, 10])]
+    check("the other half of a split bore is spotted", unpicked_pieces(pick((1,), (3,), l_d=6.5), half) == [2])
+    check("no piece is reported when every face is picked", not unpicked_pieces(pick((1, 2), (3,), l_d=6.5), half))
+    check("a regular pattern raises no doubt", find_doubts(pick((1, 2, 3, 4), (5,)), HOLES) == {})
+    far = HOLES + [F(6, "Cylinder", [300, 0, 0], [6.5, 6.5, 10])]
+    check("a support far from the others is spotted", far_supports(pick((1, 2, 3, 4, 6), (5,)), far) == [6])
+    check("two supports are too few to judge", not far_supports(pick((1, 2), (5,)), far))
+    split = HOLES[:3] + [F(7, "Cylinder", [0.6, 0.6, 0], [6.5, 3.3, 10]), HOLES[4]]
+    check("the two halves of one bore count as one support hole",
+          not far_supports(pick((1, 7, 2, 3), (5,)), split), far_supports(pick((1, 7, 2, 3), (5,)), split))
+    check("flat supports are not judged by spacing",
+          not far_supports(SetupChoice.model_validate_json(answer(support=(6,), s_type="Plane", s_d=None)), FACES))
+    long_t = [F(1, "Cylinder", [50, 0, 0], [100, 6.5, 6.5]), HOLES[4]]
+    check("a hole running through the whole part is spotted", long_bores(pick((1,), (5,)), long_t) == [1])
+    check("holes in a flange are not", not long_bores(pick((1, 2, 3, 4), (5,)), HOLES))
+    check("the query names every concern",
+          all(t in doubt_message({"unpicked": [2], "long": [1], "far": [6]})
+              for t in ("Faces [2]", "Faces [1]", "Support faces [6]", "repeat it")))
+    LONGF = [F(n, "Cylinder", [50, y, z], [100, 6.5, 6.5]) for n, (y, z) in
+             zip((1, 2, 3, 4), ((-20, -12), (-20, -58), (20, -12), (20, -58)))] + FACES[4:]
+    out, calls = run([answer(), answer()], faces=LONGF)
+    check("a long-bore doubt is queried once, and a repeated answer is accepted with a warning",
+          out["status"] == "success" and [r["outcome"] for r in out["attempts"]] == ["queried", "solved"]
+          and "much longer" in seen[-1][-1]["content"]
+          and any("longer than their diameter" in w for w in out["sim"]["warnings"]), out)
+    out, calls = run([answer()], faces=LONGF, max_attempts=1)
+    check("max_attempts=1 asks nothing but still warns", out["status"] == "success" and len(seen) == 1
+          and out["sim"]["warnings"], out)
+    print("split bores are one entry")
+    def piece(n, bbox, center, extent, axis=(0, 1, 0), point=(90, 0, -12), r=5.0, area=80.0):
+        f = F(n, "Cylinder", list(center), list(extent), area)
+        return {**f, "axis": list(axis), "axis_point": list(point), "radius_mm": r, "bbox_mm": list(bbox)}
+    lower = piece(5, (85, -6, -17, 95, 6, -12), (90, 0, -14.1), (10, 12, 5))
+    upper = piece(7, (85, -6, -12, 95, 6, -7), (90, 0, -9.9), (10, 12, 5))
+    merged, members = merge_bores([lower, upper])
+    check("two halves with the same axis and radius become one entry",
+          len(merged) == 1 and members == {5: [5, 7]}, merged)
+    m = merged[0]
+    check("the entry has the summed area, the whole bounding box and its pieces",
+          m["face"] == 5 and m["area_mm2"] == 160.0 and m["extent_mm"] == [10.0, 12.0, 10.0]
+          and m["pieces"] == [5, 7], m)
+    check("its centre is the area-weighted mean", abs(m["center_mm"][2] + 12.0) < 0.05, m["center_mm"])
+    far_end = (85, -6, -12, 95, 6, -7)
+    check("a different radius is not joined",
+          len(merge_bores([lower, piece(8, far_end, (90, 0, -9.9), (10, 12, 5), r=3.0)])[0]) == 2)
+    check("a parallel axis that is offset is not joined",
+          len(merge_bores([lower, piece(9, far_end, (90, 0, -9.9), (10, 12, 5), point=(90, 0, -20))])[0]) == 2)
+    check("a crossing axis is not joined",
+          len(merge_bores([lower, piece(10, far_end, (90, 0, -9.9), (10, 12, 5), axis=(1, 0, 0))])[0]) == 2)
+    check("the direction of the axis does not matter",
+          same_bore(lower, piece(12, far_end, (90, 0, -9.9), (10, 12, 5), axis=(0, -1, 0))))
+    chained = merge_bores([lower, piece(11, (85, 6, -17, 95, 18, -7), (90, 12, -12), (10, 12, 10))])
+    check("pieces end to end on one axis are joined, and their lengths add up",
+          len(chained[0]) == 1 and chained[0][0]["extent_mm"] == [10.0, 24.0, 10.0], chained[0])
+    check("faces without axis data are never joined", len(merge_bores(FACES[:4])[0]) == 4 and not merge_bores(FACES)[1])
+    check("a face number inside a joined bore stands for the whole bore",
+          expand([5], members) == [5, 7] and expand([1], members) == [1] and representatives(members) == {5: 5, 7: 5})
+    check("the table says the entry is one hole and hides the other piece",
+          "CAD faces 5+7" in face_table(merged) and "face 7:" not in face_table(merged), face_table(merged))
+    SPLIT = FACES[:4] + [lower, F(6, "Plane", [0, 0, -35], [0, 60, 70]), upper]
+    out, calls = run([answer(load=(5,))], faces=SPLIT)
+    check("choosing the entry loads both pieces",
+          out["status"] == "success" and calls[0][0][3] == [5, 7] and out["choice"]["load_faces"] == [5, 7], out)
+    check("the agent never sees the second piece", "CAD faces 5+7" in seen[0][1]["content"]
+          and "face 7:" not in seen[0][1]["content"], seen[0][1]["content"])
+    out, calls = run([answer(load=(5, 7))], faces=SPLIT)
+    check("naming both pieces is not a duplicate",
+          out["status"] == "success" and calls[0][0][3] == [5, 7] and out["attempts"][0]["agent_said"]["load"] == [5, 7], out)
+    out, calls = run([answer(load=(7,))], faces=SPLIT)
+    check("naming only the hidden piece still chooses the bore", out["status"] == "success"
+          and calls[0][0][3] == [5, 7], out)
     check("setup calls are in the ledger under the design",
           any(r["role"] == "setup" and r["design_id"] == "offline1" for r in ledger.rows()))
     llm._send_anthropic, llm._send_openai = real
@@ -310,6 +402,7 @@ if __name__ == "__main__":
     p = sub.add_parser("show"); p.add_argument("family", choices=list(VARIANTS)); p.set_defaults(fn=cmd_show)
     p = sub.add_parser("score"); p.add_argument("family", nargs="*"); p.add_argument("-n", type=int, default=3)
     p.set_defaults(fn=cmd_score)
+    b = sub.add_parser("bores"); b.add_argument("step"); b.set_defaults(fn=cmd_bores)
     q = sub.add_parser("part"); q.add_argument("family", choices=list(VARIANTS)); q.add_argument("step")
     q.set_defaults(fn=cmd_part)
     for s in (p, q):

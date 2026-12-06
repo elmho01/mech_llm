@@ -7,10 +7,11 @@ failed solve goes back to the LLM with the error.
 The agent chooses face numbers only. The force, material, blocked directions and
 mesh fidelity come from the job spec. It never sees an answer key.
 """
-import json, os, pathlib, time
+import json, math, os, pathlib, time
 
 import ledger, llm
 import visualize
+from bores import expand, merge_bores, representatives
 from faces import describe_faces
 from schemas import Strict
 from sim_job import run_simulation
@@ -18,6 +19,8 @@ from sim_job import run_simulation
 SIZE_TOL_MM = 0.6      # a declared hole diameter against a face's extent
 TWIN_TOL_MM = 0.2      # two cylinder faces this close in size count as alike
 MAX_FACES = 300        # more than this will not fit the local model's context
+LONG_BORE_RATIO = 4.0  # a chosen hole longer than this many diameters is queried
+FAR_FACTOR = 2.5       # a support farther than this many typical spacings from the others is queried
 
 SYSTEM = """You set up a static finite element analysis of one part. From the face table,
 choose the faces that are held fixed (support) and the faces the force acts on (load).
@@ -63,8 +66,14 @@ class SetupChoice(Strict):
 
 # ---------------- prompt ----------------
 def face_table(faces):
-    return "\n".join(f"face {f['face']}: {f['type']}, area {f['area_mm2']}, "
-                     f"center {f['center_mm']}, extent {f['extent_mm']}" for f in faces)
+    def line(f):
+        text = (f"face {f['face']}: {f['type']}, area {f['area_mm2']}, "
+                f"center {f['center_mm']}, extent {f['extent_mm']}")
+        if f.get("pieces"):         # a bore the CAD file stores in several faces, shown as one
+            text += (f" (one hole, stored as CAD faces {'+'.join(map(str, f['pieces']))}; "
+                     f"choosing {f['face']} chooses all of them)")
+        return text
+    return "\n".join(line(f) for f in faces)
 
 
 def user_prompt(job, faces):
@@ -120,6 +129,90 @@ def unpicked_twins(choice, faces):
                   and any(all(abs(a - b) <= TWIN_TOL_MM for a, b in zip(size(f), s)) for s in chosen))
 
 
+def unpicked_pieces(choice, faces):
+    """Cylinder faces the agent left out that sit against a chosen cylinder: closer than its
+    longest side. A sign that a bore the CAD split into two faces was only half picked."""
+    picked = set(choice.support.faces) | set(choice.load.faces)
+    chosen = [f for f in faces if f["face"] in picked and f["type"] == "Cylinder"]
+    return sorted(f["face"] for f in faces
+                  if f["face"] not in picked and f["type"] == "Cylinder"
+                  and any(math.dist(f["center_mm"], c["center_mm"]) <= max(c["extent_mm"]) for c in chosen))
+
+
+def long_bores(choice, faces):
+    """Chosen holes much longer than they are wide: a hole through the whole part, not one in a flange."""
+    by_id = {f["face"]: f for f in faces}
+    out = set()
+    for role in ("support", "load"):
+        g = getattr(choice, role)
+        if g.face_type != "Cylinder" or g.diameter_mm is None:
+            continue
+        out |= {n for n in g.faces if n in by_id and by_id[n]["type"] == "Cylinder"
+                and max(by_id[n]["extent_mm"]) > LONG_BORE_RATIO * g.diameter_mm}
+    return sorted(out)
+
+
+def far_supports(choice, faces):
+    """Support holes much farther from the other support holes than those are from each other.
+    Faces that sit against each other (two halves of one bore) count as one hole. Needs three
+    holes, and is skipped when the supports are not holes."""
+    if choice.support.face_type != "Cylinder":
+        return []
+    by_id = {f["face"]: f for f in faces}
+    groups = []
+    for n in sorted(set(choice.support.faces) & set(by_id)):
+        f = by_id[n]
+        for g in groups:
+            ref = by_id[g[0]]
+            if math.dist(f["center_mm"], ref["center_mm"]) <= max(max(f["extent_mm"]), max(ref["extent_mm"])):
+                g.append(n)
+                break
+        else:
+            groups.append([n])
+    if len(groups) < 3:
+        return []
+    centre = [[sum(by_id[n]["center_mm"][k] for n in g) / len(g) for k in range(3)] for g in groups]
+    near = [min(math.dist(centre[i], centre[j]) for j in range(len(groups)) if j != i)
+            for i in range(len(groups))]
+    out = []
+    for i, g in enumerate(groups):
+        rest = sorted(v for j, v in enumerate(near) if j != i)
+        if rest[len(rest) // 2] > 0 and near[i] > FAR_FACTOR * rest[len(rest) // 2]:
+            out += g
+    return sorted(out)
+
+
+def find_doubts(choice, faces):
+    """Things worth asking about once. None of them is proof that the choice is wrong."""
+    found = {"unpicked": sorted(set(unpicked_twins(choice, faces)) | set(unpicked_pieces(choice, faces))),
+             "long": long_bores(choice, faces), "far": far_supports(choice, faces)}
+    return {k: v for k, v in found.items() if v}
+
+
+def doubt_message(doubts):
+    parts = []
+    if "unpicked" in doubts:
+        parts.append(f"Faces {doubts['unpicked']} are cylinders that look like part of an interface you "
+                     "chose (the same size, or touching a chosen face, for example the other half of a "
+                     "bore that the CAD split into two faces), and you left them out. If they belong to "
+                     "the interface, include them.")
+    if "long" in doubts:
+        parts.append(f"Faces {doubts['long']} are holes much longer than their diameter. A bolted or "
+                     "pinned hole normally sits in a thin flange, so check that these are the interface "
+                     "and not a hole running through the whole part.")
+    if "far" in doubts:
+        parts.append(f"Support faces {doubts['far']} are far from the other support faces. Check that "
+                     "they belong to the same mounting interface.")
+    return "\n".join(parts) + "\nIf your answer is already right, repeat it. Otherwise return the complete corrected JSON object."
+
+
+def doubt_warnings(doubts):
+    names = {"unpicked": "cylinder faces {} look like part of a chosen interface but are unused",
+             "long": "chosen holes {} are much longer than their diameter",
+             "far": "support faces {} are far from the other supports"}
+    return [names[k].format(v) for k, v in doubts.items()]
+
+
 def fixable_by_setup(sim):
     """Could a different face choice cure this simulation failure?"""
     stage, error = sim.get("stage"), str(sim.get("error"))
@@ -139,7 +232,8 @@ def run_setup(job, step_path, cad_volume_mm3, workdir=None, max_attempts=3, prof
     """Choose faces for one STEP file and simulate it.
 
     max_attempts counts the LLM's answers, repairs included. A request to double-check
-    (missing interface, or look-alike holes left out) adds one answer, once each, and is
+    (missing interface, or doubts about the choice: look-alike or touching holes left out, holes
+    much longer than wide, a support far from the others) adds one answer, once each, and is
     skipped when max_attempts is 1, which therefore means no feedback of any kind.
 
     Returns {"design_id", "status", "reason", "stage", "error", "choice", "attempts",
@@ -149,6 +243,10 @@ def run_setup(job, step_path, cad_volume_mm3, workdir=None, max_attempts=3, prof
 
     view: also draw the part and every face choice to workdir/view.png, returned as
     "view_path". Defaults to on when the environment has MECH_LLM_VIEWS=1.
+
+    Bores: cylinder faces with the same axis and radius are one hole stored in several CAD faces
+    (bores.py). The agent sees one entry per hole, naming any piece stands for the whole hole,
+    and the faces sent to the solver, and kept in "choice", are every piece.
     """
     step = pathlib.Path(step_path)
     workdir = pathlib.Path(workdir) if workdir else step.parent / f"{step.stem}_setup"
@@ -183,7 +281,8 @@ def run_setup(job, step_path, cad_volume_mm3, workdir=None, max_attempts=3, prof
         table = list_faces(step)
         if not table["ok"]:
             return finish("failed", "faces", table["error"], stage="faces")
-        faces = table["faces"]
+        faces, members = merge_bores(table["faces"])    # a split bore is one entry
+        rep = representatives(members)
         if len(faces) > MAX_FACES:
             return finish("failed", "faces", f"{len(faces)} faces, more than the limit of {MAX_FACES}",
                           stage="faces")
@@ -222,8 +321,16 @@ def run_setup(job, step_path, cad_volume_mm3, workdir=None, max_attempts=3, prof
                 last = ("invalid_choice", f"reply is not in the required form: {str(e)[:1000]}", "setup", None)
                 say(f"That reply could not be read: {str(e)[:500]}\nReturn only the JSON object.")
                 continue
-            row.update(support_faces=sorted(choice.support.faces),
-                       load_faces=sorted(choice.load.faces),
+            if rep:      # the agent may name any piece of a joined bore; it stands for the whole bore
+                said = {"support": sorted(choice.support.faces), "load": sorted(choice.load.faces)}
+                choice = choice.model_copy(update={
+                    role: getattr(choice, role).model_copy(
+                        update={"faces": sorted({rep.get(n, n) for n in getattr(choice, role).faces})})
+                    for role in ("support", "load")})
+                if said != {"support": choice.support.faces, "load": choice.load.faces}:
+                    row["agent_said"] = said
+            row.update(support_faces=expand(choice.support.faces, members),
+                       load_faces=expand(choice.load.faces, members),
                        missing=choice.missing, note=choice.note)
 
             if choice.missing and not (choice.support.faces and choice.load.faces):
@@ -246,23 +353,21 @@ def run_setup(job, step_path, cad_volume_mm3, workdir=None, max_attempts=3, prof
                     + "\nReturn the complete corrected JSON object.")
                 continue
 
-            twins = unpicked_twins(choice, faces)
-            if twins and double_check("twins"):
-                asked.add("twins")
+            doubts = find_doubts(choice, faces)
+            if doubts and double_check("doubts"):
+                asked.add("doubts")
                 budget += 1
-                row.update(outcome="queried", problems=[f"unpicked faces alike: {twins}"])
-                say(f"Faces {twins} are cylinders of the same size as faces you chose, and you left them "
-                    "out. If they belong to the same interface, include them. Otherwise repeat your answer.")
+                row.update(outcome="queried", problems=[f"{k}: {v}" for k, v in doubts.items()])
+                say(doubt_message(doubts))
                 continue
 
-            picked = {"support_faces": sorted(choice.support.faces),
-                      "load_faces": sorted(choice.load.faces)}
+            picked = {"support_faces": expand(choice.support.faces, members),
+                      "load_faces": expand(choice.load.faces, members)}
             out["choice"] = picked
             out["warnings"] = []
             if choice.missing:
                 out["warnings"].append("setup agent also reported missing: " + "; ".join(choice.missing))
-            if twins:
-                out["warnings"].append(f"cylinder faces {twins} match the size of chosen faces but are unused")
+            out["warnings"] += doubt_warnings(doubts)
             if not solve:
                 row["outcome"] = "accepted"
                 return finish("success")

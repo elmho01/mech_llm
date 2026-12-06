@@ -21,6 +21,33 @@ MATERIALS = {
 }
 REQUIRED_MATERIAL_KEYS = {"E_mpa", "nu", "density_t_mm3", "yield_mpa"}
 
+# Stress next to a held face is not used for the safety factor (it is a singularity). The
+# distance ignored is, unless given, SINGULAR_FACTOR times the radius of the largest support
+# hole, and SINGULAR_DEFAULT_MM when no support face is a hole. The factor is a starting value
+# that has not been checked against the reference parts.
+SINGULAR_FACTOR = 1.5
+SINGULAR_DEFAULT_MM = 3.0
+
+
+def hole_diameter_mm(face):
+    """Diameter of a cylinder face: twice its fitted radius when the face lister gave one, else
+    the mean of the two bounding-box extents closest in size (a face that is only part of a
+    bore can give too small a value this way)."""
+    if face.get("radius_mm"):
+        return 2 * face["radius_mm"]
+    e = sorted(face["extent_mm"])
+    a, b = min(((e[0], e[1]), (e[1], e[2])), key=lambda p: p[1] - p[0])
+    return (a + b) / 2
+
+
+def auto_singular_radius(faces, support_faces, factor=SINGULAR_FACTOR):
+    """(radius in mm, basis) with basis "hole" or "default"."""
+    chosen = set(support_faces)
+    d = [hole_diameter_mm(f) for f in faces if f["face"] in chosen and f["type"] == "Cylinder"]
+    if not d:
+        return SINGULAR_DEFAULT_MM, "default"
+    return round(factor * max(d) / 2, 3), "hole"
+
 
 def _finish(record, workdir):
     # Save the record next to the design's files, like repair_loop does,
@@ -45,7 +72,9 @@ def run_simulation(
     fidelity="coarse",          # "coarse", "medium" or "fine"
     workdir=None,               # output folder; default sits next to the STEP file
     timeout_s=120,              # time limit for each stage
-    singular_radius_mm=3.0,     # stress closer than this to a support is not used for safety factor
+    singular_radius_mm=None,    # stress closer than this to a support is not used for safety factor;
+                                # None: singular_factor x the largest support hole radius, else 3 mm
+    singular_factor=SINGULAR_FACTOR,
 ):
     step = pathlib.Path(step_path)
     workdir = pathlib.Path(workdir) if workdir else step.parent / f"{step.stem}_sim"
@@ -60,11 +89,13 @@ def run_simulation(
                    "load_faces": list(load_faces or []),
                    "load_force_n": list(load_force_n or []),
                    "support_dofs": list(support_dofs), "material": material,
-                   "fidelity": fidelity, "singular_radius_mm": singular_radius_mm},
+                   "fidelity": fidelity, "singular_radius_mm": singular_radius_mm,
+                   "singular_radius_basis": "given" if singular_radius_mm is not None else None},
         "mesh": None,
         "solver_status": "not_run",
         "metrics": {"mass_t": None, "max_disp_mm": None, "stiffness_n_per_mm": None,
-                    "peak_stress_mpa": None, "design_stress_mpa": None, "safety_factor": None},
+                    "peak_stress_mpa": None, "design_stress_mpa": None, "safety_factor": None,
+                    "singular_radius_mm": None},
         "warnings": [],
         "cost": {"mesh_s": None},
     }
@@ -99,6 +130,14 @@ def run_simulation(
     both = set(support_faces) & set(load_faces)
     if both:
         return _fail(record, workdir, "inputs", f"faces {sorted(both)} are listed as both support and load")
+
+    # The radius is settled now, from the support faces, and recorded with its basis.
+    if singular_radius_mm is None:
+        singular_radius_mm, basis = auto_singular_radius(f["faces"], support_faces, singular_factor)
+    else:
+        basis = "given"
+    record["inputs"].update(singular_radius_mm=singular_radius_mm, singular_radius_basis=basis)
+    record["metrics"]["singular_radius_mm"] = singular_radius_mm
 
     # --- Stage 1: mesh
     r = mesh(step, workdir / "mesh.msh", fidelity=fidelity,

@@ -10,7 +10,7 @@ brief ─► LLM ─► CadQuery script ─► build + geometry gate ─► STEP
 STEP ─► face table ─► mesh (Gmsh) ─► input deck ─► solve (ccx) ─► metrics
 ```
 
-The two halves are not yet connected. The design loop stops at a valid STEP file, and `run_simulation()` is called separately with support and load faces that you choose.
+`run_job()` in `pipeline.py` joins the two halves: job spec in, result record out, with the setup agent choosing the faces. The pieces can still be called on their own: `run_design()` stops at a valid STEP file, and `run_simulation()` takes support and load faces that you choose.
 
 **Units:** mm, N, MPa. Density is in t/mm³, so mass is in tonnes.
 
@@ -147,6 +147,8 @@ The main entry point. It checks the inputs, lists the faces, meshes, writes the 
 | `fidelity` | `"coarse"` | `coarse`, `medium` or `fine` |
 | `workdir` | `<step name>_sim/` | Output folder, by default next to the STEP file |
 | `timeout_s` | `120` | Limit for each of the mesh, input deck and solve stages (face listing uses 60) |
+| `singular_radius_mm` | `None` | Stress closer than this to a support node is left out of the safety factor. `None` uses `singular_factor` times the radius of the largest support hole, and 3 mm when no support face is a hole. The value used and its basis (`hole`, `default` or `given`) are in `inputs` and in `metrics.singular_radius_mm` |
+| `singular_factor` | `1.5` | Multiplier for the automatic radius. A starting value, not yet checked against the reference parts |
 
 It returns a record and saves it as `sim_record.json`:
 
@@ -171,7 +173,7 @@ Bad inputs and stage failures that the tools detect come back as a `failed` reco
 
 ### `describe_faces(step_path, timeout_s=60)` in `faces.py`
 
-Returns `{"ok": True, "faces": [...]}`. Each face has `face` (the number used for supports and loads), `type`, `area_mm2`, `center_mm` and `extent_mm`. Face numbers belong to one geometry, so list them again for every new part. On failure the result is `{"ok": False, "error": ...}`.
+Returns `{"ok": True, "faces": [...]}`. Each face has `face` (the number used for supports and loads), `type`, `area_mm2`, `center_mm` and `extent_mm`. Each cylinder face also has `axis`, `axis_point`, `radius_mm` and `bbox_mm`, fitted from sample points and surface normals (left out when the fit fails, for example on a very narrow arc). Face numbers belong to one geometry, so list them again for every new part. On failure the result is `{"ok": False, "error": ...}`.
 
 ### `mesh(step_path, msh_path, fidelity="coarse", size_floor=0.5, timeout_s=60, cad_volume_mm3=None, vol_tol=0.01, sicn_floor=0.05)` in `mesh_tool.py`
 
@@ -226,8 +228,10 @@ The LLM in the `setup` role picks support and load faces from the face table. Th
 | Step | What happens |
 |---|---|
 | Code check | Faces exist, no face is both support and load, face type and hole diameter agree with what the model says the interface is. Rejections are fed back |
-| Double-check | Asked once each: a reported missing interface, or unpicked cylinders the same size as picked ones |
+| Double-check | Asked once each: a reported missing interface, and one combined question about doubts: unpicked cylinders the same size as picked ones or touching them (for example the other half of a split bore), holes much longer than wide (over 4 diameters), a support far from the other supports (needs three holes). None of these is proof, and a repeated answer is accepted with a warning |
 | Solve repair | A failure in the input deck, solver or equilibrium check goes back to the model. Mesh and face-listing failures and timeouts do not |
+
+**Split bores.** The CAD file can store one hole's wall as several faces (two halves, or pieces end to end). `bores.py` joins cylinder faces that share an axis line (within 0.8 degrees and 0.1 mm) and a radius (within 0.05 mm), using the fitted values from the face lister. The setup agent sees one entry per hole, with the lowest face number and a note that it is stored as several CAD faces, and the area, centre and extent of the whole hole. Naming any piece, or several, counts as choosing the hole. `choice`, the attempt rows and the solver get every piece, and a row's `agent_said` shows what the agent named when that differs. A face without the fitted values is never joined. `python step5_test.py bores part.step` prints the fits and the joined bores for a STEP file.
 
 `max_attempts=3` limits the model's answers (a double-check adds one); `max_attempts=1` turns all feedback off. The returned `sim` fits `result_from_records()`, and a record is saved as `setup_record.json`. `setup_agent.py` does not read any answer key. For now, `step5_test.py` scores its choices against the temporary test keys in `briefs.json`.
 
@@ -286,7 +290,8 @@ Displacement is within about 1% of beam theory at all three levels. Peak stress 
 
 - **Generated code is not sandboxed.** `cad_harness.py` executes model-written Python with your user permissions. The subprocess and timeout do not restrict file or network access.
 - **Only support singularities are excluded from the safety factor.** Sharp inside corners still raise the design stress with refinement; `check_convergence()` flags this. A real weak spot within `singular_radius_mm` of a support is not counted.
-- **Face selection is not yet in the design loop.** `run_setup()` chooses faces for a STEP file you pass in; joining it to design generation is the next step.
+- **Supports are modelled stiffer than a real bolt.** The setup prompt tells the agent to treat bolted or pinned holes as their whole bore faces, which are fixed or loaded over the full surface. Deflection comes out low, and face scores were measured with that hint in the prompt.
+- **The singularity radius is a starting value.** The automatic radius (1.5 times the support hole radius) has not been checked against the reference parts.
 - **Analysis scope is narrow:** linear static, one material, one total force vector, and the same blocked directions on all support faces.
 - **The mesh-convergence check is not automatic.** `run_simulation()` also runs the solver on one thread, with no argument to change it.
 
@@ -313,3 +318,25 @@ sandbox.ipynb      development tests and experiments
 Modelfile          Ollama model definition
 runs/              output (git-ignored)
 ```
+
+## Pipeline: one job spec to one result record
+
+### `run_job(job, workdir="runs/jobs", cancel=None, profile=None, setup_attempts=3, job_attempts=2, start_at="design", view=None, parent_context=None, sim_timeout_s=300)` in `pipeline.py`
+
+Runs design, setup and simulation for one `JobSpec` and always returns a `ResultRecord` (status `success`, `failed` or `cancelled`). An exception anywhere becomes a failed record with reason `exception`; Ctrl-C is not caught.
+
+| Stage | What runs | Failure `reason` |
+|---|---|---|
+| `design` | `run_design()` with `job.attempt_budget` Builder attempts | last attempt's error class, or `builder_length` when the reply hit the context limit |
+| `setup` / `faces` | `run_setup()`: face table, face choice, code check | `faces`, `interface_missing`, `invalid_choice`, `repeated_choice`, `llm_error` |
+| `mesh`, `inp`, `solve`, `results` | `run_simulation()`, inside the setup agent's repair loop | `simulation`; `stage` names where it stopped |
+
+- Force, material, `support_dofs`, `fidelity` and `seed` come from the job spec. The pipeline does not compare results with the limits; that is the scoring step.
+- **Retry.** If setup fails because a face for a required interface is missing (`interface_missing`), the face list failed (`faces`) or the mesh failed, the previous script and the failure are sent back to the Builder and the job runs again from design, like the CAD repair loop. `job_attempts` is the number of designs (default 2; 1 turns it off). A confused setup agent, a solver or model error and any timeout are not retried this way.
+- **Cancel.** `cancel` is a `threading.Event`, or a function returning a falsy value, `True` or a reason string. It is checked before design, before setup and before every mesh-and-solve, so a stage that has started finishes. A cancelled record has `status="cancelled"`, `stage` is the stage that did not start, and `resume_at` is the stage before it. `run_job(job, start_at=record.resume_at)` goes back to that stage: `"design"` makes a new design, `"setup"` redoes the setup on the newest saved design. Use the same `workdir` and run from the same folder.
+- `view`: draws `setup/view.png`; the path is stored in the record as `view_path`. A failed drawing never changes the result.
+- `cost`: the ledger total for the `design_id`, over every call made under it (retries, redos and reruns included).
+- `seconds`: wall time of this call for `design`, `setup`, `simulate` and `total` (setup excludes the simulations it launched).
+- Files: `runs/jobs/<design_id>/` holds `job.json`, `result.json` and a `tryN/` folder per design with `tryN/<design_id>/` (`attemptK.py/.step`, `record.json`) and `tryN/setup/` (a setup redone on the same design is `setup_2`, `setup_3`, ...).
+
+`python step6_test.py offline` checks the stage joins, retry, cancel and failures with the real CAD, face lister and solver and a faked model. `python step6_test.py run CASE ...` (or `--all`) runs real models on the test briefs.

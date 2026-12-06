@@ -179,6 +179,7 @@ class Metrics(Strict):
     excluded_node_fraction: float | None = None
     safety_factor: float | None = None
     equilibrium_residual: float | None = None
+    singular_radius_mm: float | None = None    # distance from supports ignored for the safety factor
 
 
 class Cost(Strict):
@@ -193,7 +194,10 @@ class ResultRecord(Strict):
     design_id: str
     round: int
     status: Literal["success", "failed", "cancelled"]
-    stage: str                                 # last stage reached
+    stage: str                                 # last stage reached; for "cancelled", the stage that did not start
+    reason: str | None = None                  # short label for failures and cancels, for counting by type
+    resume_at: Literal["design", "setup"] | None = None   # cancelled only: the stage before the one that did not start
+    job_attempts: int = 0                      # designs made (or reused) by the pipeline call that wrote this record
     error: str | None = None                   # excerpt, at most 1500 characters
     attempts: int = 0
     step_path: str | None = None
@@ -204,7 +208,9 @@ class ResultRecord(Strict):
     solver_status: Literal["not_run", "failed", "finished"] = "not_run"
     metrics: Metrics = Field(default_factory=Metrics)
     warnings: list[str] = []
-    cost: Cost = Field(default_factory=Cost)
+    view_path: str | None = None               # picture of the supports and loads, if one was drawn
+    seconds: dict[str, float] = {}             # wall time of this pipeline call: design, setup, simulate, total
+    cost: Cost = Field(default_factory=Cost)   # ledger total for the design_id, all calls
 
     @model_validator(mode="after")
     def consistent(self):
@@ -217,20 +223,33 @@ class ResultRecord(Strict):
         return self
 
 
+def design_reason(design_rec: dict) -> str:
+    """Label for a failed design: the last attempt's error class, or builder_length when the
+    reply was cut off at the context limit."""
+    attempts = design_rec.get("attempts", [])
+    last = attempts[-1] if attempts else {}
+    if last.get("finish_reason") == "length":
+        return "builder_length"
+    return last.get("error_class") or "no_attempts"
+
+
 def result_from_records(job: JobSpec, design_rec: dict, sim_rec: dict | None = None,
-                        cost: dict | None = None) -> ResultRecord:
-    """Join the records of run_design() and run_simulation() into one result record."""
+                        cost: dict | None = None, view_path: str | None = None,
+                        reason: str | None = None) -> ResultRecord:
+    """Join the records of run_design() and run_simulation() into one result record.
+    reason: label for a failure; a failed design gets one from design_reason()."""
     attempts = design_rec.get("attempts", [])
     last = attempts[-1] if attempts else {}
     out = dict(design_id=job.design_id, round=job.round, attempts=len(attempts),
-               cost=Cost(**(cost or {})))
+               cost=Cost(**(cost or {})), view_path=view_path)
     if design_rec["status"] != "success":
-        return ResultRecord(status="failed", stage="design",
+        return ResultRecord(status="failed", stage="design", reason=reason or design_reason(design_rec),
                             error=str(last.get("error") or "no attempts")[-1500:], **out)
     out.update(step_path=design_rec["script_path"].removesuffix(".py") + ".step",
                step_sha=last.get("step_sha"))
     if sim_rec is None:
-        return ResultRecord(status="failed", stage="simulate", error="simulation not run", **out)
+        return ResultRecord(status="failed", stage="simulate", reason=reason or "simulation_not_run",
+                            error="simulation not run", **out)
 
     m = dict(sim_rec.get("metrics") or {})
     mass_t = m.pop("mass_t", None)
@@ -241,4 +260,5 @@ def result_from_records(job: JobSpec, design_rec: dict, sim_rec: dict | None = N
                metrics=Metrics(**m), warnings=sim_rec.get("warnings", []))
     ok = sim_rec["status"] == "success"
     return ResultRecord(status="success" if ok else "failed", stage=sim_rec.get("stage") or "simulate",
+                        reason=None if ok else (reason or "simulation"),
                         error=None if ok else str(sim_rec.get("error"))[-1500:], **out)
