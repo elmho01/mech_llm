@@ -21,7 +21,7 @@ Run all commands from the repository root. Output paths such as `runs/` are rela
 ```bash
 python3 -m venv cad-env
 source cad-env/bin/activate
-pip install cadquery gmsh numpy openai httpx
+pip install cadquery gmsh numpy openai httpx matplotlib
 pip install pandas ipython ipykernel      # only for sandbox.ipynb
 
 sudo apt install calculix-ccx             # provides the `ccx` command
@@ -217,6 +217,41 @@ A residual above `eq_tol` fails the run.
 
 Solves a part at coarse, medium and fine, and compares the last two levels (displacement within 2%, design stress within 7%). Stress that keeps climbing across all three meshes without its steps shrinking is also reported as not converged. See `step4_test.py` for cases with hand calculations.
 
+## Setup agent
+
+### `run_setup(job, step_path, cad_volume_mm3, ...)` in `setup_agent.py`
+
+The LLM in the `setup` role picks support and load faces from the face table. The force, material, blocked directions and fidelity come from the job spec.
+
+| Step | What happens |
+|---|---|
+| Code check | Faces exist, no face is both support and load, face type and hole diameter agree with what the model says the interface is. Rejections are fed back |
+| Double-check | Asked once each: a reported missing interface, or unpicked cylinders the same size as picked ones |
+| Solve repair | A failure in the input deck, solver or equilibrium check goes back to the model. Mesh and face-listing failures and timeouts do not |
+
+`max_attempts=3` limits the model's answers (a double-check adds one); `max_attempts=1` turns all feedback off. The returned `sim` fits `result_from_records()`, and a record is saved as `setup_record.json`. `setup_agent.py` does not read any answer key. For now, `step5_test.py` scores its choices against the temporary test keys in `briefs.json`.
+
+## Visualization
+
+`visualize.py` draws a part in four views with support faces in blue, loaded faces in red, face numbers and an arrow for the force direction. It does not show stress or deflection.
+
+```bash
+python visualize.py                       # every record under runs/
+python visualize.py some/folder --watch   # any folder, drawing new records as they appear
+python visualize.py part.step             # plain picture with face numbers
+python visualize.py part.step --support 1 --load 2 --force 0 0 -100
+```
+
+It reads `setup_record.json`, `sim_record.json` and design `record.json` files at any depth. A picture goes next to its record, or into `--out DIR`, and a scanned folder gets `views.html`.
+
+| Function | Purpose |
+|---|---|
+| `render(step_path, out_path, support_faces, load_faces, load_force_n, ...)` | Draws one part; returns `ok` with `path` or `error` |
+| `render_record(path, out_path=None)` | Draws from one record file |
+| `render_tree(root, out_dir=None, redo=False)` | Draws every record under a folder |
+
+In the pipeline, `run_setup(..., view=True)` or `MECH_LLM_VIEWS=1` saves `view.png` with each setup record and logs the drawing time in the ledger as `view`. A failed drawing does not change the result. Drawing runs in a subprocess (`harnesses/view_harness.py`).
+
 ## Shared infrastructure
 
 ### `run_harness(name, args, timeout_s=60)` in `runner.py`
@@ -251,7 +286,7 @@ Displacement is within about 1% of beam theory at all three levels. Peak stress 
 
 - **Generated code is not sandboxed.** `cad_harness.py` executes model-written Python with your user permissions. The subprocess and timeout do not restrict file or network access.
 - **Only support singularities are excluded from the safety factor.** Sharp inside corners still raise the design stress with refinement; `check_convergence()` flags this. A real weak spot within `singular_radius_mm` of a support is not counted.
-- **Face selection is manual.** Nothing yet chooses supports and loads from the brief.
+- **Face selection is not yet in the design loop.** `run_setup()` chooses faces for a STEP file you pass in; joining it to design generation is the next step.
 - **Analysis scope is narrow:** linear static, one material, one total force vector, and the same blocked directions on all support faces.
 - **The mesh-convergence check is not automatic.** `run_simulation()` also runs the solver on one thread, with no argument to change it.
 
@@ -269,6 +304,8 @@ inp_writer.py      CalculiX input deck
 solver.py          ccx runner
 results.py         result parsing and metrics
 sim_job.py         end-to-end simulation job and materials
+setup_agent.py     LLM face selection, code check and solve repair
+visualize.py       pictures of parts, supports, loads and force
 runner.py          subprocess harness runner
 run_config.py      run provenance
 harnesses/         scripts run in subprocesses
