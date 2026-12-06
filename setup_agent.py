@@ -221,8 +221,10 @@ def fixable_by_setup(sim):
 # ---------------- the loop ----------------
 def run_setup(job, step_path, cad_volume_mm3, workdir=None, max_attempts=3, profile=None,
               temperature=0.1, seed=None, solve=True, use_schema=True, timeout_s=300, view=None,
-              simulate=run_simulation, list_faces=describe_faces):
+              simulate=run_simulation, list_faces=describe_faces, hint=None):
     """Choose faces for one STEP file and simulate it.
+
+    hint: text added to the end of the first prompt, for a setup redone by a controller after a failure.
 
     max_attempts counts the LLM's answers, repairs included. A request to double-check
     (missing interface, or doubts about the choice: look-alike or touching holes left out, holes
@@ -276,7 +278,7 @@ def run_setup(job, step_path, cad_volume_mm3, workdir=None, max_attempts=3, prof
                           stage="faces")
 
         messages = [{"role": "system", "content": SYSTEM},
-                    {"role": "user", "content": user_prompt(job, faces)}]
+                    {"role": "user", "content": user_prompt(job, faces) + (f"\n\n{hint}" if hint else "")}]
         budget, k = max_attempts, 0
         asked, tried = set(), []
         last = ("invalid_choice", "no attempts", "setup", None)     # reason, error, stage, sim
