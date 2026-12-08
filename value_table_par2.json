@@ -1,0 +1,62 @@
+{
+ "_note": "Fixed values for the Tier 3 run settings, read by the static and rules-only controller modes. Starting values chosen by Claude for step 7, not tuned: change them freely, and write the table you used into the experiment record. claims: design and setup both use the GPU through Ollama, solve only CPU cores; with one GPU in capacity a design and a setup launch do not overlap. A solve reports no model tokens, so its local_tokens limit is only a margin.",
+ "settings": {
+  "design_attempts": 1,
+  "design_temperature": 0.4,
+  "seed": null,
+  "setup_attempts": 1,
+  "setup_temperature": 0.1,
+  "use_schema": true,
+  "view": true,
+  "timeout_s": 300,
+  "fidelity": "coarse",
+  "max_nodes": 500000,
+  "profile": null
+ },
+ "rerun": {
+  "design_temperature_step": 0.0,
+  "setup_temperature_step": 0.2
+ },
+ "rules": {
+  "rerun_cap": 2,
+  "design_token_cap": 150000
+ },
+ "parallel": {
+  "design": 2,
+  "setup": 2,
+  "solve": 3
+ },
+ "capacity": {
+  "gpus": 1
+ },
+ "claims": {
+  "design": {
+   "cpus": 1,
+   "gpus": 0.5
+  },
+  "setup": {
+   "cpus": 1,
+   "gpus": 0.5
+  },
+  "solve": {
+   "cpus": 1
+  }
+ },
+ "limits": {
+  "design": {
+   "local_tokens": 60000,
+   "cpu_hours": 0.25,
+   "gpu_hours": 0.25
+  },
+  "setup": {
+   "local_tokens": 30000,
+   "cpu_hours": 0.1,
+   "gpu_hours": 0.1
+  },
+  "solve": {
+   "local_tokens": 1000,
+   "cpu_hours": 0.5,
+   "gpu_hours": 0.01
+  }
+ }
+}

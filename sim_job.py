@@ -73,6 +73,7 @@ def run_simulation(
                                 # None: singular_factor x the largest support hole radius, else 3 mm
     singular_factor=SINGULAR_FACTOR,
     max_nodes=MAX_NODES,        # a mesh with more nodes is not solved (None: no limit)
+    solver_threads=1,           # CPU threads CalculiX may use (run_ccx n_cpus); counted as cores in the ledger
 ):
     step = pathlib.Path(step_path)
     workdir = pathlib.Path(workdir) if workdir else step.parent / f"{step.stem}_sim"
@@ -161,9 +162,9 @@ def run_simulation(
         record["warnings"].append(f"{moved:.1%} of the load moved off nodes shared with a support")
 
     # --- Stage 3: run the solver
-    s = run_ccx(workdir / "job.inp", timeout_s=timeout_s)
+    s = run_ccx(workdir / "job.inp", timeout_s=timeout_s, n_cpus=solver_threads)
     record["cost"]["solve_s"] = s.get("solve_s")
-    ledger.record_tool("solve", s.get("solve_s"), ok=s["ok"])
+    ledger.record_tool("solve", s.get("solve_s"), cores=solver_threads, ok=s["ok"])
     if not s["ok"]:
         record["solver_status"] = "failed"
         return _fail(record, workdir, "solve", s["error"])

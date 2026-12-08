@@ -1,0 +1,45 @@
+--- a/exec_campaign.py	2026-12-06 18:11:56.695872387 -0500
++++ b/exec_campaign.py	2026-12-06 18:11:57.476886713 -0500
+@@ -509,12 +509,12 @@
+             if self.ready and not self.started and not self.ended:
+                 self.started = True
+                 result.launch_requests += [self._request(st, "design") for st in self.designs.values()]
+-                self._event([f"started {d} on CAD creation" for d in self.designs])
++                self._event([f"queued {d} for CAD creation" for d in self.designs])
+             self._idle_check()
+         elif not self.started:
+             self.started = True
+             result.launch_requests += [self._request(st, "design") for st in self.designs.values()]
+-            self._event([f"started {d} on CAD creation" for d in self.designs])
++            self._event([f"queued {d} for CAD creation" for d in self.designs])
+         result.launch_requests += self.pending
+         self.pending = []
+         self.pending_ids = []
+@@ -1216,7 +1216,7 @@
+         nd = DesignState(job=job, parent=pid if mode == "from_parent" else None)
+         self.designs[new_id] = nd
+         self._queue(nd, "design", hint=hint, priority=prio, overrides=over)
+-        self._event(_parts(f"started {new_id} on CAD creation ({'a fix of ' + pid if mode == 'from_parent' else 'new variant'})",
++        self._event(_parts(f"queued {new_id} for CAD creation ({'a fix of ' + pid if mode == 'from_parent' else 'new variant'})",
+                            ("LLM: " + a["why"]) if a.get("why") else ""))
+         return None
+ 
+@@ -1322,6 +1322,9 @@
+         def call():
+             return fn(job, settings, wd, ctx["try_dir"], ctx["choice"], setup_dir=ctx["setup_dir"],
+                       view_path=ctx["view_path"], setup_warnings=ctx["setup_warnings"], **common)
++    if stage in ("design", "setup"):          # the GPU stages wait in AuCaM's queue: this is when one really begins
++        n = ctx.get("launch_no", 1)
++        run["event"](f"started {did} on {_sw(stage)}" + (f" (try {n})" if n > 1 else ""))
+     rec = await asyncio.to_thread(call)
+     # spend is reported once, after the stage returns (token spend is only known then)
+     await reporter.emit(
+@@ -1404,7 +1407,7 @@
+     board = board or CancelBoard()
+     controller = StageController(jobs, mode=mode, table=table, workdir=workdir, board=board, name=name,
+                                  spending=spending, echo=echo)
+-    _RUNS[name] = {"board": board, "run_id": name,
++    _RUNS[name] = {"board": board, "run_id": name, "event": controller._event,
+                    "fns": {"design": design_stage, "setup": setup_stage, "solve": solve_stage, **(fns or {})}}
+     try:
+         spec = build_spec(controller, table, name=name, policy_interval_s=policy_interval_s,

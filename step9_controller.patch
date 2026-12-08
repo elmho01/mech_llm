@@ -1,0 +1,2626 @@
+diff --git a/controller_llm.py b/controller_llm.py
+new file mode 100644
+index 0000000..be9a6e6
+--- /dev/null
++++ b/controller_llm.py
+@@ -0,0 +1,472 @@
++"""Step 9: the parts of the LLM controller that need no AuCaM.
++
++exec_campaign.StageController (modes "llm" and "mixed") calls these; nothing here imports AuCaM, reads a stage
++record or calls a model, so every function can be tested with plain dictionaries.
++
++  limits_from_job, brief_from_job     the limits and the brief the controller reads, from job.requirements
++  rank_rows, goal_count, is_flagged   Step 8 scoring over one row per design (best-fidelity result)
++  build_snapshot, snapshot_text       what the model reads at a decision point
++  SYSTEM_PROMPT, ReplyIn, StartIn     what the model is told and the shape of its answer
++  parse_reply, parse_start            the answer, as plain dictionaries, or an error text
++  validate_actions, legal_actions     which actions code will accept now (a pure function of `view`)
++  compose_hint, variant_hint          the hint texts: facts from code, the model adds only a short note
++
++A "row" is one design: {design_id, state, status ("success" when it has a solve result), fidelity, metrics (the
++ResultRecord metrics, field names as in schemas.Metrics), discarded, warnings (a count), parent}.
++
++A "view" is the state validation needs: {kind ("failure", "solve", "idle"), trigger (design_id or None), ended,
++n_designs, budget_left, caps {rerun_cap, refine_cap, design_token_cap, max_designs}, bounds, designs {design_id:
++{state, solved, discarded, terminal, deciding, inflight, has_design, has_choice, reruns, refines, local_tokens}}}.
++"""
++from __future__ import annotations
++
++import json
++import pathlib
++import re
++from typing import Literal, Optional
++
++from pydantic import BaseModel, ConfigDict, ValidationError
++
++import scoring as S
++
++CONFIG_PATH = pathlib.Path(__file__).parent / "scoring_config.json"
++MAX_ACTIONS = 4
++MAX_ADVICE = 400
++MAX_WHY = 200
++FIDELITY_RANK = {"coarse": 0, "medium": 1, "fine": 2}
++INT_SETTINGS = ("design_attempts", "setup_attempts", "seed", "max_nodes", "timeout_s", "solver_threads")
++UNITS = {"mass": "g", "displacement": "mm", "stiffness": "N/mm", "safety_factor": ""}
++
++# Starting values, not tuned. value_table.json "bounds" and "controller" and "goal" override them key by key.
++DEFAULT_BOUNDS = {
++    "design_attempts": [1, 2], "design_temperature": [0.0, 1.0],
++    "setup_attempts": [1, 2], "setup_temperature": [0.0, 1.0],
++    "seed": [0, 2147483647], "max_nodes": [50000, 600000], "timeout_s": [60, 600], "solver_threads": [1, 8],
++}
++DEFAULT_CONTROLLER = {
++    "decide_timeout_s": 45, "max_decisions": 60, "max_controller_usd": 0.5, "max_designs": 50,
++    "refine_cap": 2, "idle_cooldown_s": 60,
++    "mixed_routine": ["design:*", "setup:invalid_choice", "*:llm_error", "*:timeout"],
++}
++DEFAULT_GOAL = {"feasible_designs": 3}
++
++
++def clean(block):
++    """A value-table block without its _note style keys."""
++    return {k: v for k, v in (block or {}).items() if not str(k).startswith("_")}
++
++
++# ---------------- the brief and the limits ----------------
++def limits_from_job(job):
++    """The limits the controller scores against. Until Step 10 carries them in the job spec they come from the
++    requirements, so a hint cannot change them."""
++    r = job.requirements
++    return S.default_limits(max_displacement=r.max_disp_mm, max_mass=r.max_mass_g, min_safety_factor=r.min_safety_factor)
++
++
++def brief_from_job(job):
++    r = job.requirements
++    return {"material": r.material, "load_n": list(r.load), "max_disp_mm": r.max_disp_mm, "max_mass_g": r.max_mass_g,
++            "min_safety_factor": r.min_safety_factor, "priorities": r.priorities.model_dump()}
++
++
++def objectives_from_config(path=CONFIG_PATH):
++    """(objectives, Tchebycheff bounds) from scoring_config.json. The limits in that file are not used here."""
++    cfg = S.load_config(str(path))
++    return cfg.objectives, (cfg.bounds or None)
++
++
++# ---------------- the model's answer ----------------
++class SettingsIn(BaseModel):
++    model_config = ConfigDict(extra="forbid")
++    design_attempts: Optional[int] = None
++    design_temperature: Optional[float] = None
++    setup_attempts: Optional[int] = None
++    setup_temperature: Optional[float] = None
++    seed: Optional[int] = None
++    fidelity: Optional[Literal["coarse", "medium", "fine"]] = None
++    max_nodes: Optional[int] = None
++    timeout_s: Optional[int] = None
++    solver_threads: Optional[int] = None
++
++
++class ActionIn(BaseModel):
++    model_config = ConfigDict(extra="forbid")
++    action: Literal["keep", "rerun", "refine", "launch_variant", "cancel"]
++    design_id: Optional[str] = None       # keep, rerun, refine, cancel
++    parent_id: Optional[str] = None       # launch_variant: the design to fix (from_parent) or to copy the brief of (fresh)
++    mode: Optional[Literal["fresh", "from_parent"]] = None      # launch_variant
++    from_stage: Optional[Literal["design", "setup"]] = None     # rerun
++    advice: Optional[str] = None          # a short note for the next design or setup model call
++    settings: Optional[SettingsIn] = None
++    priority: Optional[Literal["high", "normal", "low"]] = None
++    why: str = ""
++
++
++class ReplyIn(BaseModel):
++    """The answer at a decision point. Sent as the response schema."""
++    model_config = ConfigDict(extra="forbid")
++    actions: list[ActionIn]
++
++
++class DefaultsIn(BaseModel):
++    model_config = ConfigDict(extra="forbid")
++    design: Optional[SettingsIn] = None
++    setup: Optional[SettingsIn] = None
++    solve: Optional[SettingsIn] = None
++
++
++class StartIn(BaseModel):
++    """The answer at the start of a campaign in llm mode: first-launch settings per stage."""
++    model_config = ConfigDict(extra="forbid")
++    defaults: DefaultsIn
++    why: str = ""
++
++
++SYSTEM_PROMPT = """You are the controller of an automated design-and-simulation campaign for mechanical parts. The operator fixed the problem: requirements, limits, checks and compute budget. You choose how the work goes on: which design to retry, refine, vary or discard, and with which run settings. You cannot change the requirements, the limits, the checks or the budget.
++
++How the campaign runs
++- A design goes through three launches: design (a local model writes a CadQuery script), setup (a local model picks the support and load faces), solve (mesh, CalculiX, metrics). Design and setup share one GPU and run one at a time. Solves run on CPU cores in parallel; a solve with solver_threads n claims n cores.
++- The campaign ends only when enough designs meet every limit (goal.feasible_designs_needed) or the compute budget runs out. There is no stop action. Unused compute is wasted: when a resource is idle, use it unless nothing worthwhile remains.
++- You are called at decision points: a stage failed, a solve finished, a resource went idle, or the campaign started. The routine next launch (design to setup to solve) happens without you.
++- Every design is ranked by its best-fidelity result. The fidelity is shown next to each score. Coarse numbers are provisional: a refine at a higher fidelity can change them.
++
++Reply with one JSON object {"actions": [...]}. At most 4 actions. An empty list means do nothing. Each action has "action" and "why" (one line, at most 200 characters). Use only the actions listed under "legal" in the state.
++- keep: design_id. The solve result stands (only right after that design's solve).
++- rerun: design_id, from_stage ("design" or "setup"), advice, optional settings. Retry a failed design. Code builds the retry text from the failure; "advice" (at most 400 characters) is one short note on what to do differently.
++- refine: design_id, optional settings (fidelity, max_nodes, timeout_s, solver_threads). Solve the same design and the same faces again. No model call. Use it to confirm a promising coarse result at a finer fidelity.
++- launch_variant: mode "fresh" or "from_parent", optional advice and settings. "fresh" tries a new variant: the same requirements, a new seed, no parent script; advice may steer the approach. "from_parent" (needs parent_id, a solved design) fixes an existing model: the Builder gets the parent's script, its limit gaps and your advice. Use it when a solved design misses a limit by a little.
++- cancel: design_id. Discard the design. A solved design keeps its result on record but is not ranked, refined or used as a parent.
++Optional on every launching action: priority "high", "normal" or "low", and settings inside "setting_bounds". Leave settings out to use the defaults.
++
++Reading the state
++- A stage "success" means the simulation ran, not that the design meets the limits. Check "limits_report" and "scores".
++- A wrong but legal face choice can still succeed. Warnings and setup doubts are reasons to distrust the metrics.
++- A rerun can recover by making a much simpler part. A repeated script or a repeated face choice is stopped by code.
++- The envelope and keep-out boxes are not checked by the simulation.
++- The spend of a stage that is still running is not known yet.
++- Estimates from earlier runs, not measured for this campaign: a coarse solve takes seconds to a minute; solved meshes up to about 175,000 nodes took about 150 s; meshes of 340,000 nodes and more were too big. A design call takes tens of seconds on the local model.
++
++Be economical: prefer a few well-chosen actions to many. Use "advice" for what the next attempt should do, never for the failing script itself."""
++
++
++# ---------------- parsing ----------------
++def _load_obj(text):
++    t = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S)
++    obj = json.loads(t[t.index("{"):t.rindex("}") + 1])
++    if not isinstance(obj, dict):
++        raise ValueError("not an object")
++    return obj
++
++
++def parse_reply(text):
++    """(raw actions, None) or (None, error). The actions are still plain dictionaries: validate_actions checks
++    each one on its own, so one bad action does not cost the others."""
++    try:
++        obj = _load_obj(text)
++    except ValueError:
++        return None, "the reply is not a JSON object"
++    raw = obj.get("actions")
++    if not isinstance(raw, list):
++        return None, "the reply has no actions list"
++    if len(raw) > MAX_ACTIONS:
++        return None, f"{len(raw)} actions, at most {MAX_ACTIONS}"
++    return raw, None
++
++
++def parse_start(text, bounds):
++    """(defaults {stage: settings dict}, note). A stage whose settings do not validate is left out of the defaults
++    and named in the note; unparsable text gives ({}, error)."""
++    try:
++        obj = _load_obj(text)
++    except ValueError:
++        return {}, "the reply is not a JSON object"
++    d = obj.get("defaults")
++    if not isinstance(d, dict):
++        return {}, "the reply has no defaults object"
++    out, notes = {}, []
++    for stage in ("design", "setup", "solve"):
++        if not d.get(stage):
++            continue
++        try:
++            s = SettingsIn.model_validate(d[stage]).model_dump(exclude_none=True)
++        except ValidationError as e:
++            notes.append(f"{stage}: {_one_line(e)}")
++            continue
++        bad = check_settings(s, bounds)
++        if bad:
++            notes.append(f"{stage}: " + "; ".join(bad))
++            continue
++        if s:
++            out[stage] = s
++    return out, ("; ".join(notes) or None)
++
++
++def _one_line(e):
++    return " ".join(str(e).split())[:200]
++
++
++# ---------------- validation ----------------
++def check_settings(s, bounds):
++    """Reasons a settings dict is not allowed; empty when it is."""
++    out = []
++    for k, v in s.items():
++        if k == "fidelity":
++            if v not in FIDELITY_RANK:
++                out.append(f"fidelity {v!r} is not coarse, medium or fine")
++            continue
++        if k not in bounds:
++            out.append(f"{k} cannot be set by the controller")
++            continue
++        lo, hi = bounds[k]
++        if k in INT_SETTINGS and (isinstance(v, bool) or not isinstance(v, int)):
++            out.append(f"{k} must be an integer")
++        elif not lo <= v <= hi:
++            out.append(f"{k}={v} is outside {lo} to {hi}")
++    return out
++
++
++def _reasons(a, view, variants_so_far=0):
++    """Why action `a` (a dict with action, design_id, parent_id, mode, from_stage) is not legal now. Empty: legal."""
++    caps, designs, kind = view["caps"], view["designs"], a["action"]
++    if view.get("ended"):
++        return ["the campaign has ended"]
++    out = []
++    if kind == "launch_variant":
++        mode, pid = a.get("mode"), a.get("parent_id")
++        if mode not in ("fresh", "from_parent"):
++            return ["launch_variant needs mode fresh or from_parent"]
++        if view["n_designs"] + variants_so_far >= caps["max_designs"]:
++            out.append(f"max_designs {caps['max_designs']} reached")
++        if not view["budget_left"]:
++            out.append("the compute budget cannot afford another launch")
++        parent = designs.get(pid) if pid else None
++        if mode == "from_parent":
++            if parent is None:
++                out.append(f"parent {pid!r} does not exist")
++            elif not parent["solved"] or parent["discarded"]:
++                out.append(f"parent {pid!r} is not a solved design that was kept")
++        elif pid is not None and parent is None:
++            out.append(f"design {pid!r} does not exist")
++        return out
++    did = a.get("design_id")
++    d = designs.get(did) if did else None
++    if d is None:
++        return [f"design {did!r} does not exist"]
++    trig = view["trigger"] == did
++    if kind == "keep":
++        if not (trig and view["kind"] == "solve"):
++            out.append("keep applies only to the design whose solve is being decided")
++    elif kind == "rerun":
++        stage = a.get("from_stage")
++        if not (trig and view["kind"] == "failure"):
++            out.append("rerun applies only to the design whose failure is being decided")
++        if stage not in ("design", "setup"):
++            out.append("rerun needs from_stage design or setup")
++        elif stage == "setup" and not d["has_design"]:
++            out.append("there is no valid design to set up again")
++        if d["reruns"] >= caps["rerun_cap"]:
++            out.append(f"rerun cap of {caps['rerun_cap']} reached")
++        if d["local_tokens"] > caps["design_token_cap"]:
++            out.append(f"design used {d['local_tokens']} local tokens, cap {caps['design_token_cap']}")
++        if not view["budget_left"]:
++            out.append("the compute budget cannot afford another launch")
++    elif kind == "refine":
++        if not d["solved"] or d["discarded"]:
++            out.append("refine needs a solved design that was not discarded")
++        elif not d["has_choice"]:
++            out.append("the design has no saved face choice")
++        if d["inflight"]:
++            out.append(f"a {d['inflight']} launch of this design is still running")
++        if d["deciding"] and not trig:
++            out.append("another decision is open on this design")
++        if d["refines"] >= caps["refine_cap"]:
++            out.append(f"refine cap of {caps['refine_cap']} reached")
++        if not view["budget_left"]:
++            out.append("the compute budget cannot afford another launch")
++    elif kind == "cancel":
++        if d["discarded"]:
++            out.append("the design is already discarded")
++        elif d["terminal"] and not d["solved"]:
++            out.append("the design has already finished without a solve")
++        if d["deciding"] and not trig:
++            out.append("another decision is open on this design")
++    return out
++
++
++def validate_actions(raw, view):
++    """(valid, rejected). valid: normalized action dicts (None fields removed), in order. rejected: {index,
++    action, reasons}. Each action is checked on its own; a design gets at most one action per reply."""
++    valid, rejected, seen, variants = [], [], set(), 0
++    for i, item in enumerate(raw):
++        try:
++            a = ActionIn.model_validate(item)
++        except ValidationError as e:
++            rejected.append({"index": i, "action": str(item)[:200], "reasons": [_one_line(e)]})
++            continue
++        d = a.model_dump(exclude_none=True)
++        reasons = []
++        if len(a.advice or "") > MAX_ADVICE:
++            reasons.append(f"advice is {len(a.advice)} characters, at most {MAX_ADVICE}")
++        if len(a.why) > MAX_WHY:
++            reasons.append(f"why is {len(a.why)} characters, at most {MAX_WHY}")
++        reasons += check_settings(d.get("settings") or {}, view["bounds"])
++        key = d.get("design_id") if d["action"] != "launch_variant" else None
++        if key is not None and key in seen:
++            reasons.append("a second action on the same design in one reply")
++        reasons += _reasons(d, view, variants)
++        if reasons:
++            rejected.append({"index": i, "action": d, "reasons": reasons})
++            continue
++        if key is not None:
++            seen.add(key)
++        if d["action"] == "launch_variant":
++            variants += 1
++        valid.append(d)
++    return valid, rejected
++
++
++def legal_actions(view):
++    """What code would accept now, for the snapshot: per design the legal actions, and the variant modes."""
++    out = {}
++    for did in view["designs"]:
++        kinds = []
++        for kind in ("keep", "refine", "cancel"):
++            if not _reasons({"action": kind, "design_id": did}, view):
++                kinds.append(kind)
++        for stage in ("design", "setup"):
++            if not _reasons({"action": "rerun", "design_id": did, "from_stage": stage}, view):
++                kinds.append(f"rerun(from_stage={stage})")
++        if kinds:
++            out[did] = kinds
++    variants = []
++    if not _reasons({"action": "launch_variant", "mode": "fresh"}, view):
++        variants.append("fresh")
++    parents = [d for d in view["designs"]
++               if not _reasons({"action": "launch_variant", "mode": "from_parent", "parent_id": d}, view)]
++    if parents:
++        variants.append({"from_parent": parents})
++    return {"designs": out, "launch_variant": variants}
++
++
++# ---------------- scoring ----------------
++def design_from_row(row):
++    return S.design_from_record({"design_id": row["design_id"], "status": row["status"],
++                                 "metrics": row.get("metrics") or {}, "fidelity": row.get("fidelity")})
++
++
++def rank_rows(rows, limits, objectives, tbounds=None):
++    """Step 8 scoring of every design that has a solve result and was not discarded."""
++    designs = [design_from_row(r) for r in rows if r.get("status") == "success" and not r.get("discarded")]
++    return S.score_designs(designs, objectives, limits, tbounds or None)
++
++
++def goal_count(rows, limits, objectives, tbounds=None):
++    """How many designs meet every limit."""
++    return sum(1 for e in rank_rows(rows, limits, objectives, tbounds).entries if e.feasible)
++
++
++def is_flagged(rows, design_id, limits, objectives, tbounds=None):
++    """A solve worth the LLM's attention: it misses a limit, has warnings, is unscored, or is on the best front."""
++    ranking = rank_rows(rows, limits, objectives, tbounds)
++    try:
++        e = ranking.get(design_id)
++    except KeyError:
++        return True
++    row = next((r for r in rows if r["design_id"] == design_id), {})
++    return (not e.scored) or (not e.feasible) or e.front == 0 or row.get("warnings", 0) > 0
++
++
++def limit_report(metrics, limits, fidelity=None):
++    """check_limits(...).as_dict() for one set of ResultRecord metrics, with the fidelity added."""
++    d = design_from_row({"design_id": "x", "status": "success", "metrics": metrics, "fidelity": fidelity})
++    rep = S.check_limits(d, limits).as_dict()
++    rep["fidelity"] = fidelity
++    return rep
++
++
++# ---------------- what the model reads ----------------
++def _round(x, nd=4):
++    if isinstance(x, float):
++        return round(x, nd)
++    if isinstance(x, dict):
++        return {k: _round(v, nd) for k, v in x.items()}
++    if isinstance(x, (list, tuple)):
++        return [_round(v, nd) for v in x]
++    return x
++
++
++def build_snapshot(*, kind, focus, rows, limits, objectives, tbounds, goal_k, budget, resources, legal, bounds, brief):
++    """The state at a decision point, as a plain dictionary (compact JSON is about 2,000 to 3,500 tokens).
++    kind: "failure", "solve" or "idle". focus: what the trigger is about (see StageController._focus)."""
++    ranking = rank_rows(rows, limits, objectives, tbounds)
++    shown = [lim.metric for lim in limits]
++    metrics = {r["design_id"]: design_from_row(r).metrics for r in rows}
++    scores = []
++    for e in ranking.entries:
++        if not e.scored:
++            continue
++        line = {"design": e.design_id, "fidelity": e.fidelity}
++        line.update({m: metrics[e.design_id].get(m) for m in shown})
++        line.update(feasible=e.feasible, violation=e.violation, front=e.front, tchebycheff=e.tchebycheff, rank=e.rank)
++        scores.append(line)
++    designs = [{"design": r["design_id"], "state": r["state"], "fidelity": r.get("fidelity"),
++                "parent": r.get("parent"), "discarded": r.get("discarded", False)} for r in rows]
++    feasible_now = sum(1 for e in ranking.entries if e.feasible)
++    return {"decision_point": kind, "brief": brief,
++            "goal": {"feasible_designs_needed": goal_k, "feasible_now": feasible_now},
++            "budget": budget, "resources": resources, "focus": focus, "designs": designs, "scores": scores,
++            "ideal_used": ranking.ideal, "nadir_used": ranking.nadir, "legal": legal, "setting_bounds": bounds}
++
++
++def build_start_snapshot(*, brief, limits, budget, resources, defaults, bounds, n_designs, goal_k):
++    return {"decision_point": "start", "brief": brief, "goal": {"feasible_designs_needed": goal_k},
++            "limits": [{"metric": l.metric, "kind": l.kind, "value": l.value} for l in limits],
++            "designs_to_launch": n_designs, "budget": budget, "resources": resources,
++            "table_defaults": defaults, "setting_bounds": bounds,
++            "reply": "Return {\"defaults\": {\"design\": {...}, \"setup\": {...}, \"solve\": {...}}, \"why\": \"...\"}. "
++                     "Include only the settings you want to change from table_defaults."}
++
++
++def snapshot_text(kind, snap):
++    return f"Decision point: {kind}\n" + json.dumps(_round(snap), separators=(",", ":"), default=str)
++
++
++# ---------------- hints ----------------
++def compose_hint(base, advice):
++    """The code-built hint plus the model's short note. None when both are empty."""
++    note = f"Controller note: {advice.strip()}" if advice and advice.strip() else None
++    return "\n\n".join(x for x in (base, note) if x) or None
++
++
++def limit_lines(report):
++    lines = []
++    for c in report["limits"]:
++        unit = UNITS.get(c["metric"], "")
++        if c["value"] is None:
++            lines.append(f"- {c['metric']}: no value")
++            continue
++        sense = "at most" if c["kind"] == "max" else "at least"
++        verdict = "met" if c["ok"] else f"not met, off by {c['excess']:.4g}"
++        lines.append(f"- {c['metric']} {c['value']:.4g} {unit}; limit {sense} {c['limit']:g}: {verdict}".replace(" ;", ";"))
++    return lines
++
++
++def variant_hint(mode, script, report, advice):
++    """The hint of a launch_variant design. fresh: only the advice (no parent script). from_parent: the parent's
++    script, its limits report and what to do."""
++    if mode == "fresh":
++        return compose_hint(None, advice)
++    base = "\n".join([
++        "Here is an existing design. It can be simulated but does not yet meet every requirement:",
++        "```python", script, "```",
++        f"Its simulation results against the limits ({report.get('fidelity') or 'coarse'} mesh):",
++        *limit_lines(report),
++        "Change the geometry to fix what is missing and keep what already passes. Return the complete corrected "
++        "script in a single python code block, following the original rules."])
++    return compose_hint(base, advice)
++
++
++def launch_signature(design_id, stage, settings, hint):
++    """Two launches with the same signature would repeat each other."""
++    return json.dumps([design_id, stage, settings, hint], sort_keys=True, default=str)
+diff --git a/exec_campaign.py b/exec_campaign.py
+index 37c0d65..2c9db0f 100644
+--- a/exec_campaign.py
++++ b/exec_campaign.py
+@@ -1,4 +1,4 @@
+-"""Step 7: an AuCaM execution campaign made of `design`, `setup` and `solve` stage workflows.
++"""Steps 7 and 9: an AuCaM execution campaign made of `design`, `setup` and `solve` stage workflows.
+ 
+     run = run_campaign_sync(jobs, mode="rules")        # jobs: list of schemas.JobSpec
+     run.results["ab12cd34"]                             # a schemas.ResultRecord, same shape as pipeline.run_job's
+@@ -11,18 +11,41 @@ record. On completion the controller reads the stage record and chooses the next
+ 
+   design success  -> `setup` (HIGH priority, so finished designs move on first)
+   setup success   -> `solve` (HIGH priority), unless the agent chose faces that already failed on this design
+-  solve success   -> the design is done
++  solve success   -> the design is done (static, rules); a decision point (llm, mixed)
+   any failure     -> static mode: the design ends with that failure.
+                      rules mode: rerun with a hint, or stop (see rules_action).
++                     llm, mixed: see below.
+ 
+ Setup and solve are separate workflows so that the controller sees the face choice before any solve and can act
+ on a failed solve without repeating the setup model call.
+ 
+ `run_job` (pipeline.py) is not used: it stays outside as the whole-job baseline.
+ 
+-Controller modes: "static" (launch only: fixed settings, no rerun, no cancel) and "rules" (the same, plus reruns
+-with a hint inside a rerun cap, and stops on repeated failure). "llm" and "mixed" are step 14 and raise
+-NotImplementedError. Every decision is logged with the snapshot it was made from, to <workdir>/decisions.jsonl.
++Controller modes
++  static   launch only: fixed settings, no rerun, no cancel.
++  rules    the same, plus reruns with a hint inside a rerun cap, and stops on repeated failure.
++  llm      step 9. A cloud model (role "controller") decides at every failure, every solve and whenever a resource
++           goes idle, and once at the start for the first-launch settings. Code builds the snapshot it reads,
++           validates each action it returns (controller_llm.validate_actions) and applies the valid ones.
++  mixed    step 9. Rules decide the first failure of a routine class (value table controller.mixed_routine) and
++           keep a solve that is not flagged; the model decides the rest; rules answer when it cannot.
++  static and rules behave exactly as in step 7 (the baselines stay valid).
++
++Actions of the model: keep, rerun, refine (solve again with other settings, no model call), launch_variant
++(fresh: a new try at the same brief; from_parent: a fix of a solved design), cancel (discard). There is no stop:
++in llm and mixed the campaign ends only when `goal.feasible_designs` designs meet every limit (requirements_met) or
++compute runs out, which is why both modes need a `spending` budget. A design that is still unfinished when compute
++runs out returns its best solve if it has one. If every design has finished, the goal is not met, budget remains
++and the model offers nothing, the campaign ends with end_reason "no_further_work".
++
++The model call runs on a worker thread; decide() collects the answer on a later poll, so the campaign never waits
++on the network. A call that is late, fails, is refused or is not valid JSON is dropped and replaced by a fallback:
++mixed takes the rules' action for a failure and keeps a solve; llm leaves the run unchanged (a failed design ends
++with its failure, a solved design is kept, an idle decision does nothing). Fallbacks are counted. All controller
++state is touched only on the event-loop thread.
++
++Every decision is logged with the snapshot it was made from, to <workdir>/decisions.jsonl; for a model call the
++full snapshot and reply are in <workdir>/controller/NNN_<kind>.json.
+ 
+ Cancel is between stages only, as in run_job: CancelBoard.cancel(design_id) or CancelBoard.stop() makes the next
+ stage of that design return a cancelled record before it starts any work. A stage already running is not
+@@ -30,9 +53,12 @@ interrupted (a thread, a subprocess or a model call cannot be stopped from async
+ 
+ Everything the controller chooses per launch comes from value_table.json (or the dict you pass as `table`).
+ """
+-import asyncio, contextlib, copy, json, os, pathlib, threading, time, uuid
++import asyncio, concurrent.futures, contextlib, copy, json, os, pathlib, threading, time, uuid
+ from dataclasses import dataclass, field
+ 
++import controller_llm as C
++import ledger
++import llm
+ from aucam import (CampaignBudget, CampaignController, CampaignManager, CampaignSpec, FIFOSchedulingPolicy,
+                    LaunchPriority, LaunchRequest, PolicyResult, WorkflowConfig, WorkflowReporter)
+ from pipeline import PREVIOUS, retry_prompt
+@@ -41,7 +67,8 @@ from stage_schemas import RunSettings, StageRecord
+ from stages import (design_hint, design_stage, finalize_result, length_hint, setup_hint, setup_stage, solve_stage)
+ 
+ TABLE_PATH = pathlib.Path(__file__).parent / "value_table.json"
+-MODES = ("static", "rules")
++MODES = ("static", "rules", "llm", "mixed")
++LLM_MODES = ("llm", "mixed")
+ STAGES = ("design", "setup", "solve")
+ RESULT_STAGE = {"design": "design", "setup": "setup", "solve": "simulate"}   # the stage names of a ResultRecord
+ 
+@@ -80,7 +107,9 @@ def asyncflow_dir(path):
+ 
+ 
+ def load_table(table=None):
+-    """The value table: None for value_table.json, a path, or a dict (copied). Checks the run settings."""
++    """The value table: None for value_table.json, a path, or a dict (copied). Checks the run settings. The
++    step 9 blocks (bounds, controller, goal) are optional: a table without them gets the defaults of
++    controller_llm, and a table with them is merged over those key by key."""
+     if table is None:
+         table = TABLE_PATH
+     if not isinstance(table, dict):
+@@ -94,6 +123,9 @@ def load_table(table=None):
+         missing = [s for s in STAGES if s not in table[key]]
+         if missing:
+             raise ValueError(f"value table {key!r} has no entry for {missing}")
++    table["bounds"] = {**copy.deepcopy(C.DEFAULT_BOUNDS), **C.clean(table.get("bounds"))}
++    table["controller"] = {**copy.deepcopy(C.DEFAULT_CONTROLLER), **C.clean(table.get("controller"))}
++    table["goal"] = {**C.DEFAULT_GOAL, **C.clean(table.get("goal"))}
+     return table
+ 
+ 
+@@ -125,7 +157,7 @@ class CancelBoard:
+ # ---------------- decisions ----------------
+ @dataclass
+ class Action:
+-    kind: str                  # next, rerun, stop, done
++    kind: str                  # next, rerun, stop, done (and in the llm log: none, defaults)
+     stage: str | None = None   # next, rerun: the stage to launch
+     hint: str | None = None
+     why: str = ""
+@@ -145,6 +177,16 @@ class DesignState:
+     local_tokens: int = 0
+     result: ResultRecord | None = None
+     terminal: bool = False
++    # step 9 (llm and mixed)
++    inflight: str | None = None          # the stage of the launch that is queued or running for this design
++    awaiting: dict | None = None         # the controller call that decides this design now
++    refines: int = 0
++    refining: bool = False               # a refine solve is in flight: if it fails the best solve stands
++    best_solve: StageRecord | None = None    # the solve record of the best fidelity so far (the latest at a tie)
++    cancelled: bool = False              # cancel or campaign end asked while a launch was in flight
++    discarded: bool = False
++    disposition: str | None = None       # kept, failed, cancelled, discarded
++    parent: str | None = None            # launch_variant from_parent: the design this one fixes
+ 
+ 
+ def read_script(path):
+@@ -181,15 +223,111 @@ def rules_action(st: DesignState, rec: StageRecord, rules: dict) -> Action:
+     return Action("stop", why=f"no rule for reason {rec.reason!r} at stage {rec.stage}")
+ 
+ 
++def _priority(name):
++    if name == "high":
++        return LaunchPriority.HIGH
++    if name == "low":
++        return getattr(LaunchPriority, "LOW", LaunchPriority.NORMAL)
++    return LaunchPriority.NORMAL
++
++
++def _what_happened(row):
++    """'design D1 solve (launch 2) succeeded' from a decision row's `after` block."""
++    a = row.get("after")
++    if not a:
++        return None
++    stage = {"design": "design", "setup": "face setup", "solve": "solve"}.get(a["stage"], a["stage"])
++    word = {"success": "succeeded", "failed": f"failed ({a['reason']})", "cancelled": "was cancelled"}.get(
++        a["status"], a["status"])
++    return f"{row['design_id']}: {stage} (try {a['launch_no']}) {word}"
++
++
++def _action_text(a):
++    """One validated model action as a plain phrase."""
++    kind, did = a.get("action"), a.get("design_id")
++    over = a.get("settings") or {}
++    extra = ""
++    if over:
++        extra = " with " + ", ".join(f"{k} {v}" for k, v in over.items())
++    if kind == "keep":
++        return f"keep {did}'s result as it is"
++    if kind == "cancel":
++        return f"discard {did}"
++    if kind == "rerun":
++        where = {"design": "the design step", "setup": "the face setup"}.get(a.get("from_stage"), a.get("from_stage"))
++        return f"redo {did} from {where}{extra}"
++    if kind == "refine":
++        return f"solve {did} again{extra}"
++    if kind == "launch_variant":
++        if a.get("mode") == "from_parent":
++            return f"start a new design that fixes {a.get('parent_id')}{extra}"
++        return f"start a fresh design from the same brief{extra}"
++    return str(kind)
++
++
++def narrate(row):
++    """Plain-language lines for one decision row: what happened, who decided, what was decided and why.
++    Works for every mode, from the rows written by _log and _log_llm."""
++    lines = []
++    act, decider = row.get("action") or {}, str(row.get("decider") or "")
++    who = {"llm": "The LLM", "rules": "The rules", "code": "The code"}.get(decider, None)
++    if row.get("controller") and row["controller"].get("kind") == "start":
++        applied = row.get("applied") or []
++        d = applied[0]["defaults"] if applied and "defaults" in applied[0] else {}
++        if decider == "llm" and d:
++            parts = [f"{stage} {k} {v}" for stage, s in d.items() for k, v in s.items()]
++            lines.append("Start of campaign: the LLM picked its first-launch settings: " + "; ".join(parts) + ".")
++        elif decider == "llm":
++            lines.append("Start of campaign: the LLM kept the table's default settings.")
++        else:
++            lines.append(f"Start of campaign: the LLM could not be used ({decider.replace('fallback: ', '')}), "
++                         "so the table's default settings are used.")
++        return lines
++    seen = _what_happened(row)
++    if row.get("after") is None:
++        seen = "A resource went idle"
++    if decider.startswith("fallback"):
++        reason = decider[len("fallback: "):].replace(" -> rules", "")
++        who_line = f"The LLM could not decide ({reason})"
++        tail = "so the rules took over" if "-> rules" in decider else "so nothing was changed"
++        lines.append(f"{seen}. {who_line}, {tail}: {act.get('why') or 'no change'}.")
++    elif decider == "llm":
++        applied, rejected = row.get("applied") or [], row.get("rejected") or []
++        if applied:
++            todo = "; ".join(_action_text(a) for a in applied)
++            lines.append(f"{seen}. The LLM decided to {todo}.")
++            for a in applied:
++                if a.get("why"):
++                    lines.append(f"    why: {a['why']}")
++                if a.get("advice"):
++                    lines.append(f"    advice passed on: {a['advice']}")
++        else:
++            lines.append(f"{seen}. The LLM decided: {act.get('why') or 'nothing to do'}.")
++        for r in rejected:
++            what = _action_text(r["action"]) if isinstance(r.get("action"), dict) and "action" in r["action"] \
++                else "an action"
++            lines.append(f"    not allowed: {what} ({'; '.join(r.get('reasons') or r.get('note') or [])})")
++        rw = row.get("rules_would")
++        if rw and rw.get("kind") not in (None, "done") and applied:
++            lines.append(f"    (the rules alone would have chosen: {rw['kind']} {rw.get('stage') or ''}".rstrip() + ")")
++    else:
++        kind, stage = act.get("kind"), act.get("stage")
++        what = {"next": f"go on to {stage}", "rerun": f"try {stage} again", "stop": "stop working on this design",
++                "done": "finish this design"}.get(kind, str(kind))
++        by = (who or "The controller")
++        lines.append(f"{seen}. {by} decided to {what}: {act.get('why') or ''}.")
++    return lines
++
++
+ class StageController(CampaignController):
+     """Launches the stages of every design and decides what follows each stage. See the module docstring."""
+ 
+-    def __init__(self, jobs, *, mode="rules", table=None, workdir="runs/step7", board=None, name="exec"):
++    def __init__(self, jobs, *, mode="rules", table=None, workdir="runs/step7", board=None, name="exec",
++                 spending=None, echo=False):
+         super().__init__(launch=[])
+-        if mode in ("llm", "mixed"):
+-            raise NotImplementedError("the LLM and mixed controller modes are step 14")
+         if mode not in MODES:
+             raise ValueError(f"mode must be one of {MODES}, not {mode!r}")
++        self.echo, self.t0 = echo, time.time()
+         if len({j.design_id for j in jobs}) != len(jobs):
+             raise ValueError("two jobs have the same design_id")
+         self.mode, self.campaign_name, self.board = mode, name, board
+@@ -199,47 +337,118 @@ class StageController(CampaignController):
+         self.workdir.mkdir(parents=True, exist_ok=True)
+         self.designs = {j.design_id: DesignState(job=j) for j in jobs}
+         self.pending: list[LaunchRequest] = []
++        self.pending_ids: list[tuple] = []      # (design_id, stage) of each pending request
+         self.decisions: list[dict] = []
+         self.started = False
+         self.lost = 0
++        # step 9
++        self.cfg, self.goal, self.bounds = self.table["controller"], self.table["goal"], self.table["bounds"]
++        self.spending = dict(spending or {})
++        self.ended = False
++        self.end_reason = None
++        self.ready = mode != "llm"              # llm waits for the start-of-campaign settings before launching
++        self.defaults = {}                      # stage -> settings the start call chose (llm)
++        self.calls = []                         # controller calls in flight
++        self.start_call = None
++        self.idle_call = None
++        self.last_idle = 0.0
++        self.n_calls = 0
++        self.fallbacks = 0
++        self.signatures = set()
++        self.variant_n = 0
++        self.pool = None
++        if mode in LLM_MODES:
++            if not jobs:
++                raise ValueError("no jobs")
++            if not self.spending:
++                raise ValueError(f"mode {mode!r} needs a spending budget: the campaign ends on requirements met "
++                                 "or compute out, so compute must have a limit")
++            if len({j.requirements.model_dump_json() for j in jobs}) > 1:
++                raise ValueError("the LLM controller scores one brief per campaign: the jobs' requirements differ")
++            self.template = jobs[0]
++            self.limits = C.limits_from_job(jobs[0])
++            self.brief = C.brief_from_job(jobs[0])
++            self.objectives, self.tbounds = C.objectives_from_config()
++            self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="controller")
++
++    def shutdown(self):
++        """Release the worker threads. A call still waiting on the network ends at its own time limit."""
++        if self.pool is not None:
++            self.pool.shutdown(wait=False, cancel_futures=True)
+ 
+     # ---- launching ----
+-    def _settings_for(self, st, stage):
+-        if self.mode != "rules" or not st.reruns or stage == "solve":
+-            return self.settings
++    def _rules_step(self, st, stage):
++        """The temperature step the rules mode takes on a rerun: a little higher per rerun."""
++        if not st.reruns or stage == "solve":
++            return {}
+         step = self.table["rerun"]
+         if stage == "setup":
+             t = self.settings.setup_temperature + step["setup_temperature_step"] * st.reruns
+-            return self.settings.model_copy(update={"setup_temperature": round(min(t, 1.0), 3)})
++            return {"setup_temperature": round(min(t, 1.0), 3)}
+         t = self.settings.design_temperature + step["design_temperature_step"] * st.reruns
+-        return self.settings.model_copy(update={"design_temperature": round(min(t, 1.0), 3)})
++        return {"design_temperature": round(min(t, 1.0), 3)}
++
++    def _settings_for(self, st, stage, overrides=None):
++        """The run settings of one launch: the table's, then (rules) the rerun step or (llm) the start call's
++        defaults, then the launch's own overrides."""
++        upd = {}
++        if self.mode == "rules":
++            upd.update(self._rules_step(st, stage))
++        if self.mode in LLM_MODES:
++            upd.update(self.defaults.get(stage, {}))
++        upd.update(overrides or {})
++        if not upd:
++            return self.settings
++        return RunSettings.model_validate({**self.settings.model_dump(), **upd})
+ 
+-    def _request(self, st, stage, hint=None, priority=LaunchPriority.NORMAL):
++    def _request(self, st, stage, hint=None, priority=LaunchPriority.NORMAL, overrides=None):
++        settings = self._settings_for(st, stage, overrides)
+         st.launches[stage] += 1
++        st.inflight = stage
++        self.signatures.add(C.launch_signature(st.job.design_id, stage, settings.model_dump(), hint))
+         ctx = {"campaign": self.campaign_name, "design_id": st.job.design_id, "stage": stage,
+-               "job": st.job.model_dump(mode="json"), "settings": self._settings_for(st, stage).model_dump(),
++               "job": st.job.model_dump(mode="json"), "settings": settings.model_dump(),
+                "hint": hint, "workdir": str(self.workdir), "launch_no": st.launches[stage],
+                "try_dir": st.design.try_dir if stage != "design" and st.design else None}
+         if stage == "solve":
+             s = st.setup
+             ctx.update(choice=s.choice, setup_dir=s.setup_dir, view_path=s.view_path, setup_warnings=s.warnings)
++        resources = dict(self.table["claims"][stage])
++        if stage == "solve" and settings.solver_threads > 1:
++            resources["cpus"] = max(resources.get("cpus", 1), settings.solver_threads)
+         return LaunchRequest.make(stage, priority, context=ctx, requester=f"controller.{self.mode}",
+-                                  spending_limit=dict(self.table["limits"][stage]),
+-                                  resources=dict(self.table["claims"][stage]))
++                                  spending_limit=dict(self.table["limits"][stage]), resources=resources)
++
++    def _queue(self, st, stage, **kw):
++        self.pending.append(self._request(st, stage, **kw))
++        self.pending_ids.append((st.job.design_id, stage))
+ 
+     def decide(self, obs):
+         result = PolicyResult()
+-        if not self.started:
++        if self.mode in LLM_MODES:
++            self._collect()
++            self._begin()
++            if self.ready and not self.started and not self.ended:
++                self.started = True
++                result.launch_requests += [self._request(st, "design") for st in self.designs.values()]
++            self._idle_check()
++        elif not self.started:
+             self.started = True
+             result.launch_requests += [self._request(st, "design") for st in self.designs.values()]
+         result.launch_requests += self.pending
+         self.pending = []
++        self.pending_ids = []
+         result.terminate = self.is_goal_reached()
+         return result
+ 
+-    def is_goal_reached(self):
++    def all_terminal(self):
+         return all(st.terminal for st in self.designs.values())
+ 
++    def is_goal_reached(self):
++        if self.mode in LLM_MODES:
++            return self.ended and self.all_terminal()
++        return self.all_terminal()
++
+     # ---- results ----
+     def on_complete(self, result):
+         super().on_complete(result)
+@@ -248,10 +457,11 @@ class StageController(CampaignController):
+         if st is None:
+             self.lost += 1
+             return
++        st.inflight = None
+         if score.get("status") == "running" or not score.get("record_path"):
+             # the workflow ended without its stage record: it crashed, or AuCaM cancelled it
+             stage = RESULT_STAGE.get(score.get("stage"), "design")
+-            self._finish(st, ResultRecord(
++            self._end_with(st, ResultRecord(
+                 design_id=st.job.design_id, round=st.job.round, status="failed", stage=stage,
+                 reason="workflow_error",
+                 error=f"the {score.get('stage')} workflow ended without a stage record (returncode {result.returncode})"))
+@@ -259,20 +469,36 @@ class StageController(CampaignController):
+         try:
+             rec = StageRecord.model_validate_json(pathlib.Path(score["record_path"]).read_text())
+         except (OSError, ValueError) as e:
+-            self._finish(st, ResultRecord(
++            self._end_with(st, ResultRecord(
+                 design_id=st.job.design_id, round=st.job.round, status="failed",
+                 stage=RESULT_STAGE.get(score.get("stage"), "design"),
+                 reason="workflow_error", error=f"stage record unreadable: {e!r}"[:1500]))
+             return
+         self._advance(st, rec)
+ 
++    def _end_with(self, st, base):
++        """The design ends with `base` (a crash): in the LLM modes with its best solve if it has one."""
++        st.last_failure = base
++        if self.mode in LLM_MODES:
++            self._settle(st)
++        else:
++            self._finish(st, base)
++
+     def _advance(self, st, rec):
+         st.records.append(rec)
+         st.local_tokens += rec.spend.local_tokens
++        llm_mode = self.mode in LLM_MODES
++        if llm_mode and (st.cancelled or self.ended):
++            self._log(st, rec, Action("done", why="cancelled" if st.cancelled else f"campaign ended: {self.end_reason}"))
++            return self._settle(st, rec)
+         if rec.status == "cancelled":
+             self._log(st, rec, Action("done", why="cancelled"))
++            if llm_mode:
++                return self._settle(st, rec)
+             return self._finish(st, ResultRecord.model_validate(rec.result))
+         if rec.status == "success" and rec.stage == "solve":
++            if llm_mode:
++                return self._solved(st, rec)
+             self._log(st, rec, Action("done", why="simulation ran"))
+             return self._finish(st, ResultRecord.model_validate(rec.result))
+         if rec.status == "success" and rec.stage == "setup":         # faces accepted by the code check
+@@ -282,7 +508,7 @@ class StageController(CampaignController):
+                 return self._finish(st, st.last_failure)
+             st.setup = rec
+             self._log(st, rec, Action("next", "solve", why="setup succeeded"))
+-            self.pending.append(self._request(st, "solve", priority=LaunchPriority.HIGH))
++            self._queue(st, "solve", priority=LaunchPriority.HIGH)
+             return None
+         if rec.status == "success":                                  # a valid design
+             if rec.script_sha in st.failed_shas:
+@@ -290,73 +516,676 @@ class StageController(CampaignController):
+                 return self._finish(st, st.last_failure)
+             st.design, st.setup, st.failed_choices = rec, None, []
+             self._log(st, rec, Action("next", "setup", why="design succeeded"))
+-            self.pending.append(self._request(st, "setup", priority=LaunchPriority.HIGH))
++            self._queue(st, "setup", priority=LaunchPriority.HIGH)
+             return None
+         self._failure(st, rec)
+ 
+     def _failure(self, st, rec):
+         st.last_failure = ResultRecord.model_validate(rec.result)
++        if self.mode in LLM_MODES:
++            if st.refining and rec.stage == "solve":                 # a failed refine: the best solve stands
++                st.refining = False
++                self._log(st, rec, Action("done", why="refine failed: the best earlier solve stands"))
++                return self._settle(st, rec)
++            if rec.stage == "solve" and rec.choice is not None:
++                st.failed_choices.append(rec.choice)
++            if self.mode == "mixed" and self._routine(st, rec):
++                action = self.decide_action(st, rec)
++                self._log(st, rec, action, decider="rules")
++                return self._apply_rules_action(st, rec, action)
++            return self._ask(st, rec)
+         action = self.decide_action(st, rec)
+         self._log(st, rec, action)
+         if rec.stage == "solve" and rec.choice is not None:
+             st.failed_choices.append(rec.choice)
+         if action.kind != "rerun":
+             return self._finish(st, st.last_failure)
++        self._rerun(st, rec, action.stage, action.hint)
++        return None
++
++    def _rerun(self, st, rec, stage, hint, overrides=None, priority=LaunchPriority.NORMAL, rules_step=False):
++        """Retry `stage` of a failed design: clear what the stage replaces and queue the launch."""
+         st.reruns += 1
+-        if action.stage == "design":
++        if stage == "design":
+             sha = rec.script_sha if rec.stage == "design" else (st.design.script_sha if st.design else None)
+             if sha:
+                 st.failed_shas.add(sha)
+             st.design = st.setup = None
+-        elif action.stage == "setup":
++        elif stage == "setup":
+             st.setup = None
+-        self.pending.append(self._request(st, action.stage, hint=action.hint))
+-        return None
++        if rules_step and self.mode == "mixed":
++            overrides = {**self._rules_step(st, stage), **(overrides or {})}
++        self._queue(st, stage, hint=hint, priority=priority, overrides=overrides)
+ 
+     def decide_action(self, st, rec) -> Action:
+-        """After a failed stage. Step 14 replaces or shares this with an LLM call."""
++        """After a failed stage in static and rules modes, and for the routine failures of mixed mode."""
+         if self.mode == "static":
+             return Action("stop", why="static mode: no reruns")
+         return rules_action(st, rec, self.table["rules"])
+ 
+-    def _finish(self, st, base):
++    def _apply_rules_action(self, st, rec, action):
++        if action.kind != "rerun":
++            return self._settle(st, rec)
++        return self._rerun(st, rec, action.stage, action.hint, rules_step=True)
++
++    def _finish(self, st, base, disposition=None):
+         st.result = finalize_result(st.job, base, st.records)
+         st.terminal = True
++        st.disposition = disposition or {"success": "kept"}.get(base.status, base.status)
+         d = self.workdir / st.job.design_id
+         d.mkdir(parents=True, exist_ok=True)
+         (d / "result.json").write_text(st.result.model_dump_json(indent=2))
+ 
++    def _cancelled_result(self, st, why):
++        stage = "design" if st.design is None else ("setup" if st.setup is None else "simulate")
++        return ResultRecord(
++            design_id=st.job.design_id, round=st.job.round, status="cancelled", stage=stage,
++            reason=f"campaign_{why}", resume_at=PREVIOUS[stage],
++            error=f"the campaign ended ({why}) before {stage}")
++
+     def close_unfinished(self, why):
+         """Designs still open when the campaign ended (spending limit, idle, stop): a cancelled record each,
+-        naming the stage that did not run."""
++        naming the stage that did not run. A design that has a solve returns its best solve instead, and one that
++        was waiting for a decision returns its last failure."""
+         for st in self.designs.values():
+-            if not st.terminal:
+-                stage = "design" if st.design is None else ("setup" if st.setup is None else "simulate")
+-                self._finish(st, ResultRecord(
+-                    design_id=st.job.design_id, round=st.job.round, status="cancelled", stage=stage,
+-                    reason=f"campaign_{why}", resume_at=PREVIOUS[stage],
+-                    error=f"the campaign ended ({why}) before {stage}"))
+-
+-    def _log(self, st, rec, action):
++            if st.terminal:
++                continue
++            if st.best_solve is not None or (st.awaiting is not None and st.last_failure is not None):
++                self._settle(st, why=why)
++            else:
++                self._finish(st, self._cancelled_result(st, why))
++
++    # ---- logging ----
++    def _stats(self, st, rec):
++        return {"reruns": st.reruns, "launches": dict(st.launches), "local_tokens": st.local_tokens,
++                "seconds": rec.seconds, "fidelity": rec.fidelity, "signals": rec.signals,
++                "warnings": rec.warnings[:5], "spend": rec.spend.model_dump(),
++                "error": (rec.error or "")[:300] or None}
++
++    def _write_row(self, row):
++        self.decisions.append(row)
++        with open(self.workdir / "decisions.jsonl", "a") as f:
++            f.write(json.dumps(row, default=str) + "\n")
++        self._say(narrate(row))
++
++    def _say(self, lines):
++        """Plain-language log of the decisions: <workdir>/decisions.txt, and the screen when echo is on."""
++        if isinstance(lines, str):
++            lines = [lines]
++        stamp = f"[{time.time() - self.t0:6.1f}s] "
++        text = ""
++        for ln in lines:
++            if ln.startswith("    "):                    # a detail line: indented under the sentence above
++                text += " " * len(stamp) + ln.strip() + "\n"
++            else:
++                text += stamp + ln + "\n"
++        with open(self.workdir / "decisions.txt", "a") as f:
++            f.write(text)
++        if self.echo:
++            print(text, end="", flush=True)
++
++    def _log(self, st, rec, action, **extra):
+         row = {"ts": round(time.time(), 3), "mode": self.mode, "design_id": st.job.design_id,
+                "after": {"stage": rec.stage, "status": rec.status, "reason": rec.reason, "launch_no": rec.launch_no},
+-               "snapshot": {"reruns": st.reruns, "launches": dict(st.launches), "local_tokens": st.local_tokens,
+-                            "seconds": rec.seconds, "fidelity": rec.fidelity, "signals": rec.signals,
+-                            "warnings": rec.warnings[:5], "spend": rec.spend.model_dump(),
+-                            "error": (rec.error or "")[:300] or None},
++               "snapshot": self._stats(st, rec),
+                "action": {"kind": action.kind, "stage": action.stage, "hint": action.hint is not None,
+-                          "why": action.why}}
+-        self.decisions.append(row)
+-        with open(self.workdir / "decisions.jsonl", "a") as f:
+-            f.write(json.dumps(row) + "\n")
++                          "why": action.why}, **extra}
++        self._write_row(row)
+ 
+     def get_summary(self):
+         return {"mode": self.mode, "decisions": len(self.decisions), "unmatched_completions": self.lost,
++                "controller_calls": self.n_calls, "fallbacks": self.fallbacks, "end_reason": self.end_reason,
+                 "designs": {did: {"status": st.result.status if st.result else None,
+                                   "reason": st.result.reason if st.result else None,
++                                  "disposition": st.disposition,
+                                   "launches": dict(st.launches), "reruns": st.reruns}
+                             for did, st in self.designs.items()}}
+ 
++    # =====================================================================================================
++    # Steps 9: the LLM and mixed modes
++    # =====================================================================================================
++    # ---- reading the state ----
++    def _ledger(self, fn, default):
++        for k in range(4):                # a row being written while we read can be cut off: read again
++            try:
++                return fn()
++            except ValueError:
++                time.sleep(0.05 * (k + 1))
++        return default
++
++    def _spent(self):
++        """What the campaign has used so far, in the dimensions of its spending limits, from the ledger."""
++        t = self._ledger(lambda: ledger.totals(run_id=self.campaign_name), {})
++        return {"local_tokens": t.get("local_tokens", 0), "cloud_tokens": t.get("cloud_tokens", 0),
++                "cpu_hours": t.get("cpu_core_s", 0.0) / 3600, "gpu_hours": t.get("gpu_s", 0.0) / 3600,
++                "usd": t.get("usd", 0.0)}
++
++    def _controller_usd(self):
++        rows = self._ledger(lambda: ledger.rows(run_id=self.campaign_name, role="controller", kind="llm"), [])
++        return ledger.total(rows)["usd"]
++
++    def _budget_left(self):
++        """Is there room for one more launch: every limited dimension is under 98% used."""
++        if not self.spending:
++            return True
++        spent = self._spent()
++        return all(spent.get(k, 0) < 0.98 * v for k, v in self.spending.items() if v)
++
++    def _budget(self):
++        spent = self._spent()
++        return {"spending": self.spending,
++                "spent": {k: round(spent.get(k, 0), 4) for k in self.spending},
++                "remaining_fraction": {k: round(max(0.0, 1 - spent.get(k, 0) / v), 3)
++                                       for k, v in self.spending.items() if v},
++                "controller_usd": round(self._controller_usd(), 5),
++                "decisions_left": max(0, self.cfg["max_decisions"] - self.n_calls)}
++
++    def _resources(self):
++        return {"in_flight": {s: sum(1 for d in self.designs.values() if d.inflight == s) for s in STAGES},
++                "parallel": self.table["parallel"], "claims": self.table["claims"],
++                "gpu_slots": self.table["capacity"].get("gpus"), "cpu_cores": os.cpu_count()}
++
++    def _state(self, st):
++        if st.terminal:
++            return st.disposition or "done"
++        if st.awaiting is not None:
++            return "deciding"
++        if st.inflight:
++            return f"running:{st.inflight}"
++        return "idle"
++
++    def _rows(self):
++        rows = []
++        for did, st in self.designs.items():
++            b = st.best_solve
++            rows.append({"design_id": did, "state": self._state(st), "status": "success" if b is not None else "none",
++                         "fidelity": b.fidelity if b is not None else None,
++                         "metrics": ((b.result or {}).get("metrics") or {}) if b is not None else {},
++                         "discarded": st.discarded, "warnings": len(b.warnings) if b is not None else 0,
++                         "parent": st.parent})
++        return rows
++
++    def _view(self, st, kind):
++        designs = {}
++        for did, d in self.designs.items():
++            designs[did] = {"state": self._state(d), "solved": d.best_solve is not None, "discarded": d.discarded,
++                            "terminal": d.terminal, "deciding": d.awaiting is not None, "inflight": d.inflight,
++                            "has_design": d.design is not None, "has_choice": d.setup is not None,
++                            "reruns": d.reruns, "refines": d.refines, "local_tokens": d.local_tokens}
++        return {"kind": kind, "trigger": st.job.design_id if st is not None else None, "ended": self.ended,
++                "n_designs": len(self.designs), "budget_left": self._budget_left(), "bounds": self.bounds,
++                "caps": {"rerun_cap": self.table["rules"]["rerun_cap"], "refine_cap": self.cfg["refine_cap"],
++                         "design_token_cap": self.table["rules"]["design_token_cap"],
++                         "max_designs": self.cfg["max_designs"]},
++                "designs": designs}
++
++    def _focus(self, st, rec):
++        out = {"design_id": st.job.design_id, "stage": rec.stage, "status": rec.status, "reason": rec.reason,
++               "launch_no": rec.launch_no, "seconds": rec.seconds, "fidelity": rec.fidelity,
++               "error": (rec.error or "")[-600:] or None, "warnings": rec.warnings[:5], "signals": rec.signals,
++               "mesh": rec.mesh or None, "interface_faces": rec.interface_faces or None}
++        g = rec.geometry or (st.design.geometry if st.design is not None else {}) or {}
++        out["geometry"] = {k: g[k] for k in ("bbox_mm", "volume_mm3", "n_faces", "n_cylinders") if k in g}
++        if rec.stage == "solve" and rec.status == "success":
++            metrics = (rec.result or {}).get("metrics") or {}
++            out["metrics"] = {k: v for k, v in metrics.items() if v is not None}
++            out["limits_report"] = C.limit_report(metrics, self.limits, rec.fidelity)
++        out["this_design"] = {
++            "reruns": st.reruns, "rerun_cap": self.table["rules"]["rerun_cap"], "refines": st.refines,
++            "refine_cap": self.cfg["refine_cap"], "launches": dict(st.launches), "local_tokens": st.local_tokens,
++            "failed_choices": st.failed_choices[-3:], "failed_scripts": len(st.failed_shas), "parent": st.parent,
++            "history": [{"stage": r.stage, "launch_no": r.launch_no, "status": r.status, "reason": r.reason,
++                         "fidelity": r.fidelity, "seconds": round(sum(r.seconds.values()), 1)}
++                        for r in st.records[-6:]]}
++        return out
++
++    def _snapshot(self, st, rec, kind, idle=None):
++        focus = self._focus(st, rec) if st is not None else {"idle": idle}
++        return C.build_snapshot(
++            kind=kind, focus=focus, rows=self._rows(), limits=self.limits, objectives=self.objectives,
++            tbounds=self.tbounds, goal_k=self.goal["feasible_designs"], budget=self._budget(),
++            resources=self._resources(), legal=C.legal_actions(self._view(st, kind)), bounds=self.bounds,
++            brief=self.brief)
++
++    # ---- the model calls ----
++    def _can_call(self):
++        if self.n_calls >= self.cfg["max_decisions"]:
++            return f"max_decisions {self.cfg['max_decisions']} reached"
++        if self._controller_usd() >= self.cfg["max_controller_usd"]:
++            return f"max_controller_usd {self.cfg['max_controller_usd']} reached"
++        return None
++
++    def _worker(self, call):
++        """Runs on a pool thread. Tagged with the run only, so a design's own cost does not include the
++        controller's; the controller's overhead is the ledger rows with role controller."""
++        with ledger.tags(run_id=self.campaign_name, stage="controller"):
++            return llm.complete(
++                "controller", [{"role": "system", "content": C.SYSTEM_PROMPT},
++                               {"role": "user", "content": call["text"]}],
++                profile=self.settings.profile, schema=call["schema"], timeout_s=self.cfg["decide_timeout_s"])
++
++    def _start_call(self, kind, st, snapshot, schema, rec=None):
++        """(call, None) with a model call started on the pool, or (None, why) when a guard stops it."""
++        why = self._can_call()
++        if why:
++            return None, why
++        self.n_calls += 1
++        call = {"id": self.n_calls, "kind": kind, "st": st, "rec": rec, "t0": time.time(), "snapshot": snapshot,
++                "text": C.snapshot_text(snapshot["decision_point"], snapshot), "schema": schema,
++                "rules_would": None, "raw": None, "dropped": False}
++        call["future"] = self.pool.submit(self._worker, call)
++        self.calls.append(call)
++        return call, None
++
++    def _drop_call(self, call):
++        call["dropped"] = True
++        self.calls = [c for c in self.calls if c is not call]
++
++    def _collect(self):
++        """Take the answers of finished calls, and give up on calls that are past the time limit."""
++        now = time.time()
++        for call in list(self.calls):
++            if call["dropped"]:
++                continue
++            fut = call["future"]
++            if fut.done():
++                self.calls = [c for c in self.calls if c is not call]
++                try:
++                    reply, err = fut.result(), None
++                except Exception as e:             # an API error, a refusal, a time limit
++                    reply, err = None, f"{type(e).__name__}: {e}"[:300]
++                self._resolve(call, reply, err)
++            elif now - call["t0"] > self.cfg["decide_timeout_s"]:
++                self.calls = [c for c in self.calls if c is not call]
++                call["dropped"] = True             # a late answer is never read: nothing reads this future again
++                self._resolve(call, None, "timeout")
++
++    def _resolve(self, call, reply, err):
++        {"start": self._resolve_start, "idle": self._resolve_idle, "stage": self._resolve_stage}[call["kind"]](
++            call, reply, err)
++
++    def _save_call(self, call, reply, err):
++        """The full snapshot and reply of a call, next to the decision log. Returns the path."""
++        d = self.workdir / "controller"
++        d.mkdir(parents=True, exist_ok=True)
++        did = call["st"].job.design_id if call["st"] is not None else "-"
++        path = d / f"{call['id']:03d}_{call['kind']}.json"
++        path.write_text(json.dumps({
++            "id": call["id"], "kind": call["kind"], "design_id": did, "seconds": round(time.time() - call["t0"], 2),
++            "snapshot": call["snapshot"], "reply": reply.text if reply is not None else None, "error": err}, indent=1,
++            default=str))
++        return str(path)
++
++    def _log_llm(self, st, rec, call, reply, err, decider, applied, rejected, action=None):
++        if action is not None:
++            primary = {"kind": action.kind, "stage": action.stage, "hint": action.hint is not None, "why": action.why}
++        elif applied:
++            a = applied[0]
++            stage = a.get("from_stage") or {"refine": "solve", "launch_variant": "design"}.get(a.get("action"))
++            primary = {"kind": a.get("action", "none"), "stage": stage, "hint": bool(a.get("advice")),
++                       "why": a.get("why", "")}
++        else:
++            primary = {"kind": "none", "stage": None, "hint": False, "why": ""}
++        usage = None
++        if call is not None:
++            usage = {"call": call["id"], "kind": call["kind"], "file": self._save_call(call, reply, err)}
++            if reply is not None:
++                usage.update(seconds=round(reply.seconds, 2), input_tokens=reply.input_tokens,
++                             output_tokens=reply.output_tokens, usd=round(reply.usd, 6))
++        row = {"ts": round(time.time(), 3), "mode": self.mode,
++               "design_id": st.job.design_id if st is not None else None,
++               "after": ({"stage": rec.stage, "status": rec.status, "reason": rec.reason, "launch_no": rec.launch_no}
++                         if rec is not None else None),
++               "snapshot": self._stats(st, rec) if rec is not None else None,
++               "action": primary, "decider": decider, "proposed": call["raw"] if call is not None else None,
++               "applied": applied, "rejected": rejected,
++               "rules_would": call["rules_would"] if call is not None else None,
++               "controller": usage, "error": err}
++        self._write_row(row)
++
++    # ---- decision points ----
++    def _routine(self, st, rec):
++        """Mixed mode: does a rule handle this failure? (value table controller.mixed_routine)"""
++        for pat in self.cfg["mixed_routine"]:
++            stage, _, reason = pat.partition(":")
++            if stage not in ("*", rec.stage) or reason not in ("*", rec.reason):
++                continue
++            return stage == "*" or st.reruns == 0
++        return False
++
++    def _note_solve(self, st, rec):
++        b = st.best_solve
++        if b is None or C.FIDELITY_RANK.get(rec.fidelity, 0) >= C.FIDELITY_RANK.get(b.fidelity, 0):
++            st.best_solve = rec
++
++    def _solved(self, st, rec):
++        """A solve succeeded (llm, mixed): the goal check, then keep it or ask the model."""
++        st.refining = False
++        self._note_solve(st, rec)
++        if self._check_goal():
++            self._log(st, rec, Action("done", why="requirements met: the campaign ends"), decider="code")
++            return None
++        if self.mode == "mixed" and not C.is_flagged(self._rows(), st.job.design_id, self.limits, self.objectives,
++                                                     self.tbounds):
++            self._log(st, rec, Action("done", why="solve kept: not flagged"), decider="rules")
++            return self._settle(st, rec)
++        return self._ask(st, rec)
++
++    def _ask(self, st, rec):
++        kind = "failure" if rec.status == "failed" else "solve"
++        st.awaiting = {"placeholder": True, "dropped": False}      # so that the snapshot shows it as deciding
++        call, why = self._start_call("stage", st, self._snapshot(st, rec, kind), C.ReplyIn, rec=rec)
++        if call is None:
++            return self._fallback(st, rec, why)
++        if kind == "failure":
++            w = rules_action(st, rec, self.table["rules"])
++            call["rules_would"] = {"kind": w.kind, "stage": w.stage, "why": w.why}
++        else:
++            call["rules_would"] = {"kind": "done", "stage": None, "why": "simulation ran"}
++        st.awaiting = call
++        return None
++
++    def _fallback(self, st, rec, why, call=None, reply=None, err=None, applied=(), rejected=()):
++        """The model could not decide: mixed takes the rules' action for a failure, llm leaves the run unchanged
++        (a failed design ends with its failure), and a solve is kept in both."""
++        self.fallbacks += 1
++        st.awaiting = None
++        decider = ("fallback: " + str(why))[:160]
++        if rec.status == "failed" and self.mode == "mixed":
++            action = rules_action(st, rec, self.table["rules"])
++            self._log_llm(st, rec, call, reply, err, decider + " -> rules", list(applied), list(rejected), action=action)
++            return self._apply_rules_action(st, rec, action)
++        action = Action("stop" if rec.status == "failed" else "done", why="left unchanged: " + str(why))
++        self._log_llm(st, rec, call, reply, err, decider, list(applied), list(rejected), action=action)
++        return self._settle(st, rec)
++
++    def _resolve_stage(self, call, reply, err):
++        st, rec = call["st"], call["rec"]
++        if st.awaiting is not call or self.ended:
++            return
++        st.awaiting = None
++        raw, perr = (None, err) if reply is None else C.parse_reply(reply.text)
++        if raw is None:
++            return self._fallback(st, rec, perr or "no reply", call, reply, err)
++        call["raw"] = raw
++        kind = "failure" if rec.status == "failed" else "solve"
++        valid, rejected = C.validate_actions(raw, self._view(st, kind))
++        applied = []
++        for a in valid:
++            bad = self._apply(st, rec, a)
++            if bad is None:
++                applied.append(a)
++            else:
++                rejected.append({"index": None, "action": a, "reasons": [bad]})
++        if st.terminal or st.inflight:                              # this design has its answer
++            return self._log_llm(st, rec, call, reply, err, "llm", applied, rejected)
++        did = st.job.design_id
++        if any(isinstance(r["action"], dict) and r["action"].get("design_id") == did for r in rejected):
++            return self._fallback(st, rec, "an action on this design was not valid", call, reply, err, applied, rejected)
++        # a valid reply with no action for this design: a solve stands, a failure ends the design
++        why = "no action for this design: the solve stands" if kind == "solve" else \
++            "no action for this design: it ends with its failure"
++        self._log_llm(st, rec, call, reply, err, "llm", applied, rejected,
++                      action=Action("done" if kind == "solve" else "stop", why=why))
++        return self._settle(st, rec)
++
++    def _resolve_start(self, call, reply, err):
++        self.start_call = None
++        if reply is None:
++            parsed, note, bad = {}, err, True
++        else:
++            parsed, note = C.parse_start(reply.text, self.bounds)
++            call["raw"] = parsed
++            bad = not parsed and note is not None
++        if bad:
++            self.fallbacks += 1
++        self.defaults = parsed
++        self.ready = True
++        self._log_llm(None, None, call, reply, err, f"fallback: {note}" if bad else "llm",
++                      [{"defaults": parsed}] if parsed else [], [{"note": note}] if note else [],
++                      action=Action("defaults", why="first-launch settings"))
++
++    def _resolve_idle(self, call, reply, err):
++        self.idle_call = None
++        if self.ended:
++            return
++        applied, rejected = [], []
++        raw, perr = (None, err) if reply is None else C.parse_reply(reply.text)
++        if raw is None:
++            self.fallbacks += 1
++            decider = f"fallback: {perr}"
++        else:
++            decider = "llm"
++            call["raw"] = raw
++            valid, rejected = C.validate_actions(raw, self._view(None, "idle"))
++            for a in valid:
++                bad = self._apply(None, None, a)
++                if bad is None:
++                    applied.append(a)
++                else:
++                    rejected.append({"index": None, "action": a, "reasons": [bad]})
++        self._log_llm(None, None, call, reply, err, decider, applied, rejected)
++        if not applied and self._quiet():
++            self._end("no_further_work")
++
++    # ---- idle trigger and the start call ----
++    def _begin(self):
++        """llm mode: one call for the first-launch settings before anything launches."""
++        if self.ready or self.start_call is not None or self.ended:
++            return
++        snap = C.build_start_snapshot(
++            brief=self.brief, limits=self.limits, budget=self._budget(), resources=self._resources(),
++            defaults={k: v for k, v in self.settings.model_dump().items() if k in C.SettingsIn.model_fields},
++            bounds=self.bounds, n_designs=len(self.designs), goal_k=self.goal["feasible_designs"])
++        call, why = self._start_call("start", None, snap, C.StartIn)
++        if call is None:
++            self.fallbacks += 1
++            self.ready = True
++            self._log_llm(None, None, None, None, why, f"fallback: {why}", [], [],
++                          action=Action("defaults", why="table values"))
++        else:
++            self.start_call = call
++
++    def _quiet(self):
++        """Nothing running, queued or being decided."""
++        return not self.pending and all(d.inflight is None and d.awaiting is None for d in self.designs.values())
++
++    def _refinable(self, st):
++        return (st.best_solve is not None and not st.discarded and st.refines < self.cfg["refine_cap"]
++                and st.inflight is None and st.awaiting is None and st.setup is not None)
++
++    def _idle_groups(self):
++        """The resources that have nothing running or queued and could be given work: "gpu" (design and setup
++        launches, for a new variant) and "cpu" (solve launches, for a refine). Empty while any decision is open,
++        since that decision may launch work."""
++        busy_gpu = busy_cpu = False
++        for st in self.designs.values():
++            if st.awaiting is not None:
++                return []
++            busy_gpu = busy_gpu or st.inflight in ("design", "setup")
++            busy_cpu = busy_cpu or st.inflight == "solve"
++        groups = []
++        if not busy_gpu and len(self.designs) < self.cfg["max_designs"]:
++            groups.append("gpu")
++        if not busy_cpu and any(self._refinable(st) for st in self.designs.values()):
++            groups.append("cpu")
++        return groups
++
++    def _idle_check(self):
++        """Fire a decision when a resource is idle, as soon as it is, without waiting for the others."""
++        if self.ended or not self.started or self.idle_call is not None:
++            return
++        quiet = self._quiet()
++        if not self._budget_left():
++            if quiet:
++                self._end("compute_exhausted")
++            return
++        groups = self._idle_groups()
++        if not groups:
++            if quiet:
++                self._end("no_further_work")
++            return
++        now = time.time()
++        if not quiet and now - self.last_idle < self.cfg["idle_cooldown_s"]:
++            return
++        self.last_idle = now
++        call, why = self._start_call("idle", None, self._snapshot(None, None, "idle", idle=groups), C.ReplyIn)
++        if call is None:
++            self.fallbacks += 1
++            self._log_llm(None, None, None, None, why, f"fallback: {why}", [], [])
++            if quiet:
++                self._end("no_further_work")
++            return
++        self.idle_call = call
++
++    # ---- applying actions ----
++    def _apply(self, st, rec, a):
++        """Do one validated action. Returns None, or the reason it could not be done. st and rec are the design
++        and the stage record being decided (None for an idle decision)."""
++        kind, over = a["action"], (a.get("settings") or None)
++        prio = _priority(a.get("priority"))
++        if kind == "keep":
++            self._settle(st, rec)
++            return None
++        if kind == "cancel":
++            self._discard(self.designs[a["design_id"]], a.get("why") or "cancelled by the controller")
++            return None
++        if kind == "rerun":
++            stage = a["from_stage"]
++            hint = C.compose_hint(self._rerun_hint(st, rec, stage), a.get("advice"))
++            if C.launch_signature(st.job.design_id, stage, self._settings_for(st, stage, over).model_dump(),
++                                  hint) in self.signatures:
++                return "an identical launch was already made"
++            self._rerun(st, rec, stage, hint, over, prio)
++            return None
++        if kind == "refine":
++            t = self.designs[a["design_id"]]
++            hint = C.compose_hint(None, a.get("advice"))
++            if C.launch_signature(t.job.design_id, "solve", self._settings_for(t, "solve", over).model_dump(),
++                                  hint) in self.signatures:
++                return "an identical solve was already made"
++            if t.awaiting is not None:
++                self._drop_call(t.awaiting)
++                t.awaiting = None
++            if t.terminal:
++                t.terminal, t.result = False, None
++            t.refines += 1
++            t.refining = True
++            self._queue(t, "solve", hint=hint, priority=prio, overrides=over)
++            return None
++        return self._variant(a, prio, over)
++
++    def _rerun_hint(self, st, rec, stage):
++        """The retry text: the same facts the rules use. The model's note is added by compose_hint."""
++        if stage == "setup":
++            return setup_hint(rec.error)
++        if rec.stage == "design":
++            script = read_script(rec.script_path)
++            if rec.reason == "builder_length" or script is None:
++                return length_hint()
++            return design_hint(script, rec.error)
++        script = read_script(st.design.script_path if st.design is not None else None)
++        return retry_prompt(script, rec.error) if script is not None else None
++
++    def _variant(self, a, prio, over):
++        mode, pid = a["mode"], a.get("parent_id")
++        parent = self.designs.get(pid) if pid else None
++        hint = None
++        if mode == "from_parent":
++            script = read_script(parent.best_solve.script_path)
++            if script is None:
++                return f"the script of parent {pid!r} is missing"
++            metrics = (parent.best_solve.result or {}).get("metrics") or {}
++            hint = C.variant_hint(mode, script, C.limit_report(metrics, self.limits, parent.best_solve.fidelity),
++                                  a.get("advice"))
++        else:
++            hint = C.variant_hint(mode, None, None, a.get("advice"))
++        base = (parent.job if parent is not None else self.template)
++        self.variant_n += 1
++        new_id = f"{self.template.design_id}_v{self.variant_n}"
++        while new_id in self.designs:
++            self.variant_n += 1
++            new_id = f"{self.template.design_id}_v{self.variant_n}"
++        job = base.model_copy(update={"design_id": new_id, "seed": (base.seed or 0) + 7919 * self.variant_n,
++                                      "parent_ids": [pid] if mode == "from_parent" else []})
++        nd = DesignState(job=job, parent=pid if mode == "from_parent" else None)
++        self.designs[new_id] = nd
++        self._queue(nd, "design", hint=hint, priority=prio, overrides=over)
++        return None
++
++    def _discard(self, st, why):
++        """cancel: a design that is running is cancelled before its next stage; one being decided or solved ends
++        now. A solved design keeps its result on record, marked discarded: not ranked, refined or used as parent."""
++        st.discarded = True
++        if st.awaiting is not None:
++            self._drop_call(st.awaiting)
++            st.awaiting = None
++        if st.inflight:
++            st.cancelled = True
++            if self.board is not None:
++                self.board.cancel(st.job.design_id, why)
++            return
++        if st.terminal:
++            st.disposition = "discarded"
++            return
++        self._settle(st)
++
++    def _settle(self, st, rec=None, why=None):
++        """Finish a design from what it has: its best solve, else a cancelled stage record, else its last
++        failure, else a cancelled record."""
++        if st.awaiting is not None:
++            self._drop_call(st.awaiting)
++            st.awaiting = None
++        if st.best_solve is not None:
++            base = ResultRecord.model_validate(st.best_solve.result)
++        elif rec is not None and rec.status == "cancelled" and rec.result:
++            base = ResultRecord.model_validate(rec.result)
++        elif st.last_failure is not None:
++            base = st.last_failure
++        else:
++            base = self._cancelled_result(st, why or self.end_reason or "ended")
++        self._finish(st, base, "discarded" if st.discarded else None)
++
++    # ---- the end of the campaign ----
++    def _check_goal(self):
++        """After every solve: do enough designs meet every limit? Then the campaign ends."""
++        if self.ended:
++            return True
++        n = C.goal_count(self._rows(), self.limits, self.objectives, self.tbounds)
++        if n >= self.goal["feasible_designs"]:
++            self._end("requirements_met")
++            return True
++        return False
++
++    def _end(self, why):
++        """No new launches: pending launches are dropped, open decisions are dropped, designs that are not
++        running are settled, and designs that are running finish their stage and settle in _advance."""
++        if self.ended:
++            return
++        self.ended, self.end_reason = True, why
++        self._say({"requirements_met": f"Campaign ends: {self.goal['feasible_designs']} designs meet every limit.",
++                   "compute_exhausted": "Campaign ends: the compute budget is used up.",
++                   "no_further_work": "Campaign ends: every design is finished, the goal is not met, and the LLM "
++                                      "has nothing more to try."}.get(why, f"Campaign ends: {why}."))
++        for did, stage in self.pending_ids:
++            d = self.designs[did]
++            d.inflight = None
++            d.launches[stage] -= 1
++        self.pending, self.pending_ids = [], []
++        for c in self.calls:
++            c["dropped"] = True
++        self.calls, self.idle_call, self.start_call = [], None, None
++        for st in self.designs.values():
++            st.awaiting = None
++            if st.terminal:
++                continue
++            if st.inflight:
++                st.cancelled = True
++                if self.board is not None:
++                    self.board.cancel(st.job.design_id, f"campaign ended: {why}")
++            else:
++                self._settle(st, why=why)
++
+ 
+ # ---------------- the workflows ----------------
+ _RUNS = {}          # campaign name -> {"board", "fns", "run_id"}: the blocks are module functions, not closures
+@@ -414,6 +1243,11 @@ BLOCKS = {"design": design_block, "setup": setup_block, "solve": solve_block}
+ 
+ def build_spec(controller, table, *, name, policy_interval_s=1.0, idle_exit_s=120.0, spending=None,
+                summary_path=None):
++    if controller.mode in LLM_MODES:
++        need = controller.cfg["decide_timeout_s"] + 2 * policy_interval_s
++        if idle_exit_s <= need:
++            raise ValueError(f"idle_exit_s {idle_exit_s} must be longer than the controller's decision timeout plus "
++                             f"two polls ({need}), or AuCaM may end the campaign while a decision is open")
+     par, claims, limits = table["parallel"], table["claims"], table["limits"]
+     cpus = max(os.cpu_count() or 1, sum(par[s] * claims[s].get("cpus", 1) for s in STAGES))
+     capacity = {"cpus": cpus, **table["capacity"]}
+@@ -439,37 +1273,57 @@ class CampaignRun:
+     stages: dict                         # design_id -> [StageRecord]
+     decisions: list                      # the controller's log
+     controller: StageController = None
++    dispositions: dict = field(default_factory=dict)   # design_id -> kept, failed, cancelled, discarded
++    remaining: dict = field(default_factory=dict)      # spending limit minus what AuCaM charged, per dimension
++    end_reason: str = ""                 # requirements_met, compute_exhausted, no_further_work, all_finished, or AuCaM's
++    fallbacks: int = 0                   # decisions the controller could not make (llm and mixed)
+ 
+ 
+ async def run_campaign(jobs, *, mode="rules", workdir="runs/step7", table=None, name=None, cm=None, board=None,
+                        fns=None, policy_interval_s=1.0, idle_exit_s=120.0, spending=None, summary_path=None,
+-                       async_dir=None):
++                       async_dir=None, echo=False):
+     """Run one execution campaign over `jobs` and return a CampaignRun.
+ 
+-    mode: "static" or "rules". table: value table (None, path or dict). board: a CancelBoard, to cancel designs
+-    from outside. fns: replace "design", "setup" and/or "solve" stage functions (tests). cm: reuse a
+-    CampaignManager, for several campaigns in one process (one at a time). spending: campaign limits per
+-    dimension, for example {"local_tokens": 500000}. The ledger rows of the campaign carry run_id=name.
++    mode: "static", "rules", "llm" or "mixed" (the last two need `spending` and a cloud model for the controller
++    role). table: value table (None, path or dict). board: a CancelBoard, to cancel designs from outside. fns:
++    replace "design", "setup" and/or "solve" stage functions (tests). cm: reuse a CampaignManager, for several
++    campaigns in one process (one at a time). spending: campaign limits per dimension, for example
++    {"local_tokens": 500000, "gpu_hours": 2}. The ledger rows of the campaign carry run_id=name.
+     async_dir: where radical.asyncflow puts its asyncflow.session.<id> folder; default <workdir>/asyncflow.
++    echo: print the plain-language decision log live (it is always written to <workdir>/decisions.txt).
+     """
+     name = name or f"exec_{uuid.uuid4().hex[:6]}"
+     table = load_table(table)
+     board = board or CancelBoard()
+-    controller = StageController(jobs, mode=mode, table=table, workdir=workdir, board=board, name=name)
++    controller = StageController(jobs, mode=mode, table=table, workdir=workdir, board=board, name=name,
++                                 spending=spending, echo=echo)
+     _RUNS[name] = {"board": board, "run_id": name,
+                    "fns": {"design": design_stage, "setup": setup_stage, "solve": solve_stage, **(fns or {})}}
+-    spec = build_spec(controller, table, name=name, policy_interval_s=policy_interval_s,
+-                      idle_exit_s=idle_exit_s, spending=spending, summary_path=summary_path)
+     try:
++        spec = build_spec(controller, table, name=name, policy_interval_s=policy_interval_s,
++                          idle_exit_s=idle_exit_s, spending=spending, summary_path=summary_path)
+         with asyncflow_dir(async_dir or controller.workdir / "asyncflow"):
+             outcome = await (cm or CampaignManager(install_signal_handlers=False)).run(spec)
+     finally:
+         _RUNS.pop(name, None)
+-    if not controller.is_goal_reached():
++        controller.shutdown()
++    unfinished = not controller.all_terminal()
++    if unfinished:
+         controller.close_unfinished(outcome.exit_reason)
++    why = str(outcome.exit_reason)
++    if controller.end_reason:
++        end = controller.end_reason
++    elif unfinished and ("spend" in why.lower() or "budget" in why.lower()):
++        end = "compute_exhausted"
++    else:
++        end = why if unfinished else "all_finished"
++    spent = getattr(outcome, "spent", None) or {}
+     return CampaignRun(outcome=outcome, results={d: s.result for d, s in controller.designs.items()},
+                        stages={d: list(s.records) for d, s in controller.designs.items()},
+-                       decisions=list(controller.decisions), controller=controller)
++                       decisions=list(controller.decisions), controller=controller,
++                       dispositions={d: s.disposition for d, s in controller.designs.items()},
++                       remaining={k: round(v - spent.get(k, 0), 6) for k, v in (spending or {}).items()},
++                       end_reason=end, fallbacks=controller.fallbacks)
+ 
+ 
+ def run_campaign_sync(jobs, **kw):
+diff --git a/llm.py b/llm.py
+index 3e9ef85..d95f9ca 100644
+--- a/llm.py
++++ b/llm.py
+@@ -78,6 +78,11 @@ def _client(name):
+     return openai.OpenAI(base_url=b["base_url"], api_key=b["api_key"], timeout=b["timeout_s"])
+ 
+ 
++def _timed(client, s):
++    """The cached client, with this call's own time limit when the role settings carry one (timeout_s)."""
++    return client.with_options(timeout=s["timeout_s"]) if s.get("timeout_s") else client
++
++
+ def _send_anthropic(s, messages, temperature, seed, schema):
+     # The 5.5 models take no temperature, and the API has no seed, so neither is sent.
+     from anthropic import transform_schema
+@@ -93,7 +98,7 @@ def _send_anthropic(s, messages, temperature, seed, schema):
+         out["format"] = {"type": "json_schema", "schema": transform_schema(schema)}
+     if out:
+         kw["output_config"] = out
+-    r = _client(s["backend"]).messages.create(**kw)
++    r = _timed(_client(s["backend"]), s).messages.create(**kw)
+     u = r.usage
+     return Reply(text="".join(b.text for b in r.content if b.type == "text"),
+                  backend=s["backend"], model=r.model,
+@@ -114,7 +119,7 @@ def _send_openai(s, messages, temperature, seed, schema):
+     if schema is not None:
+         kw["response_format"] = {"type": "json_schema", "json_schema": {
+             "name": schema.get("title", "reply"), "schema": schema}}
+-    r = _client(s["backend"]).chat.completions.create(**kw)
++    r = _timed(_client(s["backend"]), s).chat.completions.create(**kw)
+     c = r.choices[0]
+     return Reply(text=c.message.content or "", backend=s["backend"], model=s["model"],
+                  input_tokens=r.usage.prompt_tokens, output_tokens=r.usage.completion_tokens,
+@@ -122,14 +127,17 @@ def _send_openai(s, messages, temperature, seed, schema):
+ 
+ 
+ def complete(role, messages, *, profile=None, backend=None, model=None,
+-             temperature=None, seed=None, schema=None):
++             temperature=None, seed=None, schema=None, timeout_s=None):
+     """Send chat messages ({"role", "content"}) for one pipeline role.
+ 
+     schema: a pydantic model class or a JSON schema dict for structured output.
+     backend, model: per-call override, for example from a controller launch context.
++    timeout_s: time limit of this call in seconds; None keeps the backend's limit from llm_config.json.
+     Raises on API errors and refusals. Failed calls are logged too.
+     """
+     s = role_settings(role, profile, backend=backend, model=model)
++    if timeout_s is not None:
++        s["timeout_s"] = timeout_s
+     if schema is not None and not isinstance(schema, dict):
+         schema = schema.model_json_schema()
+     local = s["placement"] == "local"
+diff --git a/sim_job.py b/sim_job.py
+index 2abe794..7d348ce 100644
+--- a/sim_job.py
++++ b/sim_job.py
+@@ -73,6 +73,7 @@ def run_simulation(
+                                 # None: singular_factor x the largest support hole radius, else 3 mm
+     singular_factor=SINGULAR_FACTOR,
+     max_nodes=MAX_NODES,        # a mesh with more nodes is not solved (None: no limit)
++    solver_threads=1,           # CPU threads CalculiX may use (run_ccx n_cpus); counted as cores in the ledger
+ ):
+     step = pathlib.Path(step_path)
+     workdir = pathlib.Path(workdir) if workdir else step.parent / f"{step.stem}_sim"
+@@ -161,9 +162,9 @@ def run_simulation(
+         record["warnings"].append(f"{moved:.1%} of the load moved off nodes shared with a support")
+ 
+     # --- Stage 3: run the solver
+-    s = run_ccx(workdir / "job.inp", timeout_s=timeout_s)
++    s = run_ccx(workdir / "job.inp", timeout_s=timeout_s, n_cpus=solver_threads)
+     record["cost"]["solve_s"] = s.get("solve_s")
+-    ledger.record_tool("solve", s.get("solve_s"), ok=s["ok"])
++    ledger.record_tool("solve", s.get("solve_s"), cores=solver_threads, ok=s["ok"])
+     if not s["ok"]:
+         record["solver_status"] = "failed"
+         return _fail(record, workdir, "solve", s["error"])
+diff --git a/stage_schemas.py b/stage_schemas.py
+index eef68a0..fd7a1dc 100644
+--- a/stage_schemas.py
++++ b/stage_schemas.py
+@@ -12,7 +12,8 @@ from schemas import Cost, Strict
+ 
+ class RunSettings(Strict):
+     """How one launch is carried out (Tier 3 in aucam_steps_and_parameters.md). Static and rules-only modes
+-    take these from value_table.json; the LLM controller (step 14) will choose them per launch.
++    take these from value_table.json; the LLM controller (step 9) chooses them per launch, inside the bounds
++    of controller_llm.DEFAULT_BOUNDS.
+ 
+     One stage workflow is one attempt, so the attempt counts default to 1. The equivalence test with
+     run_job sets them to the job's attempt_budget and 3.
+@@ -28,6 +29,7 @@ class RunSettings(Strict):
+     fidelity: Literal["coarse", "medium", "fine"] = "coarse"
+     max_nodes: int | None = Field(500_000, ge=1)  # None: no node limit
+     profile: str | None = None                    # hybrid, all_cloud, all_local; None: the default
++    solver_threads: int = Field(1, ge=1)          # CPU threads for CalculiX in a solve launch; also its CPU claim
+ 
+ 
+ class StageRecord(Strict):
+diff --git a/stages.py b/stages.py
+index 0f28f53..23a0fec 100644
+--- a/stages.py
++++ b/stages.py
+@@ -310,11 +310,12 @@ def solve_stage(job: JobSpec, settings: RunSettings, workdir, try_dir, choice, *
+                               result=cancelled_result(job, "simulate", why, design_rec), **common)
+             sdir = fresh(pathlib.Path(setup_dir or tdir / "setup") / "attempt1")
+             t = time.perf_counter()
++            more = {} if settings.solver_threads == 1 else {"solver_threads": settings.solver_threads}
+             try:
+                 sim = simulate(step, design_rec["result"]["volume_mm3"], choice["support_faces"],
+                                choice["load_faces"], job.requirements.load, job.requirements.material,
+                                support_dofs=tuple(job.support_dofs), fidelity=settings.fidelity, workdir=sdir,
+-                               timeout_s=settings.timeout_s, max_nodes=settings.max_nodes)
++                               timeout_s=settings.timeout_s, max_nodes=settings.max_nodes, **more)
+             finally:
+                 secs["simulate"] += time.perf_counter() - t
+             sim = {**sim, "warnings": list(sim.get("warnings", [])) + list(setup_warnings)}
+diff --git a/step7_test.py b/step7_test.py
+index 791c6ce..2f20273 100644
+--- a/step7_test.py
++++ b/step7_test.py
+@@ -201,7 +201,7 @@ def offline(_):
+             check("an unknown run setting is rejected", False)
+         except ValueError:
+             check("an unknown run setting is rejected", True)
+-        for bad, err in (("llm", NotImplementedError), ("mixed", NotImplementedError), ("fast", ValueError)):
++        for bad, err in (("fast", ValueError),):         # llm and mixed exist since step 9 (step9_test.py)
+             try:
+                 StageController([mk("m1")], mode=bad, workdir=work / "m")
+                 check(f"mode {bad!r} is refused", False)
+diff --git a/step9_test.py b/step9_test.py
+new file mode 100644
+index 0000000..519dc4b
+--- /dev/null
++++ b/step9_test.py
+@@ -0,0 +1,738 @@
++"""Step 9 checks: the LLM controller (controller_llm.py and the llm and mixed modes of exec_campaign.py).
++Run from the repo root.
++
++  python step9_test.py offline                 pure checks of controller_llm, then campaigns on scripted stage
++                                               functions (no CAD, mesher or solver) with a scripted controller
++                                               model. Needs aucam installed, like step7_test.py.
++  python step9_test.py run CASE [CASE ...]     real models: one execution campaign over the cases
++  python step9_test.py threads CASE            time one real solve at 1, 4 and 8 solver threads
++
++run takes --mode static|rules|llm|mixed, --goal N (designs that must meet every limit), --spending JSON,
++--profile P, --table PATH, --parallel-design N, --parallel-setup N, --parallel-solve N, --workdir DIR, -n repeats.
++llm and mixed need ANTHROPIC_API_KEY and a spending budget (default below). It prints one line per design, the
++decisions by decider, the ledger by role (the controller's overhead is the role "controller") and writes
++runs/step9/run_<stamp>.json. Run threads before telling the controller that solver threads help.
++
++step7_test.py offline is the regression test for the static and rules modes and must still pass.
++"""
++import argparse, datetime, json, os, pathlib, sys, tempfile, threading, time, uuid
++
++import controller_llm as C
++import ledger, llm
++import scoring as S
++import step2_test as s2
++from exec_campaign import StageController, load_table, run_campaign_sync
++from pipeline import stop_reason
++from schemas import Cost, Metrics, ResultRecord
++from stage_schemas import RunSettings, StageRecord
++from stages import cancelled_result, next_record_path, solve_stage
++from step3_test import make_job
++from step7_test import check, mk, of, report
++
++OUT = pathlib.Path("runs/step9")
++SPEND = {"local_tokens": 600000, "cpu_hours": 4.0, "gpu_hours": 2.0}
++
++# metric factors against a job's own limits (mass, displacement, safety factor)
++QUALITY = {"best": (0.4, 0.4, 2.5), "good": (0.5, 0.5, 2.0), "bad": (1.5, 1.5, 0.5)}
++
++
++def metrics_for(job, quality):
++    r, (fm, fd, fs) = job.requirements, QUALITY[quality]
++    return Metrics(mass_g=r.max_mass_g * fm, max_disp_mm=r.max_disp_mm * fd, safety_factor=r.min_safety_factor * fs)
++
++
++# ---------------- pure checks ----------------
++def row(job, did, quality, fid="coarse", state="solved", **kw):
++    m = metrics_for(job, quality).model_dump()
++    return {"design_id": did, "state": state, "status": "success", "fidelity": fid, "metrics": m,
++            "discarded": False, "warnings": 0, "parent": None, **kw}
++
++
++def dview(**kw):
++    d = {"state": "idle", "solved": False, "discarded": False, "terminal": False, "deciding": False, "inflight": None,
++         "has_design": True, "has_choice": True, "reruns": 0, "refines": 0, "local_tokens": 0}
++    d.update(kw)
++    return d
++
++
++def mkview(designs, kind="failure", trigger="a", **kw):
++    v = {"kind": kind, "trigger": trigger, "ended": False, "n_designs": len(designs), "budget_left": True,
++         "bounds": C.DEFAULT_BOUNDS, "designs": designs,
++         "caps": {"rerun_cap": 2, "refine_cap": 2, "design_token_cap": 150000, "max_designs": 50}}
++    v.update(kw)
++    return v
++
++
++def one(raw, view):
++    valid, rejected = C.validate_actions([raw], view)
++    return valid, rejected
++
++
++def pure_checks():
++    job = mk("p1")
++    limits, objectives = C.limits_from_job(job), S.default_objectives()
++    r = job.requirements
++
++    print("limits, scores and the goal")
++    check("limits come from the job's requirements",
++          {l.metric: (l.kind, l.value) for l in limits}
++          == {"displacement": ("max", r.max_disp_mm), "mass": ("max", r.max_mass_g),
++              "safety_factor": ("min", r.min_safety_factor)})
++    rows = [row(job, "g1", "good"), row(job, "g2", "best"), row(job, "b1", "bad"),
++            row(job, "x1", "best", discarded=True), {"design_id": "n1", "state": "running:design", "status": "none",
++                                                     "fidelity": None, "metrics": {}, "discarded": False,
++                                                     "warnings": 0, "parent": None}]
++    check("goal count: two feasible, the bad one, the discarded one and the unsolved one do not count",
++          C.goal_count(rows, limits, objectives) == 2)
++    ranking = C.rank_rows(rows, limits, objectives)
++    check("the ranking holds scored, kept designs only, feasible first",
++          ranking.ids()[:2] != ["b1"] and set(ranking.ids()) == {"g1", "g2", "b1"} and ranking.ids()[-1] == "b1",
++          ranking.ids())
++    check("a design that dominates the other is on front 0 and the dominated one is not",
++          ranking.get("g2").front == 0 and ranking.get("g1").front == 1)
++    check("flagged: an infeasible design, a design on the best front; not a dominated feasible one",
++          C.is_flagged(rows, "b1", limits, objectives) and C.is_flagged(rows, "g2", limits, objectives)
++          and not C.is_flagged(rows, "g1", limits, objectives))
++    check("flagged: a feasible design with warnings",
++          C.is_flagged([row(job, "g1", "good", warnings=2), row(job, "g2", "best")], "g1", limits, objectives))
++    rep = C.limit_report(metrics_for(job, "bad").model_dump(), limits, "coarse")
++    check("limits report: not feasible, three limits, the fidelity is carried",
++          not rep["feasible"] and len(rep["limits"]) == 3 and rep["fidelity"] == "coarse"
++          and all(not c["ok"] for c in rep["limits"]), rep)
++
++    print("snapshot")
++    view = mkview({"g1": dview(solved=True, terminal=True, state="kept"), "b1": dview(solved=True, state="deciding",
++                                                                                       deciding=True)},
++                  kind="solve", trigger="b1")
++    snap = C.build_snapshot(kind="solve", focus={"design_id": "b1"}, rows=rows, limits=limits, objectives=objectives,
++                            tbounds=None, goal_k=3, budget={"spending": {"local_tokens": 1}}, resources={},
++                            legal=C.legal_actions(view), bounds=C.DEFAULT_BOUNDS, brief=C.brief_from_job(job))
++    text = C.snapshot_text("solve", snap)
++    check("the snapshot has every block", {"decision_point", "brief", "goal", "budget", "resources", "focus", "designs",
++                                           "scores", "legal", "setting_bounds"} <= set(snap), set(snap))
++    check("the goal block counts the feasible designs", snap["goal"] == {"feasible_designs_needed": 3,
++                                                                          "feasible_now": 2}, snap["goal"])
++    check("one score line per scored design, with fidelity", len(snap["scores"]) == 3
++          and all(s["fidelity"] == "coarse" for s in snap["scores"]), snap["scores"])
++    check("the text is compact JSON after a header line, well under the size target",
++          text.startswith("Decision point: solve\n") and json.loads(text.split("\n", 1)[1])["goal"] and len(text) < 14000,
++          len(text))
++
++    print("validation, one check per rule")
++    fail_view = mkview({"a": dview(deciding=True, reruns=0), "b": dview()}, kind="failure", trigger="a")
++    ok, bad = one({"action": "rerun", "design_id": "a", "from_stage": "design", "advice": "thicker"}, fail_view)
++    check("a rerun of the design being decided is valid", len(ok) == 1 and not bad, bad)
++    check("a rerun of another design is rejected", bool(one({"action": "rerun", "design_id": "b", "from_stage": "design"},
++                                                            fail_view)[1]))
++    check("a design that does not exist is rejected", bool(one({"action": "cancel", "design_id": "zz"}, fail_view)[1]))
++    check("a rerun at the cap is rejected", bool(one({"action": "rerun", "design_id": "a", "from_stage": "design"},
++                                                     mkview({"a": dview(deciding=True, reruns=2)}))[1]))
++    check("a rerun past the design token cap is rejected",
++          bool(one({"action": "rerun", "design_id": "a", "from_stage": "design"},
++                   mkview({"a": dview(deciding=True, local_tokens=200000)}))[1]))
++    check("a rerun from setup needs a valid design",
++          bool(one({"action": "rerun", "design_id": "a", "from_stage": "setup"},
++                   mkview({"a": dview(deciding=True, has_design=False)}))[1]))
++    check("rerun without from_stage is rejected", bool(one({"action": "rerun", "design_id": "a"}, fail_view)[1]))
++    solve_view = mkview({"a": dview(deciding=True, solved=True), "t": dview(terminal=True, solved=True, state="kept")},
++                        kind="solve", trigger="a")
++    check("keep after a solve is valid", len(one({"action": "keep", "design_id": "a"}, solve_view)[0]) == 1)
++    check("keep during a failure decision is rejected", bool(one({"action": "keep", "design_id": "a"}, fail_view)[1]))
++    check("refine of a solved design is valid, also of a finished one",
++          len(one({"action": "refine", "design_id": "a", "settings": {"fidelity": "fine", "solver_threads": 4}},
++                  solve_view)[0]) == 1
++          and len(one({"action": "refine", "design_id": "t"}, solve_view)[0]) == 1)
++    check("refine of an unsolved design is rejected", bool(one({"action": "refine", "design_id": "a"}, fail_view)[1]))
++    check("refine at the refine cap is rejected",
++          bool(one({"action": "refine", "design_id": "a"}, mkview({"a": dview(solved=True, refines=2)}, kind="idle",
++                                                                  trigger=None))[1]))
++    check("refine while a launch of the design runs is rejected",
++          bool(one({"action": "refine", "design_id": "a"}, mkview({"a": dview(solved=True, inflight="solve")},
++                                                                  kind="idle", trigger=None))[1]))
++    check("cancel of a finished unsolved design is rejected",
++          bool(one({"action": "cancel", "design_id": "a"}, mkview({"a": dview(terminal=True)}, kind="idle",
++                                                                  trigger=None))[1]))
++    check("cancel of a design being decided in another call is rejected",
++          bool(one({"action": "cancel", "design_id": "b"}, mkview({"a": dview(deciding=True), "b": dview(deciding=True)},
++                                                                  trigger="a"))[1]))
++    idle_view = mkview({"a": dview(solved=True, terminal=True), "u": dview(terminal=True)}, kind="idle", trigger=None)
++    check("a fresh variant is valid", len(one({"action": "launch_variant", "mode": "fresh", "advice": "ribs"},
++                                              idle_view)[0]) == 1)
++    check("a from_parent variant needs a solved parent",
++          len(one({"action": "launch_variant", "mode": "from_parent", "parent_id": "a"}, idle_view)[0]) == 1
++          and bool(one({"action": "launch_variant", "mode": "from_parent", "parent_id": "u"}, idle_view)[1])
++          and bool(one({"action": "launch_variant", "mode": "from_parent"}, idle_view)[1]))
++    check("a variant is rejected at max_designs", bool(one({"action": "launch_variant", "mode": "fresh"},
++                                                           mkview({"a": dview()}, kind="idle", trigger=None,
++                                                                  caps={"rerun_cap": 2, "refine_cap": 2,
++                                                                        "design_token_cap": 1, "max_designs": 1}))[1]))
++    check("nothing is accepted without budget", bool(one({"action": "launch_variant", "mode": "fresh"},
++                                                         mkview({"a": dview()}, kind="idle", trigger=None,
++                                                                budget_left=False))[1]))
++    check("nothing is accepted once the campaign has ended",
++          bool(one({"action": "cancel", "design_id": "a"}, mkview({"a": dview()}, ended=True))[1]))
++    check("a setting outside its bounds is rejected",
++          bool(one({"action": "refine", "design_id": "a", "settings": {"solver_threads": 24}}, solve_view)[1])
++          and bool(one({"action": "refine", "design_id": "a", "settings": {"max_nodes": 10}}, solve_view)[1]))
++    check("an unknown setting and an unknown field are rejected",
++          bool(one({"action": "refine", "design_id": "a", "settings": {"view": True}}, solve_view)[1])
++          and bool(one({"action": "keep", "design_id": "a", "bogus": 1}, solve_view)[1]))
++    check("advice and why over their length are rejected",
++          bool(one({"action": "rerun", "design_id": "a", "from_stage": "design", "advice": "x" * 401}, fail_view)[1])
++          and bool(one({"action": "keep", "design_id": "a", "why": "x" * 201}, solve_view)[1]))
++    valid, rejected = C.validate_actions(
++        [{"action": "cancel", "design_id": "t", "why": "ok"}, {"action": "keep", "design_id": "nope"},
++         {"action": "launch_variant", "mode": "fresh"}, {"action": "cancel", "design_id": "t"}], solve_view)
++    check("a bad action does not cost the good ones; a second action on one design is rejected",
++          [a["action"] for a in valid] == ["cancel", "launch_variant"] and len(rejected) == 2, (valid, rejected))
++    check("an empty action list is valid", C.parse_reply('{"actions": []}') == ([], None)
++          and C.validate_actions([], solve_view) == ([], []))
++    check("a reply that is not JSON, has no actions list or has too many actions is malformed",
++          C.parse_reply("sorry")[0] is None and C.parse_reply('{"x": 1}')[0] is None
++          and C.parse_reply(json.dumps({"actions": [{"action": "keep"}] * 5}))[0] is None)
++    check("a JSON object in a code fence is read", C.parse_reply('```json\n{"actions": []}\n```')[0] == [])
++    legal = C.legal_actions(solve_view)
++    check("legal actions: keep and refine for the design being decided, a fresh variant, a from_parent list",
++          "keep" in legal["designs"]["a"] and "refine" in legal["designs"]["a"] and "fresh" in legal["launch_variant"]
++          and any(isinstance(v, dict) and "a" in v["from_parent"] for v in legal["launch_variant"]), legal)
++    d, note = C.parse_start('{"defaults": {"design": {"design_temperature": 0.7}, "solve": {"fidelity": "medium"}, '
++                            '"setup": {"setup_temperature": 9}}}', C.DEFAULT_BOUNDS)
++    check("start settings: valid ones kept, an out-of-bounds stage dropped and named",
++          d == {"design": {"design_temperature": 0.7}, "solve": {"fidelity": "medium"}} and "setup" in note, (d, note))
++
++    print("hints")
++    check("hint: code text plus the model's note; none when both are empty",
++          C.compose_hint("BASE", " thicker ") == "BASE\n\nController note: thicker" and C.compose_hint(None, None) is None
++          and C.compose_hint(None, "n") == "Controller note: n")
++    report_bad = C.limit_report(metrics_for(job, "bad").model_dump(), limits, "coarse")
++    h = C.variant_hint("from_parent", "SCRIPT-OF-PARENT", report_bad, "cut mass")
++    check("from_parent hint: the parent's script, its limit gaps, the note",
++          "SCRIPT-OF-PARENT" in h and "not met" in h and h.endswith("Controller note: cut mass"), h)
++    check("fresh hint: no script, only the note, or nothing", C.variant_hint("fresh", None, None, None) is None
++          and C.variant_hint("fresh", None, None, "ribs") == "Controller note: ribs")
++
++
++# ---------------- scripted stages and a scripted model ----------------
++class Stages:
++    """Stage functions with no model, CAD or solver. rule(design_id, stage, launch_no, settings) returns a dict:
++    status "failed" and a reason, and for a solve a quality (see QUALITY). Everything else succeeds."""
++
++    def __init__(self, work, rule=None, delay=0.05):
++        self.work, self.rule, self.delay = pathlib.Path(work), rule or (lambda *a: {}), delay
++        self.calls = []          # (design_id, stage, launch_no, settings, hint)
++        self.scripts = {}
++        self.lock = threading.Lock()
++
++    def _rec(self, job, settings, stage, n, status, hint, ledger_rows=True, **extra):
++        lid = uuid.uuid4().hex[:8]
++        path = next_record_path(self.work / job.design_id, stage)
++        if ledger_rows:
++            with ledger.tags(design_id=job.design_id, round=job.round, stage=stage, launch_id=lid, run_id=self.run_id):
++                if stage == "solve":
++                    ledger.record_tool("solve", 1.0, cores=settings.solver_threads)
++                else:
++                    ledger.write("llm", role="builder" if stage == "design" else "setup", profile="hybrid",
++                                 backend="ollama", placement="local", temperature=None, seed=None, model="fake",
++                                 ok=True, finish_reason="stop", seconds=0.01, input_tokens=70, output_tokens=30,
++                                 cache_write_tokens=0, cache_read_tokens=0, gpu_s=0.0, usd=0.0)
++        spend = Cost(local_tokens=0 if stage == "solve" else 100, cpu_core_s=1.0 if stage == "solve" else 0.0)
++        rec = StageRecord(design_id=job.design_id, stage=stage, launch_id=lid, launch_no=n, status=status,
++                          settings=settings, hint_given=hint is not None, started_at=time.time(),
++                          ended_at=time.time(), seconds={{"design": "design", "setup": "setup",
++                                                          "solve": "simulate"}[stage]: 0.1},
++                          spend=spend, record_path=str(path), **extra)
++        path.write_text(rec.model_dump_json(indent=2))
++        return rec
++
++    def _start(self, job, stage, n, settings, hint, cancel, run_id):
++        self.run_id = run_id
++        with self.lock:
++            self.calls.append((job.design_id, stage, n, settings, hint))
++        time.sleep(self.delay)
++        why = stop_reason(cancel)
++        if why:
++            return self._rec(job, settings, stage, n, "cancelled", hint, ledger_rows=False, reason="cancelled",
++                             error=f"cancelled before {stage}: {why}",
++                             result=cancelled_result(job, "simulate" if stage == "solve" else stage, why).model_dump())
++        return None
++
++    def design(self, job, settings, workdir, *, hint=None, launch_no=1, cancel=None, run_id=None):
++        done = self._start(job, "design", launch_no, settings, hint, cancel, run_id)
++        if done is not None:
++            return done
++        d = self.work / job.design_id
++        script = d / f"script{launch_no}.py"
++        script.write_text(f"# script of {job.design_id} number {launch_no}\n")
++        self.scripts[job.design_id] = str(script)
++        info = dict(try_dir=str(d / f"try{launch_no}"), script_path=str(script), script_sha=f"sha-{job.design_id}-{launch_no}")
++        o = self.rule(job.design_id, "design", launch_no, settings)
++        if o.get("status") == "failed":
++            res = ResultRecord(design_id=job.design_id, round=job.round, status="failed", stage="design",
++                               reason=o.get("reason", "gate"), error=o.get("error", "no valid solid"))
++            return self._rec(job, settings, "design", launch_no, "failed", hint, reason=res.reason, error=res.error,
++                             result=res.model_dump(), **info)
++        return self._rec(job, settings, "design", launch_no, "success", hint, step_path=str(script.with_suffix(".step")),
++                         geometry={"bbox_mm": [60, 30, 10], "volume_mm3": 18000.0, "n_faces": 12, "n_cylinders": 2,
++                                   "holes": []}, **info)
++
++    def setup(self, job, settings, workdir, try_dir, *, hint=None, launch_no=1, cancel=None, run_id=None):
++        done = self._start(job, "setup", launch_no, settings, hint, cancel, run_id)
++        if done is not None:
++            return done
++        o = self.rule(job.design_id, "setup", launch_no, settings)
++        if o.get("status") == "failed":
++            res = ResultRecord(design_id=job.design_id, round=job.round, status="failed", stage="setup",
++                               reason=o.get("reason", "invalid_choice"), error=o.get("error", "bad faces"))
++            return self._rec(job, settings, "setup", launch_no, "failed", hint, reason=res.reason, error=res.error,
++                             result=res.model_dump(), try_dir=try_dir,
++                             signals={"geometry_fault": False, "hint_delivered": True})
++        return self._rec(job, settings, "setup", launch_no, "success", hint, try_dir=try_dir,
++                         choice={"support_faces": [launch_no], "load_faces": [10 + launch_no]},
++                         setup_dir=str(self.work / job.design_id / "setup"),
++                         signals={"geometry_fault": False, "hint_delivered": True})
++
++    def solve(self, job, settings, workdir, try_dir, choice, *, setup_dir=None, view_path=None, setup_warnings=(),
++              hint=None, launch_no=1, cancel=None, run_id=None):
++        done = self._start(job, "solve", launch_no, settings, hint, cancel, run_id)
++        if done is not None:
++            return done
++        o = self.rule(job.design_id, "solve", launch_no, settings)
++        common = dict(try_dir=try_dir, script_path=self.scripts.get(job.design_id), choice=choice,
++                      setup_dir=setup_dir, fidelity=settings.fidelity)
++        if o.get("status") == "failed":
++            res = ResultRecord(design_id=job.design_id, round=job.round, status="failed", stage="mesh",
++                               reason="simulation", error=o.get("error", "mesh too fine"))
++            return self._rec(job, settings, "solve", launch_no, "failed", hint, reason="simulation", error=res.error,
++                             result=res.model_dump(), signals={"geometry_fault": False, "fixable_by_setup": False},
++                             **common)
++        res = ResultRecord(design_id=job.design_id, round=job.round, status="success", stage="results",
++                           metrics=metrics_for(job, o.get("quality", "good")))
++        return self._rec(job, settings, "solve", launch_no, "success", hint, result=res.model_dump(),
++                         mesh={"n_nodes": 1000, "fidelity": settings.fidelity},
++                         signals={"geometry_fault": False, "fixable_by_setup": False}, **common)
++
++    def of(self, design_id, stage):
++        return [c for c in self.calls if c[0] == design_id and c[1] == stage]
++
++
++class Brain:
++    """The scripted controller model. fn(snapshot dict) returns a reply dict, a text, an exception to raise, or
++    None for "nothing to say" (an empty actions list, or empty defaults at the start)."""
++
++    def __init__(self, fn):
++        self.fn, self.snaps, self.lock = fn, [], threading.Lock()
++
++    def __call__(self, s, messages, temperature, seed, schema):
++        if s["role"] != "controller":
++            raise AssertionError(f"a model call for role {s['role']!r}: the stages are scripted")
++        snap = json.loads(messages[1]["content"].split("\n", 1)[1])
++        with self.lock:
++            self.snaps.append(snap)
++        out = self.fn(snap)
++        if isinstance(out, BaseException):
++            raise out
++        if out is None:
++            out = {"defaults": {}} if snap["decision_point"] == "start" else {"actions": []}
++        return llm.Reply(out if isinstance(out, str) else json.dumps(out), s["backend"], s["model"], 3000, 200, 0, 0,
++                         "stop")
++
++
++def acts(*a):
++    return {"actions": list(a)}
++
++
++def campaign_checks(work, holder):
++    def go(jobs, fn, mode="llm", rule=None, spending=None, table=None, interval=0.2, idle_exit=60, delay=0.05):
++        stages, brain = Stages(tempfile.mkdtemp(dir=work), rule, delay), Brain(fn)
++        holder["brain"] = brain
++        t = load_table()
++        for k, v in (table or {}).items():
++            t[k] = {**t[k], **v} if isinstance(v, dict) and isinstance(t.get(k), dict) else v
++        t["settings"]["view"] = False
++        run = run_campaign_sync(jobs, mode=mode, workdir=tempfile.mkdtemp(dir=work), table=t,
++                                name=f"s9_{uuid.uuid4().hex[:6]}", policy_interval_s=interval, idle_exit_s=idle_exit,
++                                spending=spending or SPEND, fns={"design": stages.design, "setup": stages.setup,
++                                                                  "solve": stages.solve})
++        return run, stages, brain
++
++    def deciders(run):
++        return [d.get("decider") for d in run.decisions]
++
++    def llm_rows(run):
++        return [d for d in run.decisions if d.get("decider") == "llm"]
++
++    print("modes, guards")
++    for bad in ("llm", "mixed"):
++        try:
++            StageController([mk("g1")], mode=bad, workdir=work / "g")
++            check(f"mode {bad!r} without a spending budget is refused", False)
++        except ValueError:
++            check(f"mode {bad!r} without a spending budget is refused", True)
++    try:
++        go([mk("g2")], lambda s: None, idle_exit=10)
++        check("an idle_exit_s shorter than the decision timeout is refused", False)
++    except ValueError:
++        check("an idle_exit_s shorter than the decision timeout is refused", True)
++    try:
++        StageController([mk("g3"), mk("g4").model_copy(update={"requirements": mk("g4").requirements.model_copy(
++            update={"max_mass_g": 1.0})})], mode="llm", workdir=work / "g", spending=SPEND)
++        check("jobs with different requirements are refused in llm mode", False)
++    except ValueError:
++        check("jobs with different requirements are refused in llm mode", True)
++
++    print("static and rules are unchanged by the new code")
++    run, st, _ = go([mk("u1")], lambda s: None, mode="rules",
++                    rule=lambda d, s, n, x: {"status": "failed"} if (s, n) == ("design", 1) else {})
++    check("rules mode: rerun, next, next, done; no controller call",
++          [d["action"]["kind"] for d in run.decisions] == ["rerun", "next", "next", "done"]
++          and run.controller.n_calls == 0 and run.results["u1"].status == "success" and run.end_reason == "all_finished",
++          [d["action"] for d in run.decisions])
++
++    print("llm: a rerun with a hint the model adds to")
++    job = mk("r1")
++
++    def brain_rerun(s):
++        f = s["focus"] if "focus" in s else {}
++        if s["decision_point"] == "failure":
++            return acts({"action": "rerun", "design_id": "r1", "from_stage": "design", "advice": "make the plate thicker",
++                         "why": "gate failed"})
++        if s["decision_point"] == "solve":
++            return acts({"action": "keep", "design_id": "r1", "why": "feasible"})
++        return None
++    run, st, brain = go([job], brain_rerun, rule=lambda d, s, n, x: {"status": "failed"} if (s, n) == ("design", 1) else {})
++    hint = st.of("r1", "design")[1][4] or ""
++    check("the model's rerun is applied: second design launch, the result is a success",
++          len(st.of("r1", "design")) == 2 and run.results["r1"].status == "success", st.calls)
++    check("the hint is the code's text (the failing script, the error) plus the model's note",
++          "script of r1 number 1" in hint and "no valid solid" in hint and hint.endswith("Controller note: make the plate thicker"),
++          hint)
++    row0 = llm_rows(run)[0]
++    check("the log holds decider llm, the proposed and applied actions, the rules' own suggestion and the call file",
++          row0["action"]["kind"] == "rerun" and len(row0["applied"]) == 1 and row0["proposed"]
++          and row0["rules_would"]["kind"] == "rerun" and pathlib.Path(row0["controller"]["file"]).exists(), row0)
++    full = json.loads(pathlib.Path(row0["controller"]["file"]).read_text())
++    check("the call file holds the full snapshot and the reply", full["snapshot"]["decision_point"] == "failure"
++          and "actions" in (full["reply"] or ""), full.keys())
++    check("with the goal not met and nothing more to do the campaign ends with no_further_work",
++          run.end_reason == "no_further_work" and run.dispositions["r1"] == "kept", (run.end_reason, run.dispositions))
++    cr = ledger.rows(run_id=run.controller.campaign_name, role="controller", kind="llm")
++    check("controller overhead is in the ledger, one row per call, and not in the design's cost",
++          len(cr) == run.controller.n_calls >= 3 and all(r["usd"] > 0 for r in cr)
++          and run.results["r1"].cost.usd == 0.0, (len(cr), run.controller.n_calls, run.results["r1"].cost))
++
++    print("llm: the first-launch settings from the start call")
++    seen = {}
++
++    def brain_start(s):
++        if s["decision_point"] == "start":
++            return {"defaults": {"design": {"design_temperature": 0.7}, "solve": {"fidelity": "medium"},
++                                 "setup": {"setup_temperature": 9.0}}, "why": "test"}
++        if s["decision_point"] == "solve":
++            return acts({"action": "keep", "design_id": "s1"})
++        return None
++    run, st, _ = go([mk("s1")], brain_start)
++    check("design and solve launches use the start call's settings; the out-of-bounds stage uses the table's",
++          st.of("s1", "design")[0][3].design_temperature == 0.7 and st.of("s1", "solve")[0][3].fidelity == "medium"
++          and st.of("s1", "setup")[0][3].setup_temperature == 0.1, st.calls)
++    check("the start decision is logged first", run.decisions[0]["controller"]["kind"] == "start")
++
++    print("llm: timeouts and bad answers leave the run unchanged; mixed falls back to the rules")
++    fail_first = lambda d, s, n, x: {"status": "failed"} if (s, n) == ("design", 1) else {}
++
++    def brain_slow(s):
++        if s["decision_point"] == "failure":
++            time.sleep(3.0)
++            return acts({"action": "rerun", "design_id": "t1", "from_stage": "design"})
++        return None
++    run, st, _ = go([mk("t1")], brain_slow, rule=fail_first, table={"controller": {"decide_timeout_s": 1.0}})
++    check("llm, a late answer: the design ends with its failure, one fallback counted, the late answer is ignored",
++          run.results["t1"].status == "failed" and len(st.of("t1", "design")) == 1 and run.fallbacks >= 1
++          and any(str(x).startswith("fallback: timeout") for x in deciders(run)), (deciders(run), run.fallbacks))
++    for label, out in (("an API error", RuntimeError("boom")), ("text that is not JSON", "I think you should rerun")):
++        run, st, _ = go([mk("t2")], lambda s, out=out: out if s["decision_point"] == "failure" else None, rule=fail_first)
++        check(f"llm, {label}: the design ends with its failure and the fallback is counted",
++              run.results["t2"].status == "failed" and run.fallbacks >= 1
++              and any(str(x).startswith("fallback") for x in deciders(run)), deciders(run))
++
++    def both_fail_twice(d, s, n, x):
++        return {"status": "failed"} if s == "design" and n <= 2 else {}
++    run, st, _ = go([mk("m1")], lambda s: acts({"action": "keep", "design_id": "m1"}) if s["decision_point"] == "solve"
++                    else (time.sleep(3.0) if s["decision_point"] == "failure" else None),
++                    mode="mixed", rule=both_fail_twice, table={"controller": {"decide_timeout_s": 1.0}})
++    check("mixed: the first failure is the rules' (no call), the second goes to the model, which times out, "
++          "and the rules rerun again",
++          deciders(run)[0] == "rules" and any("-> rules" in str(x) for x in deciders(run))
++          and len(st.of("m1", "design")) == 3 and run.results["m1"].status == "success" and run.fallbacks >= 1,
++          (deciders(run), len(st.of("m1", "design"))))
++
++    print("llm: a reply with one bad action and one good one")
++
++    def brain_mixed_reply(s):
++        if s["decision_point"] == "failure":
++            return acts({"action": "rerun", "design_id": "nope", "from_stage": "design"},
++                        {"action": "rerun", "design_id": "p1", "from_stage": "design", "advice": "x"})
++        if s["decision_point"] == "solve":
++            return acts({"action": "keep", "design_id": "p1"})
++        return None
++    run, st, _ = go([mk("p1")], brain_mixed_reply, rule=fail_first)
++    row0 = llm_rows(run)[0]
++    check("the good action is applied and the bad one is logged with its reasons",
++          len(row0["applied"]) == 1 and len(row0["rejected"]) == 1 and row0["rejected"][0]["reasons"]
++          and len(st.of("p1", "design")) == 2, row0)
++
++    print("llm: refine re-solves without a model call")
++
++    def brain_refine(s):
++        if s["decision_point"] == "solve":
++            if s["focus"]["fidelity"] == "coarse":
++                return acts({"action": "refine", "design_id": "f1", "settings": {"fidelity": "fine", "solver_threads": 4},
++                             "why": "promising"})
++            return acts({"action": "keep", "design_id": "f1"})
++        return None
++    run, st, _ = go([mk("f1")], brain_refine)
++    solves = st.of("f1", "solve")
++    check("two solves, the second at fine with 4 threads; one design and one setup launch only",
++          len(solves) == 2 and solves[1][3].fidelity == "fine" and solves[1][3].solver_threads == 4
++          and len(st.of("f1", "design")) == 1 and len(st.of("f1", "setup")) == 1, st.calls)
++    check("the design ends with the fine result, kept; refines counted",
++          run.controller.designs["f1"].best_solve.fidelity == "fine" and run.controller.designs["f1"].refines == 1
++          and run.dispositions["f1"] == "kept")
++    later = [x for snap in run_snaps(run)[-1:] for x in snap.get("scores", [])]
++    check("the snapshot of the last solve decision scores the design at its best fidelity so far, fine",
++          bool(later) and all(x["fidelity"] == "fine" for x in later), later)
++
++    print("llm: a failed refine ends the design with its best earlier solve")
++    run, st, _ = go([mk("f2")], lambda s: acts({"action": "refine", "design_id": "f2",
++                                                "settings": {"fidelity": "fine"}}) if s["decision_point"] == "solve" else None,
++                    rule=lambda d, s, n, x: {"status": "failed"} if (s, n) == ("solve", 2) else {})
++    check("the refine failed, the coarse solve's result stands and no second decision was asked",
++          run.results["f2"].status == "success" and run.dispositions["f2"] == "kept"
++          and len(st.of("f2", "solve")) == 2 and run.controller.designs["f2"].best_solve.fidelity == "coarse")
++
++    print("llm: variants, fresh and from_parent")
++    asked = {"n": 0}
++
++    def brain_variants(s):
++        if s["decision_point"] == "solve":
++            return acts({"action": "keep", "design_id": s["focus"]["design_id"]})
++        if s["decision_point"] == "idle":
++            asked["n"] += 1
++            if asked["n"] == 1:
++                return acts({"action": "launch_variant", "mode": "fresh", "advice": "try ribs", "why": "explore"})
++            if asked["n"] == 2:
++                return acts({"action": "launch_variant", "mode": "from_parent", "parent_id": "v1", "advice": "cut mass",
++                             "why": "fix"})
++        return None
++    run, st, _ = go([mk("v1")], brain_variants, table={"goal": {"feasible_designs": 9}})
++    v1, v2 = run.controller.designs.get("v1_v1"), run.controller.designs.get("v1_v2")
++    check("two variants were made, with new ids", v1 is not None and v2 is not None, list(run.results))
++    h1, h2 = st.of("v1_v1", "design")[0][4] or "", st.of("v1_v2", "design")[0][4] or ""
++    check("fresh: new seed, no parent, no parent script in the hint, the same requirements",
++          v1.job.seed != run.controller.designs["v1"].job.seed and v1.job.parent_ids == [] and v1.parent is None
++          and "script of v1" not in h1 and h1 == "Controller note: try ribs"
++          and v1.job.requirements == run.controller.designs["v1"].job.requirements)
++    check("from_parent: the parent's script and its limit gaps are in the hint, with the note; the parent is recorded",
++          v2.job.parent_ids == ["v1"] and v2.parent == "v1" and "script of v1 number 1" in h2 and "limit" in h2
++          and h2.endswith("Controller note: cut mass"), h2)
++    check("the parent's own result is unchanged and all three designs finished",
++          run.results["v1"].status == "success" and all(r.status == "success" for r in run.results.values()))
++
++    print("llm: the goal ends the campaign")
++    run, st, _ = go([mk(f"k{i}") for i in range(4)],
++                    lambda s: acts({"action": "keep", "design_id": s["focus"]["design_id"]})
++                    if s["decision_point"] == "solve" else None, table={"goal": {"feasible_designs": 2}})
++    feas = [r for r in run.results.values() if r.status == "success"]
++    check("requirements met: end_reason, at least two designs, no design left open",
++          run.end_reason == "requirements_met" and len(feas) >= 2 and all(r is not None for r in run.results.values())
++          and run.controller.ended and run.outcome.goal_reached, (run.end_reason, {d: r.status for d, r in run.results.items()}))
++    check("the remaining budget is reported", set(run.remaining) == set(SPEND), run.remaining)
++
++    print("llm: compute runs out")
++    run, st, _ = go([mk(f"c{i}") for i in range(3)], lambda s: None, spending={"local_tokens": 450},
++                    table={"goal": {"feasible_designs": 9}})
++    check("the campaign ends on the budget; every design has a result and unfinished ones are labelled",
++          run.end_reason != "requirements_met" and all(r is not None for r in run.results.values())
++          and all(r.status == "cancelled" and r.reason.startswith("campaign_") for r in run.results.values()
++                  if r.status == "cancelled"), (run.end_reason, {d: (r.status, r.reason) for d, r in run.results.items()}))
++
++    print("llm: the author's example timeline")
++    state = {"idle": 0}
++
++    def rule(d, stage, n, settings):
++        if d in ("D4", "D5") and stage == "design":
++            return {"status": "failed", "reason": "gate"}
++        if d == "D3" and stage == "design" and n == 1:
++            return {"status": "failed", "reason": "gate"}
++        if d == "D1" and stage == "solve":
++            return {"quality": "best"}
++        if d == "D2" and stage == "solve":
++            return {"quality": "bad"}
++        return {}
++
++    def timeline(s):
++        dp, f = s["decision_point"], s.get("focus", {})
++        did = f.get("design_id")
++        if dp == "failure" and did == "D3":
++            return acts({"action": "rerun", "design_id": "D3", "from_stage": "design", "advice": "add ribs near the hole",
++                         "why": "geometry"})
++        if dp == "failure" and did in ("D4", "D5"):
++            return acts({"action": "cancel", "design_id": did, "why": "stuck failing"})
++        if dp == "solve" and did == "D2":
++            return acts({"action": "cancel", "design_id": "D2", "why": "dominated, infeasible"})
++        if dp == "solve" and did == "D1" and f["fidelity"] == "coarse":
++            return acts({"action": "refine", "design_id": "D1", "settings": {"fidelity": "fine", "solver_threads": 4},
++                         "why": "lowest mass so far"})
++        if dp == "solve":
++            return acts({"action": "keep", "design_id": did})
++        if dp == "idle":
++            state["idle"] += 1
++            if state["idle"] == 1:
++                return acts({"action": "launch_variant", "mode": "fresh", "why": "the GPU side emptied"})
++        return None
++    run, st, _ = go([mk(f"D{i}") for i in range(1, 6)], timeline, rule=rule, table={"goal": {"feasible_designs": 9}})
++    d1 = st.of("D1", "solve")
++    check("D1: refined to fine with 4 threads, then kept",
++          len(d1) == 2 and d1[1][3].fidelity == "fine" and d1[1][3].solver_threads == 4 and run.dispositions["D1"] == "kept")
++    check("D3: rerun from design with the model's advice in the hint, then solved",
++          len(st.of("D3", "design")) == 2 and "add ribs near the hole" in (st.of("D3", "design")[1][4] or "")
++          and run.results["D3"].status == "success")
++    check("D2: discarded, its result kept on record", run.dispositions["D2"] == "discarded"
++          and run.results["D2"].status == "success")
++    check("D4 and D5: discarded after their failures", run.dispositions["D4"] == "discarded"
++          and run.dispositions["D5"] == "discarded" and run.results["D4"].status == "failed")
++    check("an idle decision launched a variant", "D1_v1" in run.results and run.results["D1_v1"].status == "success",
++          list(run.results))
++    check("the goal was not met, so the campaign ended for lack of further work, with no stop action anywhere",
++          run.end_reason == "no_further_work", run.end_reason)
++
++
++def run_snaps(run):
++    """The snapshots the controller sent in a run, from its call files."""
++    out = []
++    for d in run.decisions:
++        c = d.get("controller")
++        if c:
++            out.append(json.loads(pathlib.Path(c["file"]).read_text())["snapshot"])
++    return out
++
++
++def offline(_):
++    os.environ["MECH_LLM_LEDGER"] = tempfile.mkdtemp() + "/ledger.jsonl"
++    os.environ.pop("MECH_LLM_PROFILE", None)
++    os.environ.pop("MECH_LLM_VIEWS", None)
++    work = pathlib.Path(tempfile.mkdtemp())
++    holder = {}
++    real = llm._send_anthropic, llm._send_openai
++    llm._send_anthropic = llm._send_openai = lambda s, m, t, sd, sc: holder["brain"](s, m, t, sd, sc)
++    try:
++        pure_checks()
++        campaign_checks(work, holder)
++    finally:
++        llm._send_anthropic, llm._send_openai = real
++    return report()
++
++
++# ---------------- run: real models ----------------
++def cmd_run(a):
++    cases = a.case
++    if not cases:
++        raise SystemExit("name at least one case")
++    s2.need_levels()
++    table = load_table(a.table)
++    if a.profile:
++        table["settings"]["profile"] = a.profile
++    if a.goal:
++        table["goal"]["feasible_designs"] = a.goal
++    for stage in ("design", "setup", "solve"):
++        n = getattr(a, f"parallel_{stage}")
++        if n:
++            table["parallel"][stage] = n
++    spending = json.loads(a.spending) if a.spending else SPEND
++    jobs, names = [], {}
++    for cid in cases:
++        for i in range(a.n):
++            _, _, job = make_job(s2.CASES[cid], seed=12345 + 10 * i)
++            jobs.append(job)
++            names[job.design_id] = cid
++    stamp = datetime.datetime.now().strftime("%m%d_%H%M%S")
++    name = f"step9_{a.mode}_{stamp}"
++    t0 = datetime.datetime.now()
++    run = run_campaign_sync(jobs, mode=a.mode, workdir=a.workdir or OUT / "jobs", table=table, name=name,
++                            spending=spending if a.mode in ("llm", "mixed") or a.spending else None,
++                            summary_path=str(OUT / f"{name}_summary.txt"), echo=True)
++    secs = (datetime.datetime.now() - t0).total_seconds()
++    for did, r in run.results.items():
++        st = run.stages[did]
++        print(f"  {names.get(did, 'variant'):28s} {did}  {r.status:9s} {run.dispositions[did]:10s} stage {r.stage:9s} "
++              f"reason {str(r.reason):20s} launches {[(s.stage, s.status, s.fidelity) for s in st]}")
++        if r.status == "success":
++            m = r.metrics
++            print(f"      {m.mass_g:.1f} g, {m.max_disp_mm:.4f} mm, SF {m.safety_factor:.2f}")
++        elif r.error:
++            print(f"      {r.error[:300]}")
++    by = {}
++    for d in run.decisions:
++        by[d.get("decider", "rules")] = by.get(d.get("decider", "rules"), 0) + 1
++    print(f"\ncampaign {name}: {run.end_reason} (AuCaM: {run.outcome.exit_reason}), {secs:.0f} s, "
++          f"spent {run.outcome.spent}, remaining {run.remaining}")
++    print(f"decisions by decider {by}, controller calls {run.controller.n_calls}, fallbacks {run.fallbacks}")
++    print(ledger.summary(run_id=name))
++    OUT.mkdir(parents=True, exist_ok=True)
++    (OUT / f"run_{stamp}.json").write_text(json.dumps({
++        "mode": a.mode, "table": table, "spending": spending, "seconds": secs, "end_reason": run.end_reason,
++        "dispositions": run.dispositions, "remaining": run.remaining, "fallbacks": run.fallbacks,
++        "decisions": run.decisions, "designs": {d: r.model_dump() for d, r in run.results.items()}},
++        indent=1, default=str))
++    check("every design has a valid result record",
++          all(ResultRecord.model_validate_json(r.model_dump_json()) == r for r in run.results.values()))
++    print("wrote", OUT / f"run_{stamp}.json")
++    return report()
++
++
++# ---------------- threads: does CalculiX speed up? ----------------
++def cmd_threads(a):
++    s2.need_levels()
++    _, _, job = make_job(s2.CASES[a.case], seed=12345)
++    wd = pathlib.Path(a.workdir or OUT / "threads")
++    table = load_table()
++    table["settings"]["view"] = False
++    run = run_campaign_sync([job], mode="static", workdir=wd, table=table, name=f"threads_{uuid.uuid4().hex[:6]}")
++    recs = run.stages[job.design_id]
++    if run.results[job.design_id].status != "success":
++        raise SystemExit(f"the base run failed: {run.results[job.design_id].reason} {run.results[job.design_id].error}")
++    d, p = recs[0], recs[1]
++    print(f"\n{a.case} at {a.fidelity}: one solve per thread count, same mesh settings")
++    for n in (1, 4, 8):
++        rec = solve_stage(job, RunSettings(view=False, fidelity=a.fidelity, solver_threads=n), wd, d.try_dir, p.choice,
++                          setup_dir=p.setup_dir, view_path=p.view_path)
++        solve_s = rec.seconds["simulate"]
++        nodes = (rec.mesh or {}).get("n_nodes")
++        print(f"  threads {n}: {rec.status:8s} {solve_s:7.1f} s, {nodes} nodes")
++    print("a solve that gets no faster with more threads means solver_threads should stay 1 for this mesh size")
++    return 0
++
++
++if __name__ == "__main__":
++    ap = argparse.ArgumentParser()
++    sub = ap.add_subparsers(dest="cmd", required=True)
++    sub.add_parser("offline").set_defaults(fn=offline)
++    p = sub.add_parser("run")
++    p.add_argument("case", nargs="*", choices=list(s2.CASES))
++    p.add_argument("-n", type=int, default=1)
++    p.add_argument("--mode", choices=["static", "rules", "llm", "mixed"], default="llm")
++    p.add_argument("--goal", type=int)
++    p.add_argument("--spending", help='JSON, for example \'{"local_tokens": 600000, "gpu_hours": 2}\'')
++    p.add_argument("--profile", choices=list(llm.config()["profiles"]))
++    p.add_argument("--table", help="a value table JSON file (default: value_table.json)")
++    p.add_argument("--parallel-design", type=int)
++    p.add_argument("--parallel-setup", type=int)
++    p.add_argument("--parallel-solve", type=int)
++    p.add_argument("--workdir")
++    p.set_defaults(fn=cmd_run)
++    q = sub.add_parser("threads")
++    q.add_argument("case", choices=list(s2.CASES))
++    q.add_argument("--fidelity", choices=["coarse", "medium", "fine"], default="medium")
++    q.add_argument("--workdir")
++    q.set_defaults(fn=cmd_threads)
++    args = ap.parse_args()
++    sys.exit(args.fn(args))
+diff --git a/value_table.json b/value_table.json
+index 2708bf7..9f02154 100644
+--- a/value_table.json
++++ b/value_table.json
+@@ -1,5 +1,5 @@
+ {
+-  "_note": "Fixed values for the Tier 3 run settings, read by the static and rules-only controller modes. Starting values chosen by Claude for step 7, not tuned: change them freely, and write the table you used into the experiment record. claims: design and setup both use the GPU through Ollama, solve only CPU cores; with one GPU in capacity a design and a setup launch do not overlap. A solve reports no model tokens, so its local_tokens limit is only a margin.",
++  "_note": "Fixed values for the Tier 3 run settings, read by every controller mode. Starting values chosen by Claude, not tuned: change them freely, and write the table you used into the experiment record. claims: design and setup both use the GPU through Ollama, solve only CPU cores; with one GPU in capacity a design and a setup launch do not overlap. A solve reports no model tokens, so its local_tokens limit is only a margin. parallel.solve is 8 since step 9 (it was 3): the machine has 24 cores. A solve launch claims solver_threads CPUs when the controller sets more than 1.",
+   "settings": {
+     "design_attempts": 1,
+     "design_temperature": 0.4,
+@@ -11,7 +11,8 @@
+     "timeout_s": 300,
+     "fidelity": "coarse",
+     "max_nodes": 500000,
+-    "profile": null
++    "profile": null,
++    "solver_threads": 1
+   },
+   "rerun": {
+     "design_temperature_step": 0.0,
+@@ -21,7 +22,7 @@
+     "rerun_cap": 2,
+     "design_token_cap": 150000
+   },
+-  "parallel": {"design": 1, "setup": 1, "solve": 3},
++  "parallel": {"design": 1, "setup": 1, "solve": 8},
+   "capacity": {"gpus": 1},
+   "claims": {
+     "design": {"cpus": 1, "gpus": 1},
+@@ -32,5 +33,30 @@
+     "design": {"local_tokens": 60000, "cpu_hours": 0.25, "gpu_hours": 0.25},
+     "setup": {"local_tokens": 30000, "cpu_hours": 0.1, "gpu_hours": 0.1},
+     "solve": {"local_tokens": 1000, "cpu_hours": 0.5, "gpu_hours": 0.01}
++  },
++  "bounds": {
++    "_note": "What the LLM controller may set per launch (step 9). [low, high], both ends allowed. Starting values, not tuned. fidelity is one of coarse, medium, fine. use_schema, view and profile are not settable by the controller.",
++    "design_attempts": [1, 2],
++    "design_temperature": [0.0, 1.0],
++    "setup_attempts": [1, 2],
++    "setup_temperature": [0.0, 1.0],
++    "seed": [0, 2147483647],
++    "max_nodes": [50000, 600000],
++    "timeout_s": [60, 600],
++    "solver_threads": [1, 8]
++  },
++  "controller": {
++    "_note": "Guards of the LLM controller (modes llm and mixed). decide_timeout_s: how long a decision may take before the fallback runs. max_decisions and max_controller_usd: per campaign; past either, decisions take the fallback. max_designs: runaway guard on designs per campaign, variants included. refine_cap: extra solves per design. idle_cooldown_s: least time between idle decisions while something is still running. mixed_routine: 'stage:reason' patterns that rules handle in mixed mode ('*' matches any); every pattern counts only for a design's first failure, except those starting with '*:'.",
++    "decide_timeout_s": 45,
++    "max_decisions": 60,
++    "max_controller_usd": 0.5,
++    "max_designs": 50,
++    "refine_cap": 2,
++    "idle_cooldown_s": 60,
++    "mixed_routine": ["design:*", "setup:invalid_choice", "*:llm_error", "*:timeout"]
++  },
++  "goal": {
++    "_note": "The campaign ends early when this many designs meet every limit (best-fidelity result, not discarded). Otherwise it ends when compute runs out.",
++    "feasible_designs": 3
+   }
+ }

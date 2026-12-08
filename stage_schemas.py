@@ -12,7 +12,8 @@ from schemas import Cost, Strict
 
 class RunSettings(Strict):
     """How one launch is carried out (Tier 3 in aucam_steps_and_parameters.md). Static and rules-only modes
-    take these from value_table.json; the LLM controller (step 14) will choose them per launch.
+    take these from value_table.json; the LLM controller (step 9) chooses them per launch, inside the bounds
+    of controller_llm.DEFAULT_BOUNDS.
 
     One stage workflow is one attempt, so the attempt counts default to 1. The equivalence test with
     run_job sets them to the job's attempt_budget and 3.
@@ -28,6 +29,7 @@ class RunSettings(Strict):
     fidelity: Literal["coarse", "medium", "fine"] = "coarse"
     max_nodes: int | None = Field(500_000, ge=1)  # None: no node limit
     profile: str | None = None                    # hybrid, all_cloud, all_local; None: the default
+    solver_threads: int = Field(1, ge=1)          # CPU threads for CalculiX in a solve launch; also its CPU claim
 
 
 class StageRecord(Strict):

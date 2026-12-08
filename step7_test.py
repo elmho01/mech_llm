@@ -201,7 +201,7 @@ def offline(_):
             check("an unknown run setting is rejected", False)
         except ValueError:
             check("an unknown run setting is rejected", True)
-        for bad, err in (("llm", NotImplementedError), ("mixed", NotImplementedError), ("fast", ValueError)):
+        for bad, err in (("fast", ValueError),):         # llm and mixed exist since step 9 (step9_test.py)
             try:
                 StageController([mk("m1")], mode=bad, workdir=work / "m")
                 check(f"mode {bad!r} is refused", False)

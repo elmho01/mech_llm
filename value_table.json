@@ -1,5 +1,5 @@
 {
-  "_note": "Fixed values for the Tier 3 run settings, read by the static and rules-only controller modes. Starting values chosen by Claude for step 7, not tuned: change them freely, and write the table you used into the experiment record. claims: design and setup both use the GPU through Ollama, solve only CPU cores; with one GPU in capacity a design and a setup launch do not overlap. A solve reports no model tokens, so its local_tokens limit is only a margin.",
+  "_note": "Fixed values for the Tier 3 run settings, read by every controller mode. Starting values chosen by Claude, not tuned: change them freely, and write the table you used into the experiment record. claims: design and setup both use the GPU through Ollama, solve only CPU cores; capacity.gpus is 2 (two streams): at most two design or setup launches run at once, which needs OLLAMA_NUM_PARALLEL=2 for the local model, and GPU hours accrue about twice as fast (each launch is charged its own wall time). Set it to 1 for one stream (also set parallel.design to 1). A solve reports no model tokens, so its local_tokens limit is only a margin. parallel.solve is 8 since step 9 (it was 3): the machine has 24 cores. A solve launch claims solver_threads CPUs when the controller sets more than 1.",
   "settings": {
     "design_attempts": 1,
     "design_temperature": 0.4,
@@ -11,7 +11,8 @@
     "timeout_s": 300,
     "fidelity": "coarse",
     "max_nodes": 500000,
-    "profile": null
+    "profile": null,
+    "solver_threads": 4
   },
   "rerun": {
     "design_temperature_step": 0.0,
@@ -21,16 +22,41 @@
     "rerun_cap": 2,
     "design_token_cap": 150000
   },
-  "parallel": {"design": 1, "setup": 1, "solve": 3},
-  "capacity": {"gpus": 1},
+  "parallel": {"design": 2, "setup": 1, "solve": 8},
+  "capacity": {"gpus": 2},
   "claims": {
     "design": {"cpus": 1, "gpus": 1},
     "setup": {"cpus": 1, "gpus": 1},
     "solve": {"cpus": 1}
   },
   "limits": {
-    "design": {"local_tokens": 60000, "cpu_hours": 0.25, "gpu_hours": 0.25},
-    "setup": {"local_tokens": 30000, "cpu_hours": 0.1, "gpu_hours": 0.1},
-    "solve": {"local_tokens": 1000, "cpu_hours": 0.5, "gpu_hours": 0.01}
+    "design": {"local_tokens": 60000, "cpu_hours": 0.05, "gpu_hours": 0.12},
+    "setup":  {"local_tokens": 30000, "cpu_hours": 0.05, "gpu_hours": 0.05},
+    "solve":  {"local_tokens": 1000,  "cpu_hours": 0.3,  "gpu_hours": 0.01}
+  },
+  "bounds": {
+    "_note": "What the LLM controller may set per launch (step 9). [low, high], both ends allowed. Starting values, not tuned. fidelity is one of coarse, medium, fine. use_schema, view and profile are not settable by the controller.",
+    "design_attempts": [1, 2],
+    "design_temperature": [0.0, 1.0],
+    "setup_attempts": [1, 2],
+    "setup_temperature": [0.0, 1.0],
+    "seed": [0, 2147483647],
+    "max_nodes": [50000, 600000],
+    "timeout_s": [60, 600],
+    "solver_threads": [1, 8]
+  },
+  "controller": {
+    "_note": "Guards of the LLM controller (modes llm and mixed). decide_timeout_s: how long a decision may take before the fallback runs. max_decisions: per campaign; past it, decisions take the fallback. The cloud dollar cap of the controller is the key usd in the campaign spending (default 0.10 in step9_test.py, with the other limits there), not here; once it is used up the campaign ends like any other spent budget. max_designs: runaway guard on designs per campaign, variants included. refine_cap: extra solves per design. fix_cap: from_parent fixes per parent design. idle_cooldown_s: least time between idle decisions while something is still running. mixed_routine: 'stage:reason' patterns that rules handle in mixed mode ('*' matches any); every pattern counts only for a design's first failure, except those starting with '*:'.",
+    "decide_timeout_s": 45,
+    "max_decisions": 300,
+    "max_designs": 50,
+    "refine_cap": 2,
+    "fix_cap": 2,
+    "idle_cooldown_s": 60,
+    "mixed_routine": ["design:*", "setup:invalid_choice", "*:llm_error", "*:timeout"]
+  },
+  "goal": {
+    "_note": "The campaign ends early when this many designs meet every limit (best-fidelity result, not discarded). Otherwise it ends when compute runs out.",
+    "feasible_designs": 3
   }
 }

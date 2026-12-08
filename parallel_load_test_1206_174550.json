@@ -1,0 +1,238 @@
+{
+ "args": {
+  "host": null,
+  "model": null,
+  "requests": 3,
+  "num_predict": 768,
+  "num_ctx": 16384,
+  "seed": 12345,
+  "no_cad": false,
+  "cad_python": "/home/elmho/Rutgers/hpc/mech_llm/cad-env/bin/python",
+  "cad_timeout": 120.0,
+  "timeout": 300.0,
+  "warn_pct": 10.0,
+  "fail_pct": 25.0,
+  "max_phase_seconds": 600.0,
+  "out": null,
+  "sim_workers": 8,
+  "sim_seconds": 20.0,
+  "inp": "runs/step5/setup/wall_bracket_v1_r0_1205_200747/attempt1/job.inp",
+  "solves": 1,
+  "threads": 8,
+  "min_solves": 3,
+  "ccx_cmd": "ccx",
+  "solve_timeout": 600.0
+ },
+ "model": "cad_llm:latest",
+ "overall": "WARN",
+ "checks": [
+  [
+   "PASS",
+   "LLM tokens/s change -0.4% with the solver running"
+  ],
+  [
+   "PASS",
+   "solver speed change -7.8% while the Builder ran"
+  ],
+  [
+   "PASS",
+   "CAD passes 0/3 together, 0/3 alone"
+  ],
+  [
+   "WARN",
+   "3 CAD run(s) failed even alone; that is model output quality, not load (errors: ['no code found in reply', 'no code found in reply'])"
+  ],
+  [
+   "WARN",
+   "some replies hit --num-predict and were cut off; raise it if CAD failures are cut-off scripts"
+  ]
+ ],
+ "summary": {
+  "alone": {
+   "requests": 3,
+   "ok": 3,
+   "tok_s": 83.55480112541431,
+   "wall_s": 9.497002998987833,
+   "truncated": 3,
+   "cad_runs": 3,
+   "cad_ok": 0,
+   "cad_secs": 0.0,
+   "cad_errors": [
+    "no code found in reply",
+    "no code found in reply",
+    "no code found in reply"
+   ]
+  },
+  "together": {
+   "requests": 3,
+   "ok": 3,
+   "tok_s": 83.22690457808604,
+   "wall_s": 9.394426266352335,
+   "truncated": 3,
+   "cad_runs": 3,
+   "cad_ok": 0,
+   "cad_secs": 0.0,
+   "cad_errors": [
+    "no code found in reply",
+    "no code found in reply",
+    "no code found in reply"
+   ]
+  },
+  "sim_alone": {
+   "kind": "ccx",
+   "unit": "s per solve",
+   "n": 3,
+   "failed": 0,
+   "mean_solve_s": 3.665635903676351,
+   "errors": []
+  },
+  "sim_together": {
+   "kind": "ccx",
+   "unit": "s per solve",
+   "n": 7,
+   "failed": 0,
+   "mean_solve_s": 3.951300621032715,
+   "errors": []
+  }
+ },
+ "windows": {
+  "A": {
+   "samples": 27,
+   "cpu_mean": 29.509876543209877,
+   "cpu_max": 32.983333333333334,
+   "busy_mean": 0.07407407407407407,
+   "busy_max": 1,
+   "gpu_util": 91.77777777777777,
+   "gpu_mem_mb": 20153.0,
+   "gpu_temp_max": 48.0,
+   "gpu_power_w": 340.7692592592593,
+   "gpu_sm_mhz": 1656.111111111111
+  },
+  "B": {
+   "samples": 11,
+   "cpu_mean": 16.56742424242424,
+   "cpu_max": 33.887499999999996,
+   "busy_mean": 0.36363636363636365,
+   "busy_max": 2,
+   "gpu_util": 6.545454545454546,
+   "gpu_mem_mb": 20147.0,
+   "gpu_temp_max": 41.0,
+   "gpu_power_w": 111.77,
+   "gpu_sm_mhz": 1695.0
+  },
+  "C": {
+   "samples": 28,
+   "cpu_mean": 42.87738095238095,
+   "cpu_max": 62.104166666666664,
+   "busy_mean": 1.2142857142857142,
+   "busy_max": 5,
+   "gpu_util": 93.42857142857143,
+   "gpu_mem_mb": 20148.0,
+   "gpu_temp_max": 53.0,
+   "gpu_power_w": 336.2089285714286,
+   "gpu_sm_mhz": 1615.1785714285713
+  }
+ },
+ "rows": {
+  "A": [
+   {
+    "ok": true,
+    "error": null,
+    "wall_s": 9.617650508880615,
+    "tok_s": 83.48453128381708,
+    "eval_count": 768,
+    "prompt_s": 0.254377,
+    "load_s": 0.000641388,
+    "truncated": true,
+    "i": 0,
+    "cad": {
+     "ok": false,
+     "error": "no code found in reply",
+     "secs": 0.0
+    }
+   },
+   {
+    "ok": true,
+    "error": null,
+    "wall_s": 9.56099820137024,
+    "tok_s": 83.34236751574959,
+    "eval_count": 768,
+    "prompt_s": 0.144984,
+    "load_s": 0.000526466,
+    "truncated": true,
+    "i": 1,
+    "cad": {
+     "ok": false,
+     "error": "no code found in reply",
+     "secs": 0.0
+    }
+   },
+   {
+    "ok": true,
+    "error": null,
+    "wall_s": 9.312360286712646,
+    "tok_s": 83.83750457667628,
+    "eval_count": 768,
+    "prompt_s": 0.147598,
+    "load_s": 0.000436245,
+    "truncated": true,
+    "i": 2,
+    "cad": {
+     "ok": false,
+     "error": "no code found in reply",
+     "secs": 0.0
+    }
+   }
+  ],
+  "C": [
+   {
+    "ok": true,
+    "error": null,
+    "wall_s": 9.35725450515747,
+    "tok_s": 83.56122263125151,
+    "eval_count": 768,
+    "prompt_s": 0.161142,
+    "load_s": 0.000539706,
+    "truncated": true,
+    "i": 0,
+    "cad": {
+     "ok": false,
+     "error": "no code found in reply",
+     "secs": 0.0
+    }
+   },
+   {
+    "ok": true,
+    "error": null,
+    "wall_s": 9.422436237335205,
+    "tok_s": 82.9354125356444,
+    "eval_count": 768,
+    "prompt_s": 0.156472,
+    "load_s": 0.000425225,
+    "truncated": true,
+    "i": 1,
+    "cad": {
+     "ok": false,
+     "error": "no code found in reply",
+     "secs": 0.0
+    }
+   },
+   {
+    "ok": true,
+    "error": null,
+    "wall_s": 9.403588056564331,
+    "tok_s": 83.1840785673622,
+    "eval_count": 768,
+    "prompt_s": 0.164515,
+    "load_s": 0.000604797,
+    "truncated": true,
+    "i": 2,
+    "cad": {
+     "ok": false,
+     "error": "no code found in reply",
+     "secs": 0.0
+    }
+   }
+  ]
+ }
+}

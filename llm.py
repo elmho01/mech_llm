@@ -78,6 +78,11 @@ def _client(name):
     return openai.OpenAI(base_url=b["base_url"], api_key=b["api_key"], timeout=b["timeout_s"])
 
 
+def _timed(client, s):
+    """The cached client, with this call's own time limit when the role settings carry one (timeout_s)."""
+    return client.with_options(timeout=s["timeout_s"]) if s.get("timeout_s") else client
+
+
 def _send_anthropic(s, messages, temperature, seed, schema):
     # The 5.5 models take no temperature, and the API has no seed, so neither is sent.
     from anthropic import transform_schema
@@ -93,7 +98,7 @@ def _send_anthropic(s, messages, temperature, seed, schema):
         out["format"] = {"type": "json_schema", "schema": transform_schema(schema)}
     if out:
         kw["output_config"] = out
-    r = _client(s["backend"]).messages.create(**kw)
+    r = _timed(_client(s["backend"]), s).messages.create(**kw)
     u = r.usage
     return Reply(text="".join(b.text for b in r.content if b.type == "text"),
                  backend=s["backend"], model=r.model,
@@ -114,7 +119,7 @@ def _send_openai(s, messages, temperature, seed, schema):
     if schema is not None:
         kw["response_format"] = {"type": "json_schema", "json_schema": {
             "name": schema.get("title", "reply"), "schema": schema}}
-    r = _client(s["backend"]).chat.completions.create(**kw)
+    r = _timed(_client(s["backend"]), s).chat.completions.create(**kw)
     c = r.choices[0]
     return Reply(text=c.message.content or "", backend=s["backend"], model=s["model"],
                  input_tokens=r.usage.prompt_tokens, output_tokens=r.usage.completion_tokens,
@@ -122,14 +127,17 @@ def _send_openai(s, messages, temperature, seed, schema):
 
 
 def complete(role, messages, *, profile=None, backend=None, model=None,
-             temperature=None, seed=None, schema=None):
+             temperature=None, seed=None, schema=None, timeout_s=None):
     """Send chat messages ({"role", "content"}) for one pipeline role.
 
     schema: a pydantic model class or a JSON schema dict for structured output.
     backend, model: per-call override, for example from a controller launch context.
+    timeout_s: time limit of this call in seconds; None keeps the backend's limit from llm_config.json.
     Raises on API errors and refusals. Failed calls are logged too.
     """
     s = role_settings(role, profile, backend=backend, model=model)
+    if timeout_s is not None:
+        s["timeout_s"] = timeout_s
     if schema is not None and not isinstance(schema, dict):
         schema = schema.model_json_schema()
     local = s["placement"] == "local"

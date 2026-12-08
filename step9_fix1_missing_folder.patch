@@ -1,0 +1,26 @@
+--- a/exec_campaign.py	2026-12-06 15:25:51.642840187 -0500
++++ b/exec_campaign.py	2026-12-06 15:25:51.950619130 -0500
+@@ -479,6 +479,13 @@
+     def _end_with(self, st, base):
+         """The design ends with `base` (a crash): in the LLM modes with its best solve if it has one."""
+         st.last_failure = base
++        row = {"ts": round(time.time(), 3), "mode": self.mode, "design_id": st.job.design_id, "after": None,
++               "action": {"kind": "stop", "stage": None, "hint": False, "why": base.error}, "decider": "crash"}
++        self.decisions.append(row)
++        with open(self.workdir / "decisions.jsonl", "a") as f:
++            f.write(json.dumps(row, default=str) + "\n")
++        self._say(f"{st.job.design_id}: the {base.stage} workflow crashed before it wrote a stage record "
++                  f"({str(base.error)[:200]}). Nothing was decided; the design ends here.")
+         if self.mode in LLM_MODES:
+             self._settle(st)
+         else:
+--- a/step9_test.py	2026-12-06 15:25:51.643024065 -0500
++++ b/step9_test.py	2026-12-06 15:25:51.778619124 -0500
+@@ -261,6 +261,7 @@
+         if done is not None:
+             return done
+         d = self.work / job.design_id
++        d.mkdir(parents=True, exist_ok=True)
+         script = d / f"script{launch_no}.py"
+         script.write_text(f"# script of {job.design_id} number {launch_no}\n")
+         self.scripts[job.design_id] = str(script)

@@ -310,11 +310,12 @@ def solve_stage(job: JobSpec, settings: RunSettings, workdir, try_dir, choice, *
                               result=cancelled_result(job, "simulate", why, design_rec), **common)
             sdir = fresh(pathlib.Path(setup_dir or tdir / "setup") / "attempt1")
             t = time.perf_counter()
+            more = {} if settings.solver_threads == 1 else {"solver_threads": settings.solver_threads}
             try:
                 sim = simulate(step, design_rec["result"]["volume_mm3"], choice["support_faces"],
                                choice["load_faces"], job.requirements.load, job.requirements.material,
                                support_dofs=tuple(job.support_dofs), fidelity=settings.fidelity, workdir=sdir,
-                               timeout_s=settings.timeout_s, max_nodes=settings.max_nodes)
+                               timeout_s=settings.timeout_s, max_nodes=settings.max_nodes, **more)
             finally:
                 secs["simulate"] += time.perf_counter() - t
             sim = {**sim, "warnings": list(sim.get("warnings", [])) + list(setup_warnings)}

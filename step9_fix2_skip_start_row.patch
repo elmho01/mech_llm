@@ -1,0 +1,12 @@
+--- a/step9_test.py	2026-12-06 15:28:26.242457527 -0500
++++ b/step9_test.py	2026-12-06 15:28:26.379175254 -0500
+@@ -360,7 +360,8 @@
+         return [d.get("decider") for d in run.decisions]
+ 
+     def llm_rows(run):
+-        return [d for d in run.decisions if d.get("decider") == "llm"]
++        """The model's decisions about stages: the start call's row (kind "start", no design) is left out."""
++        return [d for d in run.decisions if d.get("decider") == "llm" and (d.get("controller") or {}).get("kind") == "stage"]
+ 
+     print("modes, guards")
+     for bad in ("llm", "mixed"):

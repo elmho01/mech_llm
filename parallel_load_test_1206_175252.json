@@ -1,0 +1,241 @@
+{
+ "args": {
+  "host": null,
+  "model": null,
+  "requests": 3,
+  "num_predict": 2048,
+  "no_think": true,
+  "num_ctx": 16384,
+  "seed": 12345,
+  "no_cad": false,
+  "cad_python": "/home/elmho/Rutgers/hpc/mech_llm/cad-env/bin/python",
+  "cad_timeout": 120.0,
+  "timeout": 300.0,
+  "warn_pct": 10.0,
+  "fail_pct": 25.0,
+  "max_phase_seconds": 600.0,
+  "out": null,
+  "sim_workers": 8,
+  "sim_seconds": 20.0,
+  "inp": "runs/step5/setup/deck_bridge_v2_r2_1205_200747/attempt1/job.inp",
+  "solves": 1,
+  "threads": 8,
+  "min_solves": 3,
+  "ccx_cmd": "ccx",
+  "solve_timeout": 600.0
+ },
+ "model": "cad_llm:latest",
+ "overall": "WARN",
+ "checks": [
+  [
+   "PASS",
+   "LLM tokens/s change -1.6% with the solver running"
+  ],
+  [
+   "PASS",
+   "solver speed change -9.4% while the Builder ran"
+  ],
+  [
+   "PASS",
+   "CAD passes 0/3 together, 0/3 alone"
+  ],
+  [
+   "WARN",
+   "3 CAD run(s) failed even alone; that is model output quality, not load (errors: [\"TypeError: 'list' object is not callable\", \"TypeError: 'list' object is not callable\"])"
+  ]
+ ],
+ "summary": {
+  "alone": {
+   "requests": 3,
+   "ok": 3,
+   "tok_s": 80.2731694699876,
+   "wall_s": 13.373547951380411,
+   "truncated": 0,
+   "cad_runs": 3,
+   "cad_ok": 0,
+   "cad_secs": 1.297865867614746,
+   "cad_errors": [
+    "TypeError: 'list' object is not callable",
+    "TypeError: 'list' object is not callable",
+    "TypeError: 'list' object is not callable"
+   ]
+  },
+  "together": {
+   "requests": 3,
+   "ok": 3,
+   "tok_s": 78.95467921567906,
+   "wall_s": 13.513006766637167,
+   "truncated": 0,
+   "cad_runs": 3,
+   "cad_ok": 0,
+   "cad_secs": 1.3845362663269043,
+   "cad_errors": [
+    "TypeError: 'list' object is not callable",
+    "TypeError: 'list' object is not callable",
+    "TypeError: 'list' object is not callable"
+   ]
+  },
+  "sim_alone": {
+   "kind": "ccx",
+   "unit": "s per solve",
+   "n": 3,
+   "failed": 0,
+   "mean_solve_s": 3.115161577860514,
+   "errors": []
+  },
+  "sim_together": {
+   "kind": "ccx",
+   "unit": "s per solve",
+   "n": 13,
+   "failed": 0,
+   "mean_solve_s": 3.4093852776747484,
+   "errors": []
+  }
+ },
+ "windows": {
+  "A": {
+   "samples": 42,
+   "cpu_mean": 26.692460317460316,
+   "cpu_max": 30.275000000000002,
+   "busy_mean": 0.2619047619047619,
+   "busy_max": 1,
+   "gpu_util": 87.42857142857143,
+   "gpu_mem_mb": 20157.0,
+   "gpu_temp_max": 60.0,
+   "gpu_power_w": 330.9833333333333,
+   "gpu_sm_mhz": 1621.0714285714287
+  },
+  "B": {
+   "samples": 10,
+   "cpu_mean": 11.978333333333333,
+   "cpu_max": 17.929166666666667,
+   "busy_mean": 0.4,
+   "busy_max": 1,
+   "gpu_util": 4.9,
+   "gpu_mem_mb": 20167.0,
+   "gpu_temp_max": 55.0,
+   "gpu_power_w": 115.654,
+   "gpu_sm_mhz": 1611.0
+  },
+  "C": {
+   "samples": 43,
+   "cpu_mean": 39.38720930232558,
+   "cpu_max": 55.425000000000004,
+   "busy_mean": 0.7674418604651163,
+   "busy_max": 2,
+   "gpu_util": 88.32558139534883,
+   "gpu_mem_mb": 20161.0,
+   "gpu_temp_max": 64.0,
+   "gpu_power_w": 329.3553488372093,
+   "gpu_sm_mhz": 1649.6511627906978
+  }
+ },
+ "rows": {
+  "A": [
+   {
+    "ok": true,
+    "error": null,
+    "wall_s": 13.484303951263428,
+    "tok_s": 80.69081751511325,
+    "eval_count": 1054,
+    "prompt_s": 0.248673,
+    "load_s": 0.001163783,
+    "truncated": false,
+    "i": 0,
+    "cad": {
+     "ok": false,
+     "error": "TypeError: 'list' object is not callable",
+     "inner_secs": 1.0471770763397217,
+     "secs": 1.2956173419952393
+    }
+   },
+   {
+    "ok": true,
+    "error": null,
+    "wall_s": 13.325439453125,
+    "tok_s": 80.03413372276192,
+    "eval_count": 1054,
+    "prompt_s": 0.150604,
+    "load_s": 0.000579996,
+    "truncated": false,
+    "i": 1,
+    "cad": {
+     "ok": false,
+     "error": "TypeError: 'list' object is not callable",
+     "inner_secs": 1.0654780864715576,
+     "secs": 1.313124418258667
+    }
+   },
+   {
+    "ok": true,
+    "error": null,
+    "wall_s": 13.310900449752808,
+    "tok_s": 80.09455717208763,
+    "eval_count": 1054,
+    "prompt_s": 0.145991,
+    "load_s": 0.000592336,
+    "truncated": false,
+    "i": 2,
+    "cad": {
+     "ok": false,
+     "error": "TypeError: 'list' object is not callable",
+     "inner_secs": 1.0441749095916748,
+     "secs": 1.284855842590332
+    }
+   }
+  ],
+  "C": [
+   {
+    "ok": true,
+    "error": null,
+    "wall_s": 13.615302085876465,
+    "tok_s": 78.33098811048563,
+    "eval_count": 1054,
+    "prompt_s": 0.153764,
+    "load_s": 0.000562456,
+    "truncated": false,
+    "i": 0,
+    "cad": {
+     "ok": false,
+     "error": "TypeError: 'list' object is not callable",
+     "inner_secs": 1.158456802368164,
+     "secs": 1.4372625350952148
+    }
+   },
+   {
+    "ok": true,
+    "error": null,
+    "wall_s": 13.453888893127441,
+    "tok_s": 79.28272452750994,
+    "eval_count": 1054,
+    "prompt_s": 0.153738,
+    "load_s": 0.000568006,
+    "truncated": false,
+    "i": 1,
+    "cad": {
+     "ok": false,
+     "error": "TypeError: 'list' object is not callable",
+     "inner_secs": 1.0902490615844727,
+     "secs": 1.3769965171813965
+    }
+   },
+   {
+    "ok": true,
+    "error": null,
+    "wall_s": 13.469829320907593,
+    "tok_s": 79.2503250090416,
+    "eval_count": 1054,
+    "prompt_s": 0.162966,
+    "load_s": 0.001185762,
+    "truncated": false,
+    "i": 2,
+    "cad": {
+     "ok": false,
+     "error": "TypeError: 'list' object is not callable",
+     "inner_secs": 1.1064252853393555,
+     "secs": 1.3393497467041016
+    }
+   }
+  ]
+ }
+}
