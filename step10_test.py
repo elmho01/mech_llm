@@ -245,7 +245,7 @@ def campaign_checks(work, holder):
         t = load_table()
         t["settings"]["view"] = False
         t["goal"]["feasible_designs"] = 9
-        t["controller"] = {**t["controller"], "plan_timeout_s": plan_timeout}
+        t["controller"] = {**t["controller"], "plan_timeout_s": plan_timeout, "llm_control": False}
         run = run_campaign_sync(jobs, mode="llm", workdir=tempfile.mkdtemp(dir=work), table=t,
                                 name=f"s10_{uuid.uuid4().hex[:6]}", policy_interval_s=0.2, idle_exit_s=60,
                                 spending=TEST_SPEND, variant_planner=P.variant_planner(criteria),

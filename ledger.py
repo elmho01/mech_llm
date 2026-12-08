@@ -37,11 +37,13 @@ def write(kind, **fields):
     return row
 
 
-def record_tool(stage, seconds, cores=1, ok=True):
-    """CPU work. cpu_core_s is wall time x cores claimed, an upper estimate."""
+def record_tool(stage, seconds, cores=1, ok=True, gpu=False):
+    """CPU work. cpu_core_s is wall time x cores claimed, an upper estimate. gpu=True: the tool also
+    held the GPU for that time."""
     seconds = float(seconds or 0.0)
+    extra = {"gpu_s": round(seconds, 3)} if gpu else {}
     return write("tool", role=stage, seconds=round(seconds, 3),
-                 cpu_core_s=round(seconds * cores, 3), ok=ok)
+                 cpu_core_s=round(seconds * cores, 3), ok=ok, **extra)
 
 
 def rows(**match):

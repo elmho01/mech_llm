@@ -398,6 +398,9 @@ class Brain:
         if s["role"] != "controller":
             raise AssertionError(f"a model call for role {s['role']!r}: the stages are scripted")
         snap = json.loads(messages[1]["content"].split("\n", 1)[1])
+        if snap["decision_point"] == "schedule":          # llm_control: start everything that waits
+            reply = json.dumps({"start": [w["id"] for w in snap["waiting"]], "why": "scripted"})
+            return llm.Reply(reply, s["backend"], s["model"], 300, 20, 0, 0, "stop")
         with self.lock:
             self.snaps.append(snap)
         out = self.fn(snap)
@@ -419,6 +422,7 @@ def campaign_checks(work, holder):
         stages, brain = Stages(tempfile.mkdtemp(dir=work), rule, delay), Brain(fn)
         holder["brain"] = brain
         t = load_table()
+        t["controller"]["llm_control"] = False          # these tests check the rules and caps
         for k, v in (table or {}).items():
             t[k] = {**t[k], **v} if isinstance(v, dict) and isinstance(t.get(k), dict) else v
         t["settings"]["view"] = False
@@ -461,6 +465,13 @@ def campaign_checks(work, holder):
           [d["action"]["kind"] for d in run.decisions] == ["rerun", "next", "next", "done"]
           and run.controller.n_calls == 0 and run.results["u1"].status == "success" and run.end_reason == "all_finished",
           [d["action"] for d in run.decisions])
+
+    print("llm_control: the model starts the launches")
+    run, st, _ = go([mk("lc1"), mk("lc2")], lambda s: None, table={"controller": {"llm_control": True}})
+    check("both designs solve, and the model's scheduling answers are logged",
+          all(r.status == "success" for r in run.results.values())
+          and (run.controller.workdir / "schedule.jsonl").is_file(),
+          {k: v.reason for k, v in run.results.items()})
 
     print("llm: a rerun with a hint the model adds to")
     job = mk("r1")
@@ -871,6 +882,7 @@ def _last_success(recs, stage):
 
 
 def cmd_threads(a):
+    os.environ["MECH_LLM_GPU_SOLVE"] = "0"        # this times CalculiX, not the GPU solve
     wd = pathlib.Path(a.workdir or OUT / "threads")
     if a.source:                                  # reuse a design an earlier run already built and set up
         src = pathlib.Path(a.source)

@@ -69,8 +69,10 @@ from dataclasses import dataclass, field
 import controller_llm as C
 import ledger
 import llm
-from aucam import (CampaignBudget, CampaignController, CampaignManager, CampaignSpec, FIFOSchedulingPolicy,
+from aucam import (CampaignBudget, CampaignController, CampaignManager, CampaignSpec,
                    LaunchPriority, LaunchRequest, PolicyResult, WorkflowConfig, WorkflowReporter)
+from gpu_policy import GpuUsagePolicy, LLMStartPolicy
+from gpu_solver import use_gpu, usage_report, gpu_reading
 from pipeline import PREVIOUS, retry_prompt
 from schemas import JobSpec, ResultRecord
 from stage_schemas import RunSettings, StageRecord
@@ -445,6 +447,8 @@ class StageController(CampaignController):
         # step 9
         self.cfg, self.goal, self.bounds = self.table["controller"], self.table["goal"], self.table["bounds"]
         self.spending = dict(spending or {})
+        self.full_control = mode == "llm" and bool(self.cfg.get("llm_control"))   # the LLM decides, without caps
+        self.scheduler = None
         self.ended = False
         self.end_reason = None
         self.ready = mode != "llm"              # llm waits for the start-of-campaign settings before launching
@@ -480,6 +484,8 @@ class StageController(CampaignController):
         """Release the worker threads. A call still waiting on the network ends at its own time limit."""
         if self.pool is not None:
             self.pool.shutdown(wait=False, cancel_futures=True)
+        if self.scheduler is not None:
+            self.scheduler.pool.shutdown(wait=False, cancel_futures=True)
 
     # ---- launching ----
     def _rules_step(self, st, stage):
@@ -620,7 +626,7 @@ class StageController(CampaignController):
             self._log(st, rec, Action("done", why="simulation ran"))
             return self._finish(st, ResultRecord.model_validate(rec.result))
         if rec.status == "success" and rec.stage == "setup":         # faces accepted by the code check
-            if rec.choice in st.failed_choices:
+            if rec.choice in st.failed_choices and not self.full_control:
                 self._log(st, rec, Action("stop", why="repeated_choice: the rerun chose faces that already failed "
                                                       "to solve on this design"))
                 return self._finish(st, st.last_failure)
@@ -629,7 +635,7 @@ class StageController(CampaignController):
             self._queue(st, "solve", priority=LaunchPriority.HIGH)
             return None
         if rec.status == "success":                                  # a valid design
-            if rec.script_sha in st.failed_shas:
+            if rec.script_sha in st.failed_shas and not self.full_control:
                 self._log(st, rec, Action("stop", why="repeated_design: the rerun made the same script again"))
                 return self._finish(st, st.last_failure)
             st.design, st.setup, st.failed_choices = rec, None, []
@@ -818,10 +824,22 @@ class StageController(CampaignController):
                 "controller_usd": round(self._controller_usd(), 5),
                 "decisions_left": max(0, self.cfg["max_decisions"] - self.n_calls)}
 
+    def _usage(self):
+        """The live GPU reading the controller LLM gets with each decision (None without one)."""
+        if not use_gpu():
+            return None
+        running = [d.inflight for d in self.designs.values()]
+        return usage_report(running.count("solve"), any(s in ("design", "setup") for s in running))
+
     def _resources(self):
+        if self.full_control:
+            return {"in_flight": {s: sum(1 for d in self.designs.values() if d.inflight == s) for s in STAGES},
+                    "local_model_requests_at_once": self.table["capacity"].get("gpus"), "cpu_cores": os.cpu_count(),
+                    "usage": gpu_reading() if use_gpu() else None}
         return {"in_flight": {s: sum(1 for d in self.designs.values() if d.inflight == s) for s in STAGES},
                 "parallel": self.table["parallel"], "claims": self.table["claims"],
-                "gpu_slots": self.table["capacity"].get("gpus"), "cpu_cores": os.cpu_count()}
+                "gpu_slots": self.table["capacity"].get("gpus"), "cpu_cores": os.cpu_count(),
+                "usage": self._usage()}
 
     def _state(self, st):
         if st.terminal:
@@ -852,7 +870,7 @@ class StageController(CampaignController):
                             "reruns": d.reruns, "refines": d.refines, "local_tokens": d.local_tokens,
                             "fixes": sum(1 for o in self.designs.values() if o.parent == did)}
         return {"kind": kind, "trigger": st.job.design_id if st is not None else None, "ended": self.ended,
-                "gpu_free": self._gpu_free(),
+                "gpu_free": self._gpu_free(), "free": self.full_control,
                 "n_designs": len(self.designs) + len(self._planning()), "budget_left": self._budget_left(),
                 "bounds": self.bounds,
                 "caps": {"rerun_cap": self.table["rules"]["rerun_cap"], "refine_cap": self.cfg["refine_cap"],
@@ -910,7 +928,7 @@ class StageController(CampaignController):
         controller's; the controller's overhead is the ledger rows with role controller."""
         with ledger.tags(run_id=self.campaign_name, stage="controller"):
             return llm.complete(
-                "controller", [{"role": "system", "content": C.SYSTEM_PROMPT},
+                "controller", [{"role": "system", "content": C.system_prompt(self.full_control)},
                                {"role": "user", "content": call["text"]}],
                 profile=self.settings.profile, schema=call["schema"], timeout_s=self.cfg["decide_timeout_s"])
 
@@ -1271,7 +1289,7 @@ class StageController(CampaignController):
     def _apply(self, st, rec, a):
         """Do one validated action. Returns None, or the reason it could not be done. st and rec are the design
         and the stage record being decided (None for an idle decision)."""
-        if not self.user_notes and a.get("settings"):          # only after you typed something may threads change
+        if not self.full_control and not self.user_notes and a.get("settings"):   # threads: only after you typed
             a["settings"].pop("solver_threads", None)
         kind, over = a["action"], (a.get("settings") or None)
         prio = _priority(a.get("priority"))
@@ -1289,8 +1307,8 @@ class StageController(CampaignController):
         if kind == "rerun":
             stage = a["from_stage"]
             hint = C.compose_hint(self._rerun_hint(st, rec, stage), a.get("advice"))
-            if C.launch_signature(st.job.design_id, stage, self._settings_for(st, stage, over).model_dump(),
-                                  hint) in self.signatures:
+            if not self.full_control and C.launch_signature(
+                    st.job.design_id, stage, self._settings_for(st, stage, over).model_dump(), hint) in self.signatures:
                 return "an identical launch was already made"
             self._rerun(st, rec, stage, hint, over, prio)
             return None
@@ -1298,11 +1316,11 @@ class StageController(CampaignController):
             t = self.designs[a["design_id"]]
             hint = C.compose_hint(None, a.get("advice"))
             eff = self._settings_for(t, "solve", over).max_nodes
-            if t.node_floor and eff is not None and eff <= t.node_floor:
+            if not self.full_control and t.node_floor and eff is not None and eff <= t.node_floor:
                 return (f"a solve of this design already failed on the mesh node limit at max_nodes {t.node_floor}: "
                         "raise max_nodes above that, or do not refine it")
-            if C.launch_signature(t.job.design_id, "solve", self._settings_for(t, "solve", over).model_dump(),
-                                  hint) in self.signatures:
+            if not self.full_control and C.launch_signature(
+                    t.job.design_id, "solve", self._settings_for(t, "solve", over).model_dump(), hint) in self.signatures:
                 return "an identical solve was already made"
             if t.awaiting is not None:
                 self._drop_call(t.awaiting)
@@ -1317,6 +1335,8 @@ class StageController(CampaignController):
 
     def _rerun_hint(self, st, rec, stage):
         """The retry text: the same facts the rules use. The model's note is added by compose_hint."""
+        if stage == "solve":                       # no model call: nothing to tell it
+            return None
         if stage == "setup":
             return setup_hint(rec.error)
         if rec.stage == "design":
@@ -1549,6 +1569,9 @@ async def solve_block(reporter: WorkflowReporter, context=None):
 BLOCKS = {"design": design_block, "setup": setup_block, "solve": solve_block}
 
 
+LLM_MAX_RUNNING = 16      # per stage, when the LLM decides: only a guard against a runaway answer
+
+
 def build_spec(controller, table, *, name, policy_interval_s=1.0, idle_exit_s=120.0, spending=None,
                summary_path=None):
     if controller.mode in LLM_MODES:
@@ -1562,6 +1585,12 @@ def build_spec(controller, table, *, name, policy_interval_s=1.0, idle_exit_s=12
     par, claims, limits = table["parallel"], table["claims"], table["limits"]
     cpus = max(os.cpu_count() or 1, sum(par[s] * claims[s].get("cpus", 1) for s in STAGES))
     capacity = {"cpus": cpus, **table["capacity"]}
+    if controller.full_control:                    # the LLM says what starts: AuCaM's caps are set out of its way
+        controller.scheduler = policy = LLMStartPolicy(controller)
+        par = {s: LLM_MAX_RUNNING for s in STAGES}
+        capacity = {"cpus": 1000, "gpus": 1000}
+    else:
+        policy = GpuUsagePolicy()
 
     def wf(stage):
         return WorkflowConfig(name=stage, block=BLOCKS[stage], spending_limit=dict(limits[stage]),
@@ -1574,7 +1603,7 @@ def build_spec(controller, table, *, name, policy_interval_s=1.0, idle_exit_s=12
                               spending={k: v for k, v in (spending or {}).items() if k in AUCAM_DIMS}),
         controller=controller, workflows=[wf(s) for s in STAGES],
         policy_interval_s=policy_interval_s, idle_exit_s=idle_exit_s,
-        scheduling_policy=FIFOSchedulingPolicy(), summary_path=summary_path)
+        scheduling_policy=policy, summary_path=summary_path)
 
 
 @dataclass
@@ -1626,6 +1655,8 @@ async def run_campaign(jobs, *, mode="rules", workdir="runs/step7", table=None, 
     if user_input and mode in LLM_MODES:
         threading.Thread(target=_read_stdin, args=(controller.user_feed,), daemon=True).start()
         controller._event("you can type a message to the cloud model at any time (for example: stop) and press Enter")
+    env_before = os.environ.get("MECH_LLM_LLM_CONTROL")
+    os.environ["MECH_LLM_LLM_CONTROL"] = "1" if controller.full_control else "0"
     try:
         spec = build_spec(controller, table, name=name, policy_interval_s=policy_interval_s,
                           idle_exit_s=idle_exit_s, spending=spending, summary_path=summary_path)
@@ -1634,6 +1665,10 @@ async def run_campaign(jobs, *, mode="rules", workdir="runs/step7", table=None, 
     finally:
         _RUNS.pop(name, None)
         controller.shutdown()
+        if env_before is None:
+            os.environ.pop("MECH_LLM_LLM_CONTROL", None)
+        else:
+            os.environ["MECH_LLM_LLM_CONTROL"] = env_before
     controller._event(f"AuCaM: campaign over ({outcome.exit_reason}; spent {getattr(outcome, 'spent', None)}; "
                       f"cloud ${controller._spent()['usd']:.4f})")
     unfinished = not controller.all_terminal()

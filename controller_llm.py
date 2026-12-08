@@ -50,6 +50,7 @@ DEFAULT_CONTROLLER = {
     "decide_timeout_s": 45, "max_decisions": 300, "max_designs": 50,
     "plan_timeout_s": 90, "plan_failure_cap": 3,       # step 10: the planner call for a fresh variant
     "refine_cap": 2, "fix_cap": 2, "idle_cooldown_s": 60,
+    "llm_control": False,     # llm mode: the model also starts the launches, and the caps on it are lifted
     "mixed_routine": ["design:*", "setup:invalid_choice", "*:llm_error", "*:timeout"],
 }
 DEFAULT_GOAL = {"feasible_designs": 3}
@@ -102,7 +103,7 @@ class ActionIn(BaseModel):
     # parent_id listed before it, never added the parent (every fix in the first real runs was rejected)
     mode: Optional[Literal["fresh", "from_parent"]] = None      # launch_variant
     parent_id: Optional[str] = None       # launch_variant: the design to fix (from_parent) or to copy the brief of (fresh)
-    from_stage: Optional[Literal["design", "setup"]] = None     # rerun
+    from_stage: Optional[Literal["design", "setup", "solve"]] = None     # rerun ("solve": llm_control only)
     advice: Optional[str] = None          # a short note for the next design or setup model call
     settings: Optional[SettingsIn] = None
     priority: Optional[Literal["high", "normal", "low"]] = None
@@ -133,7 +134,7 @@ class StartIn(BaseModel):
 SYSTEM_PROMPT = """You are the controller of an automated design-and-simulation campaign for mechanical parts. The operator fixed the problem: requirements, limits, checks and compute budget. You choose how the work goes on: which design to retry, refine, vary or discard, and with which run settings. You cannot change the requirements, the limits, the checks or the budget.
 
 How the campaign runs
-- A design goes through three launches: design (a local model writes a CadQuery script), setup (a local model picks the support and load faces), solve (mesh, CalculiX, metrics). Design and setup run on the GPU, at most resources.gpu_slots at a time; more waiting launches only queue. Solves run on CPU cores in parallel; a solve with solver_threads n claims n cores. More threads speed one solve up by less than n and cost more compute: measured on a 277,000-node mesh, 4 threads took half the time of 1 (2.1x faster, 1.9x the CPU time) and 8 threads 2.7x faster (2.9x the CPU time). Do not set solver_threads: the operator's default is used. Set it only when an operator message asks for a number.
+- A design goes through three launches: design (a local model writes a CadQuery script), setup (a local model picks the support and load faces), solve (mesh, matrix assembly, linear solve, metrics). Design and setup run on the GPU, at most resources.gpu_slots at a time; more waiting launches only queue. A solve meshes and assembles on the CPU and runs its linear solve on the same GPU. How many solves run at once follows the GPU memory that is free, up to resources.parallel.solve; the others queue. resources.usage is the live reading (free memory, busy percent, models loaded, how many more solves would fit): use it to judge whether more work would start now or only wait. Measured solve times, meshing not included: about 4 s at 24,000 nodes, 10 s at 121,000 and 22 s at 282,000; about 35 s for the largest of these while a local model is generating. A solve claims solver_threads CPU cores for the assembly. Do not set solver_threads: the operator's default is used. Set it only when an operator message asks for a number.
 - The campaign ends when enough designs meet every limit (goal.feasible_designs_needed) or the compute budget runs out (budget lists the limits, cloud dollars included: your own calls count). Unused compute is wasted: when a resource is idle, use it unless nothing worthwhile remains. You may use stop only when the operator typed a message that asks for it.
 - You are called at decision points: a stage failed, a solve finished, a resource went idle, the operator typed a message, or the campaign started. The routine next launch (design to setup to solve) happens without you.
 - Every design is ranked by its best-fidelity result. The fidelity is shown next to each score. Coarse numbers are provisional: a refine at a higher fidelity can change them.
@@ -161,6 +162,52 @@ Reading the state
 - Estimates from earlier runs, not measured for this campaign: a coarse solve takes seconds to a minute; solved meshes up to about 175,000 nodes took about 150 s; meshes of 340,000 nodes and more were too big. A design call takes tens of seconds on the local model.
 
 Be economical: prefer a few well-chosen actions to many. Use "advice" for what the next attempt should do, never for the failing script itself."""
+
+
+# ---------------- llm_control: the model decides ----------------
+class ScheduleIn(BaseModel):
+    """Which waiting launches start now."""
+    model_config = ConfigDict(extra="forbid")
+    start: list[str]
+    why: str = ""
+
+
+SCHEDULE_PROMPT = """You decide which waiting launches of a design-and-simulation campaign start now. A launch you start runs at once: nothing else checks whether the machine has room for it.
+
+Facts about the machine and the launches:
+- design and setup call the local model cad_llm. While loaded it holds about 21,000 MB of the 24,576 MB GPU, whether it is generating or not. It answers local_model_requests_at_once requests at a time; further ones wait inside their launch and use up its time limit.
+- a solve meshes on one CPU core, assembles on solver_threads cores, then solves on the same GPU. It needs about 400 MB plus 5 MB per 1000 mesh nodes of GPU memory (about 500 MB at 24,000 nodes, 1,000 at 121,000, 1,800 at 282,000). The mesh size is only known after meshing; fidelity, max_nodes and an earlier mesh of the same design are your clues.
+- a solve that runs out of GPU memory fails, and you are then asked what to do about it.
+- a launch is cancelled when it passes its limit in launch_limits (cpu_hours, gpu_hours), waiting included.
+
+Read "gpu" (the live reading) and "running". Reply with one JSON object {"start": [ids from "waiting"], "why": "one line"}. An empty list means wait; you are asked again when something changes."""
+
+
+def _replace(text, first, last, new):
+    """text with the span from `first` through `last` replaced by `new`."""
+    a = text.index(first)
+    b = text.index(last, a) + len(last)
+    return text[:a] + new + text[b:]
+
+
+def system_prompt(free=False):
+    """The controller's system prompt. free (llm_control): without the scheduling rules and caps."""
+    if not free:
+        return SYSTEM_PROMPT
+    p = _replace(SYSTEM_PROMPT, "Design and setup run on the GPU", "when an operator message asks for a number.",
+                 "Design and setup call a local model that holds most of the GPU memory while loaded; it answers "
+                 "resources.local_model_requests_at_once requests at a time. A solve meshes on the CPU, assembles on "
+                 "solver_threads CPU cores and solves on the same GPU. You also decide when each queued launch starts "
+                 "(you are asked separately). resources.usage is the live GPU reading. Measured solve times, meshing "
+                 "not included: about 4 s at 24,000 nodes, 10 s at 121,000 and 22 s at 282,000. A solve that runs out "
+                 "of GPU memory fails; you can run it again.")
+    p = _replace(p, 'from_stage ("design" or "setup")', 'from_stage ("design" or "setup")',
+                 'from_stage ("design", "setup", or "solve" to solve the same design and faces again)')
+    p = _replace(p, "- A launch_variant is legal only when a GPU slot is free", "except when the operator asks for one. ", "- ")
+    p = _replace(p, "- Prefer a fix to a fresh variant.", "(the code refuses more).",
+                 '- "fix_candidates" in the state lists solved designs that miss a limit by a little: what each misses '
+                 "and what it has to spare.")
+    return p.replace(" A repeated script or a repeated face choice is stopped by code.", "")
 
 
 # ---------------- parsing ----------------
@@ -264,7 +311,7 @@ def _reasons(a, view, variants_so_far=0):
             out.append(f"max_designs {caps['max_designs']} reached")
         if not view["budget_left"]:
             out.append("the compute budget cannot afford another launch")
-        if view["kind"] != "user" and not view.get("gpu_free", True):
+        if view["kind"] != "user" and not view.get("gpu_free", True) and not view.get("free"):
             out.append("no GPU slot is free: a new design would only wait in the queue")
         parent = designs.get(pid) if pid else None
         if mode == "from_parent":
@@ -272,7 +319,7 @@ def _reasons(a, view, variants_so_far=0):
                 out.append(f"parent {pid!r} does not exist")
             elif not parent["solved"] or parent["discarded"]:
                 out.append(f"parent {pid!r} is not a solved design that was kept")
-            elif parent.get("fixes", 0) >= caps.get("fix_cap", 2):
+            elif parent.get("fixes", 0) >= caps.get("fix_cap", 2) and not view.get("free"):
                 out.append(f"parent {pid!r} already has {caps.get('fix_cap', 2)} fixes: try another design")
         elif pid is not None and parent is None:
             out.append(f"design {pid!r} does not exist")
@@ -289,13 +336,15 @@ def _reasons(a, view, variants_so_far=0):
         stage = a.get("from_stage")
         if not (trig and view["kind"] == "failure"):
             out.append("rerun applies only to the design whose failure is being decided")
-        if stage not in ("design", "setup"):
+        if stage not in (("design", "setup", "solve") if view.get("free") else ("design", "setup")):
             out.append("rerun needs from_stage design or setup")
+        elif stage == "solve" and not d["has_choice"]:
+            out.append("there is no face choice to solve again")
         elif stage == "setup" and not d["has_design"]:
             out.append("there is no valid design to set up again")
-        if d["reruns"] >= caps["rerun_cap"]:
+        if d["reruns"] >= caps["rerun_cap"] and not view.get("free"):
             out.append(f"rerun cap of {caps['rerun_cap']} reached")
-        if d["local_tokens"] > caps["design_token_cap"]:
+        if d["local_tokens"] > caps["design_token_cap"] and not view.get("free"):
             out.append(f"design used {d['local_tokens']} local tokens, cap {caps['design_token_cap']}")
         if not view["budget_left"]:
             out.append("the compute budget cannot afford another launch")
@@ -308,7 +357,7 @@ def _reasons(a, view, variants_so_far=0):
             out.append(f"a {d['inflight']} launch of this design is still running")
         if d["deciding"] and not trig:
             out.append("another decision is open on this design")
-        if d["refines"] >= caps["refine_cap"]:
+        if d["refines"] >= caps["refine_cap"] and not view.get("free"):
             out.append(f"refine cap of {caps['refine_cap']} reached")
         if not view["budget_left"]:
             out.append("the compute budget cannot afford another launch")
@@ -339,7 +388,7 @@ def _missing_parent(d, view, taken):
     """The parent meant by a from_parent action that has no parent_id: its design_id, else the first design named
     in its why or advice, else the closest fix candidate (view["fix_candidates"], ids) that this reply has not
     used. Only designs that can be a parent count. None when there is no such design."""
-    cap = view["caps"].get("fix_cap", 2)
+    cap = float("inf") if view.get("free") else view["caps"].get("fix_cap", 2)
     able = [p for p, v in view["designs"].items() if v["solved"] and not v["discarded"] and v.get("fixes", 0) < cap]
     if d.get("design_id") in able:
         return d["design_id"]
@@ -397,7 +446,7 @@ def legal_actions(view):
         for kind in ("keep", "refine", "cancel"):
             if not _reasons({"action": kind, "design_id": did}, view):
                 kinds.append(kind)
-        for stage in ("design", "setup"):
+        for stage in ("design", "setup", "solve"):
             if not _reasons({"action": "rerun", "design_id": did, "from_stage": stage}, view):
                 kinds.append(f"rerun(from_stage={stage})")
         if kinds:

@@ -64,19 +64,32 @@ def near_points(xyz, targets, radius, chunk=2000):
 
 def compute_metrics(dat_path, frd_path, nodes_path, material, cad_volume_mm3, load_force_n,
                     singular_radius_mm=3.0, eq_tol=1e-3):
+    """Metrics and checks from the files of a CalculiX run."""
     sec = parse_dat(dat_path)
     needed = [("displacements", "NALL"), ("displacements", "LOAD"),
               ("stresses", "EALL"), ("total force", "SUPPORT")]
     missing = [k for k in needed if k not in sec]
     if missing:
         return {"ok": False, "error": f"missing results sections: {missing}"}
+    ids, stress = parse_frd_stress(frd_path)
+    return metrics_from_fields(
+        sec[("displacements", "NALL")][:, 1:4], sec[("displacements", "LOAD")][:, 1:4],
+        sec[("total force", "SUPPORT")][0], sec[("stresses", "EALL")][:, 2:8], ids, stress,
+        nodes_path, material, cad_volume_mm3, load_force_n, singular_radius_mm, eq_tol)
 
+
+def metrics_from_fields(u_all, u_load, reaction, ip_stress, node_ids, node_stress, nodes_path,
+                        material, cad_volume_mm3, load_force_n, singular_radius_mm=3.0, eq_tol=1e-3):
+    """Metrics and checks from solver results, whichever solver made them.
+    u_all, u_load: displacement of every node and of the load nodes (n x 3). reaction: total support
+    force (3). ip_stress: stress at the integration points (m x 6). node_ids, node_stress: stress at
+    the nodes (n, n x 6). Stress columns: the three normal components, then the three shears."""
     F = np.array(load_force_n, dtype=float)
     F_mag = np.linalg.norm(F)
 
     # Equilibrium comes first: if the support reactions do not cancel the applied
     # force, none of the other numbers can be trusted. "not <=" also catches NaN.
-    rf = sec[("total force", "SUPPORT")][0]
+    rf = np.array(reaction, dtype=float)
     residual = np.linalg.norm(rf + F) / F_mag
     if not residual <= eq_tol:
         return {"ok": False, "error": f"equilibrium check failed: residual {residual:.2e} exceeds {eq_tol}; "
@@ -84,26 +97,24 @@ def compute_metrics(dat_path, frd_path, nodes_path, material, cad_volume_mm3, lo
                                       "Check that the supports block every direction the load acts in."}
 
     # Largest movement of any node (columns: node id, ux, uy, uz).
-    u_all = sec[("displacements", "NALL")][:, 1:4]
     if not np.isfinite(u_all).all():
         return {"ok": False, "error": "displacements contain NaN or infinity"}
     max_disp = np.linalg.norm(u_all, axis=1).max()
 
     # Stiffness: force divided by how far the load face moves ALONG the force.
-    u_load = sec[("displacements", "LOAD")][:, 1:4]
     delta = (u_load @ (F / F_mag)).mean()            # average over the load face's nodes
     stiffness = F_mag / delta if delta > 0 else None
 
     # Spread of integration-point stresses (columns: elem, point, sxx..syz).
-    p99 = np.percentile(von_mises(sec[("stresses", "EALL")][:, 2:8]), 99)
+    p99 = np.percentile(von_mises(ip_stress), 99)
 
     # Nodal stresses. A held face produces a stress singularity along its boundary:
     # the value there grows without limit as the mesh is refined. The design stress
     # is therefore the largest value at least singular_radius_mm from every support
     # node. The distance is in mm, so it is the same at every mesh fidelity.
-    ids, stress = parse_frd_stress(frd_path)
+    ids, stress = node_ids, node_stress
     if not len(ids):
-        return {"ok": False, "error": "no nodal stresses in the .frd file"}
+        return {"ok": False, "error": "no nodal stresses in the results"}
     n = np.load(nodes_path)
     row = {int(i): k for k, i in enumerate(n["ids"])}
     xyz = n["xyz"][[row[int(i)] for i in ids]]

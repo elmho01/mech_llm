@@ -1,0 +1,236 @@
+# gpu_solver.py
+"""Solve on the GPU with torch-fem. Meshing and matrix assembly stay on the CPU.
+
+Every solve comes here, whatever its size. CalculiX is only the fallback when a GPU solve fails.
+Environment variables:
+  MECH_LLM_GPU_SOLVE      0 switches the GPU off and solves everything with CalculiX
+  MECH_LLM_GPU_PYTHON     python that has torch and torch-fem (default ~/tfem-env/bin/python)
+  OLLAMA_URL              where to ask which models are loaded (default http://localhost:11434)
+
+torch lives in its own environment, so the solve is a subprocess (harnesses/gpu_harness.py).
+
+How many run at once follows what the card is doing. AuCaM starts a solve only when there is
+memory for it (gpu_policy.py reads solves_that_fit()), and the controller LLM sees the same
+reading (usage_report()). The mesh size is only known after meshing, so each solve then reserves
+its own amount here and waits if the card is full after all. A loaded model holds its memory
+whether it is generating or not.
+
+In --mode llm with controller.llm_control (value table) none of that applies: the controller LLM
+starts each launch, a solve runs at once without reserving memory, and a GPU failure is reported
+to the LLM instead of being retried or handed to CalculiX.
+
+`python gpu_solver.py` prints the current reading.
+"""
+import contextlib, fcntl, json, os, pathlib, subprocess, time, urllib.request, uuid
+
+import numpy as np
+
+from results import metrics_from_fields
+
+HARNESS = pathlib.Path(__file__).parent / "harnesses" / "gpu_harness.py"
+LOCK_PATH = "/tmp/mech_llm_gpu_solve.lock"
+STATE_PATH = "/tmp/mech_llm_gpu_solves.json"      # what the running solves have reserved
+# GPU memory of one solve. torch held 110, 280, 554 and 1354 MB at 24k, 60k, 121k and 282k nodes;
+# the process as a whole took about 340 MB more than that at 282k.
+BASE_MB, MB_PER_1000_NODES = 400, 5.0
+UNMESHED_MB = 1000        # assumed for a solve whose mesh does not exist yet (about 120k nodes)
+MODEL_MB = 21000          # kept free for the local model when it is wanted but not loaded
+
+
+def gpu_python():
+    return os.path.expanduser(os.environ.get("MECH_LLM_GPU_PYTHON", "~/tfem-env/bin/python"))
+
+
+def use_gpu():
+    return os.environ.get("MECH_LLM_GPU_SOLVE", "1") != "0"
+
+
+def need_mb(inp):
+    """Estimated GPU memory for a deck, from its node count."""
+    try:
+        with np.load(pathlib.Path(inp).with_suffix(".nodes.npz")) as d:
+            n = len(d["ids"])
+    except (OSError, ValueError, KeyError):
+        n = 500_000
+    return BASE_MB + MB_PER_1000_NODES * n / 1000
+
+
+def _smi(query):
+    p = subprocess.run(["nvidia-smi", "--id=0", query, "--format=csv,noheader,nounits"],
+                       capture_output=True, text=True, timeout=30, check=True)
+    return [[x.strip() for x in line.split(",")] for line in p.stdout.splitlines() if line.strip()]
+
+
+def free_for_solves(held):
+    """MB the card can still give: all of it, less what other programs use, less what the running
+    solves reserved (whether or not they have allocated it yet)."""
+    total, used = map(float, _smi("--query-gpu=memory.total,memory.used")[0])
+    pids = {h["pid"] for h in held.values()}
+    ours = sum(float(mb) for pid, mb in _smi("--query-compute-apps=pid,used_memory") if int(pid) in pids)
+    return total - (used - ours) - sum(h["mb"] for h in held.values())
+
+
+def llm_control():
+    """True while a campaign in which the LLM decides is running (set by exec_campaign)."""
+    return os.environ.get("MECH_LLM_LLM_CONTROL") == "1"
+
+
+def gpu_reading():
+    """The card as it is now, with no estimates added, or None without a reading."""
+    try:
+        total, used, busy = map(float, _smi("--query-gpu=memory.total,memory.used,utilization.gpu")[0])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+    return {"memory_total_mb": round(total), "memory_used_mb": round(used), "memory_free_mb": round(total - used),
+            "busy_percent": round(busy), "models_loaded": loaded_models()}
+
+
+def loaded_models():
+    """Names of the models Ollama holds in memory, or None when it does not answer."""
+    url = os.environ.get("OLLAMA_URL", "http://localhost:11434") + "/api/ps"
+    try:
+        with urllib.request.urlopen(url, timeout=2) as r:
+            return [m["name"] for m in json.load(r)["models"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def usage_report(solves_running=0, models_wanted=False):
+    """What the GPU is doing now, or None without a reading.
+    solves_running: solve launches AuCaM has started; those with no reservation yet are assumed
+    to need UNMESHED_MB. models_wanted: a design or setup launch is running or queued."""
+    try:
+        total, busy = map(float, _smi("--query-gpu=memory.total,utilization.gpu")[0])
+        with _reservations() as held:
+            free = free_for_solves(held)
+            on_gpu = [round(min(h["mb"], total)) for h in held.values()]
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+    models = loaded_models()
+    free -= max(0, solves_running - len(on_gpu)) * UNMESHED_MB
+    if models_wanted and models == []:
+        free -= MODEL_MB
+    free = max(0.0, free)
+    return {"gpu_memory_total_mb": round(total), "gpu_memory_free_for_solves_mb": round(free),
+            "gpu_busy_percent": round(busy), "local_models_loaded": models,
+            "solves_holding_gpu_memory_mb": on_gpu, "more_solves_would_fit": int(free // UNMESHED_MB)}
+
+
+def solves_that_fit(solves_running, models_wanted):
+    """How many more solves the card has room for, or None without a reading."""
+    report = usage_report(solves_running, models_wanted)
+    return None if report is None else report["more_solves_would_fit"]
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+@contextlib.contextmanager
+def _reservations():
+    """{key: {mb, owner, pid}} of the running solves, shared by every process on this machine.
+    Changes are saved on leaving. Entries of processes that died are dropped."""
+    with open(LOCK_PATH, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            held = json.loads(pathlib.Path(STATE_PATH).read_text())
+        except (OSError, ValueError):
+            held = {}
+        held = {k: v for k, v in held.items() if _alive(v["owner"])}
+        yield held
+        pathlib.Path(STATE_PATH).write_text(json.dumps(held))
+
+
+@contextlib.contextmanager
+def gpu_memory(mb):
+    """Wait until the card has room for `mb`, and reserve it. A solve is never held back when no
+    other is running: if it does not fit even then, it fails and CalculiX takes over.
+    mb=float("inf"): run alone."""
+    key = uuid.uuid4().hex
+    while True:
+        with _reservations() as held:
+            try:
+                fits = not held or free_for_solves(held) >= mb
+            except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+                fits = False                       # no reading: one at a time
+            if fits:
+                held[key] = {"mb": mb, "owner": os.getpid(), "pid": 0}
+        if fits:
+            break
+        time.sleep(1)
+    try:
+        yield key
+    finally:
+        with _reservations() as held:
+            held.pop(key, None)
+
+
+def _solve_once(inp, out, mb, timeout_s, n_cpus):
+    """(error or None, stdout, seconds on the GPU, seconds waiting for room). mb=None: do not wait
+    or reserve."""
+    env = dict(os.environ, OMP_NUM_THREADS=str(n_cpus))
+    asked = time.time()
+    stdout, error = "", None
+    with contextlib.nullcontext() if mb is None else gpu_memory(mb) as key:
+        t0 = time.time()
+        out.unlink(missing_ok=True)
+        p = None
+        try:
+            p = subprocess.Popen([gpu_python(), str(HARNESS), str(inp), str(out), str(n_cpus)], env=env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            if key:
+                with _reservations() as held:
+                    held[key]["pid"] = p.pid
+            stdout, stderr = p.communicate(timeout=timeout_s)
+            if p.returncode != 0 or not out.is_file():
+                error = stderr.strip()[-600:] or f"exit code {p.returncode}"
+        except subprocess.TimeoutExpired:
+            error = f"timeout after {timeout_s}s"
+        except OSError as e:
+            error = f"cannot start {gpu_python()}: {e}"
+        finally:
+            if p is not None and p.poll() is None:
+                p.kill()
+                p.communicate()
+        seconds = time.time() - t0
+    return error, stdout, seconds, t0 - asked
+
+
+def run_gpu(inp_path, timeout_s=300, n_cpus=4):
+    """Like solver.run_ccx, but the results go to one .npz file. solve_s counts the time the solve
+    held the GPU, including the start of the subprocess; wait_s is the time waiting for room.
+    A solve that runs out of GPU memory beside others is tried once more, alone. When the LLM
+    decides (llm_control), there is no wait and no second try."""
+    inp = pathlib.Path(inp_path).resolve()
+    out = inp.with_suffix(".gpu.npz")
+
+    mb = None if llm_control() else need_mb(inp)
+    error, stdout, solve_s, wait_s = _solve_once(inp, out, mb, timeout_s, n_cpus)
+    if mb is not None and error and "out of memory" in error.lower():
+        error, stdout, more_s, more_wait = _solve_once(inp, out, float("inf"), timeout_s, n_cpus)
+        solve_s, wait_s = solve_s + more_s, wait_s + more_wait
+    times = {"solve_s": round(solve_s, 2), "wait_s": round(wait_s, 2)}
+
+    if error:
+        return {"ok": False, "stage": "solve", "error": error, **times}
+    info = json.loads(stdout.strip().splitlines()[-1])
+    return {"ok": True, "stage": "solve", "npz_path": str(out), **info, **times}
+
+
+def gpu_metrics(npz_path, nodes_path, material, cad_volume_mm3, load_force_n,
+                singular_radius_mm=3.0, eq_tol=1e-3):
+    """The same metrics and checks as results.compute_metrics, from a GPU solve's .npz file."""
+    with np.load(npz_path) as d:
+        return metrics_from_fields(d["u"], d["u_load"], d["reaction"], d["ip_stress"],
+                                   d["node_ids"], d["node_stress"], nodes_path, material,
+                                   cad_volume_mm3, load_force_n, singular_radius_mm, eq_tol)
+
+
+if __name__ == "__main__":
+    print(json.dumps(usage_report(), indent=2))

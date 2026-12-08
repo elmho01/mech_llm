@@ -1,6 +1,6 @@
 # mech_llm
 
-A local LLM writes CadQuery scripts for mechanical parts. The code builds and checks the geometry, then meshes it and runs a linear static analysis in CalculiX.
+A local LLM writes CadQuery scripts for mechanical parts. The code builds and checks the geometry, then meshes it and runs a linear static analysis: the matrix is assembled on the CPU and solved on the GPU with torch-fem, with CalculiX as the fallback.
 
 ```
 brief ─► LLM ─► CadQuery script ─► build + geometry gate ─► STEP
@@ -26,6 +26,15 @@ pip install pandas ipython ipykernel      # only for sandbox.ipynb
 
 sudo apt install calculix-ccx             # provides the `ccx` command
 ```
+
+GPU solves need an NVIDIA GPU and torch-fem in a separate environment:
+
+```bash
+python3 -m venv ~/tfem-env
+~/tfem-env/bin/pip install torch torch-fem numpy
+```
+
+How many solves run at once follows the free GPU memory (`gpu_policy.py`); `python gpu_solver.py` prints the reading AuCaM and the controller LLM use. Without them, or with `MECH_LLM_GPU_SOLVE=0`, CalculiX solves everything on the CPU. `MECH_LLM_GPU_PYTHON` points to the environment's python if it is somewhere else. `python gpu_solve_test.py` compares the two solvers on finished runs.
 
 On a minimal Linux install, `import gmsh` can fail on a missing system library such as `libXft.so.2` (package `libxft2`).
 
@@ -304,7 +313,9 @@ cad_gen_bench.py   benchmark briefs
 faces.py           face table
 mesh_tool.py       meshing and mesh gate
 inp_writer.py      CalculiX input deck
-solver.py          ccx runner
+solver.py          ccx runner (fallback)
+gpu_solver.py      GPU solve with torch-fem; reads free GPU memory and loaded models
+gpu_policy.py      AuCaM scheduling policies: the LLM starts launches (llm mode), else solves start as GPU memory allows
 results.py         result parsing and metrics
 sim_job.py         end-to-end simulation job and materials
 setup_agent.py     LLM face selection, code check and solve repair

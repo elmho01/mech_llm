@@ -5,6 +5,7 @@ from mesh_tool import mesh, FIDELITY, MAX_NODES
 from faces import describe_faces
 from inp_writer import write_inp
 from solver import run_ccx
+from gpu_solver import use_gpu, run_gpu, gpu_metrics, llm_control
 from results import compute_metrics
 
 # Material properties in mm / N / MPa units. These are generic placeholder
@@ -73,7 +74,7 @@ def run_simulation(
                                 # None: singular_factor x the largest support hole radius, else 3 mm
     singular_factor=SINGULAR_FACTOR,
     max_nodes=MAX_NODES,        # a mesh with more nodes is not solved (None: no limit)
-    solver_threads=1,           # CPU threads CalculiX may use (run_ccx n_cpus); counted as cores in the ledger
+    solver_threads=1,           # CPU threads the solver may use; counted as cores in the ledger
 ):
     step = pathlib.Path(step_path)
     workdir = pathlib.Path(workdir) if workdir else step.parent / f"{step.stem}_sim"
@@ -161,18 +162,38 @@ def run_simulation(
     if moved > 0:
         record["warnings"].append(f"{moved:.1%} of the load moved off nodes shared with a support")
 
-    # --- Stage 3: run the solver
-    s = run_ccx(workdir / "job.inp", timeout_s=timeout_s, n_cpus=solver_threads)
+    # --- Stage 3: run the solver, on the GPU (gpu_solver.py). If that fails, or the GPU is
+    # switched off, CalculiX solves on the CPU.
+    gpu = None
+    if use_gpu():
+        gpu = run_gpu(workdir / "job.inp", timeout_s=timeout_s, n_cpus=solver_threads)
+        ledger.record_tool("solve", gpu["solve_s"], cores=solver_threads, ok=gpu["ok"], gpu=True)
+        record["cost"]["gpu_wait_s"] = gpu["wait_s"]
+        if not gpu["ok"]:
+            record["cost"]["gpu_failed_s"] = gpu["solve_s"]
+            if llm_control():                      # the LLM decides what to do about it
+                record["solver"], record["solver_status"] = "torch-fem GPU", "failed"
+                return _fail(record, workdir, "solve", f"GPU solve failed: {gpu['error']}")
+            record["warnings"].append(f"GPU solve failed, solved with CalculiX instead: {gpu['error']}")
+            gpu = None
+    if gpu:
+        s = gpu
+    else:
+        s = run_ccx(workdir / "job.inp", timeout_s=timeout_s, n_cpus=solver_threads)
+        ledger.record_tool("solve", s.get("solve_s"), cores=solver_threads, ok=s["ok"])
+    record["solver"] = "torch-fem GPU" if gpu else "CalculiX"
     record["cost"]["solve_s"] = s.get("solve_s")
-    ledger.record_tool("solve", s.get("solve_s"), cores=solver_threads, ok=s["ok"])
     if not s["ok"]:
         record["solver_status"] = "failed"
         return _fail(record, workdir, "solve", s["error"])
     record["solver_status"] = "finished"
 
     # --- Stage 4: read the results into metrics
-    res = compute_metrics(s["dat_path"], s["frd_path"], w["nodes_path"], mat, cad_volume_mm3,
-                          load_force_n, singular_radius_mm)
+    if gpu:
+        res = gpu_metrics(s["npz_path"], w["nodes_path"], mat, cad_volume_mm3, load_force_n, singular_radius_mm)
+    else:
+        res = compute_metrics(s["dat_path"], s["frd_path"], w["nodes_path"], mat, cad_volume_mm3,
+                              load_force_n, singular_radius_mm)
     if not res["ok"]:
         return _fail(record, workdir, "results", res["error"])
     record["metrics"].update(res["metrics"])      # fills in the empty metric slots

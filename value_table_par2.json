@@ -1,5 +1,5 @@
 {
- "_note": "Fixed values for the Tier 3 run settings, read by the static and rules-only controller modes. Starting values chosen by Claude for step 7, not tuned: change them freely, and write the table you used into the experiment record. claims: design and setup both use the GPU through Ollama, solve only CPU cores; with one GPU in capacity a design and a setup launch do not overlap. A solve reports no model tokens, so its local_tokens limit is only a margin.",
+ "_note": "Fixed values for the Tier 3 run settings, read by the static and rules-only controller modes. Starting values chosen by Claude for step 7, not tuned: change them freely, and write the table you used into the experiment record. claims: design and setup both use the GPU through Ollama, a solve claims only CPU cores although its linear solve runs on the GPU (as many at once as its memory allows, gpu_policy.py); with one GPU in capacity a design and a setup launch do not overlap. A solve reports no model tokens, so its local_tokens limit is only a margin.",
  "settings": {
   "design_attempts": 1,
   "design_temperature": 0.4,
@@ -24,7 +24,7 @@
  "parallel": {
   "design": 2,
   "setup": 2,
-  "solve": 3
+  "solve": 4
  },
  "capacity": {
   "gpus": 1
@@ -55,8 +55,8 @@
   },
   "solve": {
    "local_tokens": 1000,
-   "cpu_hours": 0.5,
-   "gpu_hours": 0.01
+   "cpu_hours": 0.25,
+   "gpu_hours": 0.05
   }
  }
 }
