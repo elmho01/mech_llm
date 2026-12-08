@@ -84,7 +84,8 @@ class BriefFields(Strict):
 
 
 class Brief(BriefFields):
-    """A locked campaign brief. `request` and `frame` are added by code, never by the LLM."""
+    """A locked campaign brief. `request` is added by code. `frame` comes from the planner (Step 10) or, for
+    hand-written jobs, from the test case."""
     request: str = ""
     frame: str = ""    # coordinate frame, e.g. "Wall is the plane x=0 ..."
 
@@ -130,6 +131,7 @@ class PlanItem(Strict):
     prompt: str                       # instructions for the Builder
     param_ranges: list[ParamRange]
     parent_ids: list[str]
+    setup_prompt: str = ""            # instructions for the setup agent; empty for hand-written jobs
 
 
 class JobSpec(PlanItem):

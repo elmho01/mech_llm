@@ -72,12 +72,15 @@ def face_table(faces):
 def user_prompt(job, faces):
     r = job.requirements
     axes = ", ".join("xyz"[d - 1] for d in job.support_dofs)
-    return "\n".join([
-        r.frame,
-        f"Interfaces required: {r.interfaces}",
-        f"Total load (fx, fy, fz) in N: {tuple(r.load)}",
-        f"Support faces will be fixed in: {axes}",
-        "", "Face table:", face_table(faces)])
+    lines = [r.frame,
+             f"Interfaces required: {r.interfaces}",
+             f"Total load (fx, fy, fz) in N: {tuple(r.load)}",
+             f"Support faces will be fixed in: {axes}"]
+    if job.setup_prompt:               # planner-written jobs only, so the prompt of other jobs is unchanged
+        lines += ["", f"Design idea of this part: {job.intent}",
+                  "Notes from the planner (guidance only: if they disagree with the requirements above, the "
+                  f"requirements win): {job.setup_prompt}"]
+    return "\n".join(lines + ["", "Face table:", face_table(faces)])
 
 
 # ---------------- code check ----------------

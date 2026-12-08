@@ -52,6 +52,11 @@ state is touched only on the event-loop thread.
 Every decision is logged with the snapshot it was made from, to <workdir>/decisions.jsonl; for a model call the
 full snapshot and reply are in <workdir>/controller/NNN_<kind>.json.
 
+Fresh variants (step 10): with run_campaign(variant_planner=...) a "fresh" launch_variant first asks the planner for a
+new design (intent, CAD prompt, setup prompt) on a worker thread; the requirements stay the campaign's. The design
+is queued when the answer arrives. A late, failed or invalid answer adds no variant, and after plan_failure_cap such
+answers in a row fresh variants are refused. Without a variant_planner a fresh variant copies the first job, as before.
+
 Cancel is between stages only, as in run_job: CancelBoard.cancel(design_id) or CancelBoard.stop() makes the next
 stage of that design return a cancelled record before it starts any work. A stage already running is not
 interrupted (a thread, a subprocess or a model call cannot be stopped from asyncio).
@@ -408,11 +413,16 @@ def simple_lines(row):
     return lines
 
 
+def _fix_order(call):
+    """The ids of the fix candidates the model was shown at this call, closest first."""
+    return [x["design"] for x in (call.get("snapshot") or {}).get("fix_candidates") or []]
+
+
 class StageController(CampaignController):
     """Launches the stages of every design and decides what follows each stage. See the module docstring."""
 
     def __init__(self, jobs, *, mode="rules", table=None, workdir="runs/step7", board=None, name="exec",
-                 spending=None, echo=False, user_feed=None):
+                 spending=None, echo=False, user_feed=None, variant_planner=None):
         super().__init__(launch=[])
         if mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}, not {mode!r}")
@@ -447,6 +457,9 @@ class StageController(CampaignController):
         self.fallbacks = 0
         self.signatures = set()
         self.variant_n = 0
+        self.variant_planner = variant_planner      # step 10: (history, advice) -> PlanItem
+        self.n_plans = 0
+        self.plan_failures = 0                      # in a row
         self.pool = None
         if mode in LLM_MODES:
             if not jobs:
@@ -840,7 +853,8 @@ class StageController(CampaignController):
                             "fixes": sum(1 for o in self.designs.values() if o.parent == did)}
         return {"kind": kind, "trigger": st.job.design_id if st is not None else None, "ended": self.ended,
                 "gpu_free": self._gpu_free(),
-                "n_designs": len(self.designs), "budget_left": self._budget_left(), "bounds": self.bounds,
+                "n_designs": len(self.designs) + len(self._planning()), "budget_left": self._budget_left(),
+                "bounds": self.bounds,
                 "caps": {"rerun_cap": self.table["rules"]["rerun_cap"], "refine_cap": self.cfg["refine_cap"],
                          "fix_cap": self.cfg["fix_cap"], "design_token_cap": self.table["rules"]["design_token_cap"],
                          "max_designs": self.cfg["max_designs"]},
@@ -940,14 +954,14 @@ class StageController(CampaignController):
                 except Exception as e:             # an API error, a refusal, a time limit
                     reply, err = None, f"{type(e).__name__}: {e}"[:300]
                 self._resolve(call, reply, err)
-            elif now - call["t0"] > self.cfg["decide_timeout_s"]:
+            elif now - call["t0"] > call.get("timeout", self.cfg["decide_timeout_s"]):
                 self.calls = [c for c in self.calls if c is not call]
                 call["dropped"] = True             # a late answer is never read: nothing reads this future again
                 self._resolve(call, None, "timeout")
 
     def _resolve(self, call, reply, err):
         {"start": self._resolve_start, "idle": self._resolve_idle, "stage": self._resolve_stage,
-         "user": self._resolve_user}[call["kind"]](
+         "user": self._resolve_user, "plan": self._resolve_plan}[call["kind"]](
             call, reply, err)
 
     def _save_call(self, call, reply, err):
@@ -1061,7 +1075,7 @@ class StageController(CampaignController):
             return self._fallback(st, rec, perr or "no reply", call, reply, err)
         call["raw"] = raw
         kind = "failure" if rec.status == "failed" else "solve"
-        valid, rejected = C.validate_actions(raw, self._view(st, kind))
+        valid, rejected = C.validate_actions(raw, {**self._view(st, kind), "fix_candidates": _fix_order(call)})
         applied = []
         for a in valid:
             bad = self._apply(st, rec, a)
@@ -1091,6 +1105,8 @@ class StageController(CampaignController):
             bad = not parsed and note is not None
         if bad:
             self.fallbacks += 1
+        for s in parsed.values():
+            s.pop("solver_threads", None)          # the value table's number stands
         self.defaults = parsed
         self.ready = True
         self._log_llm(None, None, call, reply, err, f"fallback: {note}" if bad else "llm",
@@ -1109,7 +1125,7 @@ class StageController(CampaignController):
         else:
             decider = "llm"
             call["raw"] = raw
-            valid, rejected = C.validate_actions(raw, self._view(None, "idle"))
+            valid, rejected = C.validate_actions(raw, {**self._view(None, "idle"), "fix_candidates": _fix_order(call)})
             for a in valid:
                 bad = self._apply(None, None, a)
                 if bad is None:
@@ -1134,7 +1150,7 @@ class StageController(CampaignController):
         else:
             decider = "llm"
             call["raw"] = raw
-            valid, rejected = C.validate_actions(raw, self._view(None, "user"))
+            valid, rejected = C.validate_actions(raw, {**self._view(None, "user"), "fix_candidates": _fix_order(call)})
             for a in valid:
                 bad = self._apply(None, None, a)
                 if bad is None:
@@ -1177,7 +1193,8 @@ class StageController(CampaignController):
 
     def _gpu_free(self):
         """Is a GPU slot free: fewer design and setup launches running or queued than slots."""
-        return sum(1 for d in self.designs.values() if d.inflight in ("design", "setup")) < self._gpu_slots()
+        busy = sum(1 for d in self.designs.values() if d.inflight in ("design", "setup"))
+        return busy + len(self._planning()) < self._gpu_slots()
 
     # ---- idle trigger and the start call ----
     def _begin(self):
@@ -1198,8 +1215,9 @@ class StageController(CampaignController):
             self.start_call = call
 
     def _quiet(self):
-        """Nothing running, queued or being decided."""
-        return not self.pending and all(d.inflight is None and d.awaiting is None for d in self.designs.values())
+        """Nothing running, queued, being decided or being planned."""
+        return (not self.pending and not self._planning()
+                and all(d.inflight is None and d.awaiting is None for d in self.designs.values()))
 
     def _refinable(self, st):
         return (st.best_solve is not None and not st.discarded and st.refines < self.cfg["refine_cap"]
@@ -1209,14 +1227,14 @@ class StageController(CampaignController):
         """The resources that have nothing running or queued and could be given work: "gpu" (design and setup
         launches, for a new variant) and "cpu" (solve launches, for a refine). Empty while any decision is open,
         since that decision may launch work."""
-        n_gpu, busy_cpu = 0, False
+        n_gpu, busy_cpu = len(self._planning()), False
         for st in self.designs.values():
             if st.awaiting is not None:
                 return []
             n_gpu += st.inflight in ("design", "setup")
             busy_cpu = busy_cpu or st.inflight == "solve"
         groups = []
-        if n_gpu < self._gpu_slots() and len(self.designs) < self.cfg["max_designs"]:
+        if n_gpu < self._gpu_slots() and len(self.designs) + len(self._planning()) < self.cfg["max_designs"]:
             groups.append("gpu")
         if not busy_cpu and any(self._refinable(st) for st in self.designs.values()):
             groups.append("cpu")
@@ -1253,6 +1271,8 @@ class StageController(CampaignController):
     def _apply(self, st, rec, a):
         """Do one validated action. Returns None, or the reason it could not be done. st and rec are the design
         and the stage record being decided (None for an idle decision)."""
+        if not self.user_notes and a.get("settings"):          # only after you typed something may threads change
+            a["settings"].pop("solver_threads", None)
         kind, over = a["action"], (a.get("settings") or None)
         prio = _priority(a.get("priority"))
         if self.ended and kind not in ("keep", "cancel"):
@@ -1309,6 +1329,8 @@ class StageController(CampaignController):
 
     def _variant(self, a, prio, over):
         mode, pid = a["mode"], a.get("parent_id")
+        if mode == "fresh" and self.variant_planner is not None:
+            return self._start_plan(a, prio, over)
         parent = self.designs.get(pid) if pid else None
         hint = None
         if mode == "from_parent":
@@ -1321,19 +1343,75 @@ class StageController(CampaignController):
         else:
             hint = C.variant_hint(mode, None, None, a.get("advice"))
         base = (parent.job if parent is not None else self.template)
-        self.variant_n += 1
-        new_id = f"{self.template.design_id}_v{self.variant_n}"
-        while new_id in self.designs:
-            self.variant_n += 1
-            new_id = f"{self.template.design_id}_v{self.variant_n}"
-        job = base.model_copy(update={"design_id": new_id, "seed": (base.seed or 0) + 7919 * self.variant_n,
-                                      "parent_ids": [pid] if mode == "from_parent" else []})
-        nd = DesignState(job=job, parent=pid if mode == "from_parent" else None)
+        return self._add_variant(a, base, prio, over, hint, pid if mode == "from_parent" else None)
+
+    def _add_variant(self, a, base, prio, over, hint, parent_id, update=None):
+        """Queue a new design copied from the job `base`, with a new id and seed. update: the planner's fields."""
+        self.variant_n += 1                       # counts every variant, for its seed; the id has its own number
+        new_id = C.variant_id({d: s.parent for d, s in self.designs.items()}, self.template.design_id, parent_id)
+        job = base.model_copy(update={**(update or {}), "design_id": new_id,
+                                      "seed": (base.seed or 0) + 7919 * self.variant_n,
+                                      "parent_ids": [parent_id] if parent_id else []})
+        nd = DesignState(job=job, parent=parent_id)
         self.designs[new_id] = nd
         self._queue(nd, "design", hint=hint, priority=prio, overrides=over)
-        self._event(_parts(f"queued {new_id} for CAD creation ({'a fix of ' + pid if mode == 'from_parent' else 'new variant'})",
+        what = "a fix of " + parent_id if parent_id else "new variant"
+        self._event(_parts(f"queued {new_id} for CAD creation ({what})",
                            ("LLM: " + a["why"]) if a.get("why") else ""))
         return None
+
+    # ---- step 10: the planner writes fresh variants ----
+    def _planning(self):
+        return [c for c in self.calls if c["kind"] == "plan"]
+
+    def _history(self):
+        """What the planner reads about the designs so far."""
+        out = []
+        for did, st in self.designs.items():
+            row = {"design": did, "intent": st.job.intent, "state": self._state(st)}
+            if st.best_solve is not None:
+                metrics = (st.best_solve.result or {}).get("metrics") or {}
+                row["results"] = C.limit_lines(C.limit_report(metrics, self.limits, st.best_solve.fidelity))
+            elif st.last_failure is not None:
+                row["failed"] = f"{st.last_failure.stage}: {st.last_failure.reason}"
+            if st.discarded:
+                row["discarded"] = True
+            out.append(row)
+        return out
+
+    def _start_plan(self, a, prio, over):
+        cap = self.cfg["plan_failure_cap"]
+        if self.plan_failures >= cap:
+            return f"the planner failed {cap} times in a row: no more fresh variants"
+        self.n_plans += 1
+        call = {"id": self.n_plans, "kind": "plan", "st": None, "rec": None, "t0": time.time(), "dropped": False,
+                "timeout": self.cfg["plan_timeout_s"], "action": a, "priority": prio, "over": over,
+                "history": self._history()}
+        call["future"] = self.pool.submit(self._plan_worker, call)
+        self.calls.append(call)
+        self._event(_parts("LLM: asked the planner for a new design", a.get("advice") or ""))
+        return None
+
+    def _plan_worker(self, call):
+        """Runs on a pool thread. The cost carries the campaign's run_id, so it counts against its spending cap."""
+        with ledger.tags(run_id=self.campaign_name, stage="planner"):
+            return self.variant_planner(call["history"], call["action"].get("advice"))
+
+    def _resolve_plan(self, call, item, err):
+        if self.ended:
+            return
+        if item is None:
+            self.plan_failures += 1
+            self._both(f"no variant added: the planner gave no design ({err})")
+            return
+        self.plan_failures = 0
+        if not self._budget_left():
+            self._both("no variant added: the compute budget cannot afford another launch")
+            return
+        update = {"intent": item.intent, "prompt": item.prompt, "setup_prompt": item.setup_prompt,
+                  "param_ranges": item.param_ranges}
+        self._both(f"the planner's new design: {item.intent}")
+        self._add_variant(call["action"], self.template, call["priority"], call["over"], None, None, update)
 
     def _discard(self, st, why):
         """cancel: a design that is running is cancelled before its next stage; one being decided or solved ends
@@ -1474,7 +1552,10 @@ BLOCKS = {"design": design_block, "setup": setup_block, "solve": solve_block}
 def build_spec(controller, table, *, name, policy_interval_s=1.0, idle_exit_s=120.0, spending=None,
                summary_path=None):
     if controller.mode in LLM_MODES:
-        need = controller.cfg["decide_timeout_s"] + 2 * policy_interval_s
+        longest = controller.cfg["decide_timeout_s"]
+        if controller.variant_planner is not None:
+            longest = max(longest, controller.cfg["plan_timeout_s"])
+        need = longest + 2 * policy_interval_s
         if idle_exit_s <= need:
             raise ValueError(f"idle_exit_s {idle_exit_s} must be longer than the controller's decision timeout plus "
                              f"two polls ({need}), or AuCaM may end the campaign while a decision is open")
@@ -1521,7 +1602,7 @@ def _read_stdin(feed):
 
 async def run_campaign(jobs, *, mode="rules", workdir="runs/step7", table=None, name=None, cm=None, board=None,
                        fns=None, policy_interval_s=1.0, idle_exit_s=120.0, spending=None, summary_path=None,
-                       async_dir=None, echo=False, user_input=False, user_feed=None):
+                       async_dir=None, echo=False, user_input=False, user_feed=None, variant_planner=None):
     """Run one execution campaign over `jobs` and return a CampaignRun.
 
     mode: "static", "rules", "llm" or "mixed" (the last two need `spending` and a cloud model for the controller
@@ -1532,13 +1613,14 @@ async def run_campaign(jobs, *, mode="rules", workdir="runs/step7", table=None, 
     async_dir: where radical.asyncflow puts its asyncflow.session.<id> folder; default <workdir>/asyncflow.
     echo: print the plain-language decision log live (it is always written to <workdir>/decisions.txt).
     user_input: llm and mixed only: read lines typed in the terminal and send each to the model at once. user_feed:
-    a queue.Queue of such lines instead (tests).
+    a queue.Queue of such lines instead (tests). variant_planner: llm and mixed only: (history, advice) -> PlanItem
+    for fresh variants (planner.variant_planner).
     """
     name = name or f"exec_{uuid.uuid4().hex[:6]}"
     table = load_table(table)
     board = board or CancelBoard()
     controller = StageController(jobs, mode=mode, table=table, workdir=workdir, board=board, name=name,
-                                 spending=spending, echo=echo, user_feed=user_feed)
+                                 spending=spending, echo=echo, user_feed=user_feed, variant_planner=variant_planner)
     _RUNS[name] = {"board": board, "run_id": name, "event": controller._event,
                    "fns": {"design": design_stage, "setup": setup_stage, "solve": solve_stage, **(fns or {})}}
     if user_input and mode in LLM_MODES:

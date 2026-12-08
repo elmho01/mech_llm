@@ -10,7 +10,10 @@ def run_ccx(inp_path, timeout_s=300, ccx_cmd="ccx", n_cpus=1):
     dat.unlink(missing_ok=True)
     frd.unlink(missing_ok=True)
 
-    env = dict(os.environ, OMP_NUM_THREADS=str(n_cpus))   # how many CPU threads ccx may use
+    # OMP_NUM_THREADS: how many CPU threads ccx may use. The equation solver is held to one thread: with 4 threads
+    # it returned wrong results (support reactions that did not balance the load) in 10 of 200 solves of one deck,
+    # and in 0 of 200 with this variable set to 1.
+    env = dict(os.environ, OMP_NUM_THREADS=str(n_cpus), CCX_NPROC_EQUATION_SOLVER="1")
 
     t0 = time.time()
     try:

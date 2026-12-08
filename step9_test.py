@@ -167,6 +167,22 @@ def pure_checks():
           len(one({"action": "launch_variant", "mode": "from_parent", "parent_id": "a"}, idle_view)[0]) == 1
           and bool(one({"action": "launch_variant", "mode": "from_parent", "parent_id": "u"}, idle_view)[1])
           and bool(one({"action": "launch_variant", "mode": "from_parent"}, idle_view)[1]))
+    two = mkview({"m1": dview(solved=True), "m2": dview(solved=True)}, kind="idle", trigger=None,
+                 fix_candidates=["m1", "m2"])
+    fix = {"action": "launch_variant", "mode": "from_parent"}
+    got = C.validate_actions([{**fix, "why": "m2 misses by a little"}, {**fix, "advice": "stiffen m1"}], two)[0]
+    check("a fix without parent_id takes the design its reason or advice names",
+          [x.get("parent_id") for x in got] == ["m2", "m1"], got)
+    got = C.validate_actions([fix, fix], two)[0]
+    check("with no design named, fixes take the fix candidates in order",
+          [x.get("parent_id") for x in got] == ["m1", "m2"], got)
+    ids = {"a": None, "b": None}
+    named = [C.variant_id(ids, "a", "b"), C.variant_id({**ids, "b_v1": "b"}, "a", "b_v1"),
+             C.variant_id(ids, "a", None)]
+    check("a fix is named after the design it started from, a new design after the first one",
+          named == ["b_v1", "b_v2", "a_v1"], named)
+    order = list(C.ActionIn.model_fields)
+    check("mode comes before parent_id in the reply format", order.index("mode") < order.index("parent_id"), order)
     check("a variant is rejected at max_designs", bool(one({"action": "launch_variant", "mode": "fresh"},
                                                            mkview({"a": dview()}, kind="idle", trigger=None,
                                                                   caps={"rerun_cap": 2, "refine_cap": 2,

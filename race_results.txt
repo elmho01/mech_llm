@@ -1,0 +1,3 @@
+deck: runs/step9/threads/scratch_setup/attempt1_8 (282003 nodes)
+50 solves, 4 threads, 5 at once: 13 good, 35 caught, 2 SILENT
+largest difference among passing solves: max_disp_mm 2.1e-02, peak_stress_mpa 1.0e+01, design_stress_mpa 1.0e+01

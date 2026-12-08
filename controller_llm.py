@@ -48,6 +48,7 @@ DEFAULT_BOUNDS = {
 }
 DEFAULT_CONTROLLER = {
     "decide_timeout_s": 45, "max_decisions": 300, "max_designs": 50,
+    "plan_timeout_s": 90, "plan_failure_cap": 3,       # step 10: the planner call for a fresh variant
     "refine_cap": 2, "fix_cap": 2, "idle_cooldown_s": 60,
     "mixed_routine": ["design:*", "setup:invalid_choice", "*:llm_error", "*:timeout"],
 }
@@ -97,8 +98,10 @@ class ActionIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["keep", "rerun", "refine", "launch_variant", "cancel", "stop"]
     design_id: Optional[str] = None       # keep, rerun, refine, cancel
-    parent_id: Optional[str] = None       # launch_variant: the design to fix (from_parent) or to copy the brief of (fresh)
+    # mode must stay ahead of parent_id: the model fills the reply in this order, writes the mode first and, with
+    # parent_id listed before it, never added the parent (every fix in the first real runs was rejected)
     mode: Optional[Literal["fresh", "from_parent"]] = None      # launch_variant
+    parent_id: Optional[str] = None       # launch_variant: the design to fix (from_parent) or to copy the brief of (fresh)
     from_stage: Optional[Literal["design", "setup"]] = None     # rerun
     advice: Optional[str] = None          # a short note for the next design or setup model call
     settings: Optional[SettingsIn] = None
@@ -130,7 +133,7 @@ class StartIn(BaseModel):
 SYSTEM_PROMPT = """You are the controller of an automated design-and-simulation campaign for mechanical parts. The operator fixed the problem: requirements, limits, checks and compute budget. You choose how the work goes on: which design to retry, refine, vary or discard, and with which run settings. You cannot change the requirements, the limits, the checks or the budget.
 
 How the campaign runs
-- A design goes through three launches: design (a local model writes a CadQuery script), setup (a local model picks the support and load faces), solve (mesh, CalculiX, metrics). Design and setup run on the GPU, at most resources.gpu_slots at a time; more waiting launches only queue. Solves run on CPU cores in parallel; a solve with solver_threads n claims n cores. More threads speed one solve up by less than n and cost more compute: measured on a 277,000-node mesh, 4 threads took half the time of 1 (2.1x faster, 1.9x the CPU time) and 8 threads 2.7x faster (2.9x the CPU time). Keep solver_threads at 1 while several solves are waiting or running; use 4 to 8 only to finish a last important refine when cores are idle.
+- A design goes through three launches: design (a local model writes a CadQuery script), setup (a local model picks the support and load faces), solve (mesh, CalculiX, metrics). Design and setup run on the GPU, at most resources.gpu_slots at a time; more waiting launches only queue. Solves run on CPU cores in parallel; a solve with solver_threads n claims n cores. More threads speed one solve up by less than n and cost more compute: measured on a 277,000-node mesh, 4 threads took half the time of 1 (2.1x faster, 1.9x the CPU time) and 8 threads 2.7x faster (2.9x the CPU time). Do not set solver_threads: the operator's default is used. Set it only when an operator message asks for a number.
 - The campaign ends when enough designs meet every limit (goal.feasible_designs_needed) or the compute budget runs out (budget lists the limits, cloud dollars included: your own calls count). Unused compute is wasted: when a resource is idle, use it unless nothing worthwhile remains. You may use stop only when the operator typed a message that asks for it.
 - You are called at decision points: a stage failed, a solve finished, a resource went idle, the operator typed a message, or the campaign started. The routine next launch (design to setup to solve) happens without you.
 - Every design is ranked by its best-fidelity result. The fidelity is shown next to each score. Coarse numbers are provisional: a refine at a higher fidelity can change them.
@@ -141,7 +144,7 @@ Reply with one JSON object {"actions": [...], "message": "..."}; "message" is op
 - keep: design_id. The solve result stands (only right after that design's solve).
 - rerun: design_id, from_stage ("design" or "setup"), advice, optional settings. Retry a failed design. Code builds the retry text from the failure; "advice" (at most 400 characters) is one short note on what to do differently.
 - refine: design_id, optional settings (fidelity, max_nodes, timeout_s, solver_threads). Solve the same design and the same faces again. No model call. Use it to confirm a promising coarse result at a finer fidelity.
-- launch_variant: mode "fresh" or "from_parent", optional advice and settings. "fresh" tries a new variant: the same requirements, a new seed, no parent script; advice may steer the approach. "from_parent" (needs parent_id, a solved design) fixes an existing model: the Builder gets the parent's script, its limit gaps and your advice. Use it when a solved design misses a limit by a little: "fix_candidates" in the state lists such designs (what each misses and what it has to spare).
+- launch_variant: mode "fresh" or "from_parent", optional advice and settings. "fresh" tries a new variant: the same requirements, a new seed, no parent script; advice may steer the approach. "from_parent" (needs parent_id, a solved design: write it right after mode) fixes an existing model: the Builder gets the parent's script, its limit gaps and your advice. Use it when a solved design misses a limit by a little: "fix_candidates" in the state lists such designs (what each misses and what it has to spare).
 - cancel: design_id. Discard the design. A solved design keeps its result on record but is not ranked, refined or used as a parent.
 - stop: only at an operator message decision. No new launches; running stages finish and every design returns its best result.
 - A launch_variant is legal only when a GPU slot is free (a new design would only wait in the queue otherwise), except when the operator asks for one. "from_parent" is listed under "legal" only when a solved design exists: never use it without a parent_id from that list.
@@ -319,10 +322,39 @@ def _reasons(a, view, variants_so_far=0):
     return out
 
 
+def variant_id(parents, first_id, parent_id):
+    """The id of a new design. parents: {design_id: its parent id, or None} of the designs so far. A fix is named
+    after the design its chain of fixes started from (a fix of x or of x_v1 is x_vN); a new design, which has no
+    parent_id, after the campaign's first design. N is the lowest number not in use."""
+    stem = parent_id or first_id
+    while parent_id and parents.get(stem):
+        stem = parents[stem]
+    k = 1
+    while f"{stem}_v{k}" in parents:
+        k += 1
+    return f"{stem}_v{k}"
+
+
+def _missing_parent(d, view, taken):
+    """The parent meant by a from_parent action that has no parent_id: its design_id, else the first design named
+    in its why or advice, else the closest fix candidate (view["fix_candidates"], ids) that this reply has not
+    used. Only designs that can be a parent count. None when there is no such design."""
+    cap = view["caps"].get("fix_cap", 2)
+    able = [p for p, v in view["designs"].items() if v["solved"] and not v["discarded"] and v.get("fixes", 0) < cap]
+    if d.get("design_id") in able:
+        return d["design_id"]
+    text = f"{d.get('why', '')}\n{d.get('advice', '')}"
+    named = [(m.start(), p) for p in able for m in [re.search(rf"(?<!\w){re.escape(p)}(?!\w)", text)] if m]
+    if named:
+        return min(named)[1]
+    return next((p for p in view.get("fix_candidates") or [] if p in able and p not in taken), None)
+
+
 def validate_actions(raw, view):
     """(valid, rejected). valid: normalized action dicts (None fields removed), in order. rejected: {index,
-    action, reasons}. Each action is checked on its own; a design gets at most one action per reply."""
-    valid, rejected, seen, variants = [], [], set(), 0
+    action, reasons}. Each action is checked on its own; a design gets at most one action per reply. A from_parent
+    launch without parent_id gets one from _missing_parent before it is checked."""
+    valid, rejected, seen, variants, taken = [], [], set(), 0, set()
     for i, item in enumerate(raw):
         try:
             a = ActionIn.model_validate(item)
@@ -330,6 +362,10 @@ def validate_actions(raw, view):
             rejected.append({"index": i, "action": str(item)[:200], "reasons": [_one_line(e)]})
             continue
         d = a.model_dump(exclude_none=True)
+        if d["action"] == "launch_variant" and d.get("mode") == "from_parent" and not d.get("parent_id"):
+            pid = _missing_parent(d, view, taken)
+            if pid:
+                d["parent_id"] = pid
         reasons = []
         if len(a.advice or "") > MAX_ADVICE:
             reasons.append(f"advice is {len(a.advice)} characters, at most {MAX_ADVICE}")
@@ -347,6 +383,8 @@ def validate_actions(raw, view):
             seen.add(key)
         if d["action"] == "launch_variant":
             variants += 1
+            if d.get("parent_id"):
+                taken.add(d["parent_id"])
         valid.append(d)
     return valid, rejected
 

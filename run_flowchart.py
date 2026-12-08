@@ -1,21 +1,27 @@
-"""A flowchart of a finished step 9 run: one lane per design, left to right: design, solve, retry or refine,
-outcome. Written as one self-contained SVG (white background, no other files needed).
+"""A flowchart of a run, laid out like the live view: one row per design, one box per process, left to right in the
+order things happened (each design attempt, face selection, simulation and controller decision, then the final
+result). Written as one self-contained SVG (white background, no other files needed).
 
-It reads only what the run left in its folder (the folder given to run_campaign as workdir):
-  <design_id>/job.json            the limits (requirements)
-  <design_id>/stages/NN_*.json    every launch: stage, status, seconds, fidelity, error
+The boxes come from live_view.build_state, so the picture and the page always agree. It reads only what the run
+left in its folder (the folder given to run_campaign as workdir):
+  <design_id>/job.json            the design idea and the limits
+  <design_id>/stages/NN_*.json    every launch: stage, status, fidelity, error, start time
   <design_id>/result.json         the design's final result
-  events.txt                      when each design was queued, what you typed, how the campaign ended
+  decisions.jsonl                 the controller's and the rules' decisions
+  events.txt                      the order of designs, what you typed, how the campaign ended
 
 Use:
   python step9_test.py run ...                  writes <run folder>/flowchart.svg at the end of every run
   python run_flowchart.py [RUN_FOLDER]          writes it for a finished run (the newest one when no folder is given)
   in a notebook cell:
       from run_flowchart import show
-      show()                                    # newest run under runs/step9/jobs, or show("runs/step9/jobs/<stamp>/<case>")
+      show()                                    # newest run under runs/, or show("runs/step9/jobs/<stamp>/<case>")
 
-Colours: teal meets every limit, amber misses by little (summed miss up to 30% of the limits), red failed or far
-off, gray a step, or no result. The 30% is the same starting value as the controller's fix candidates.
+Hover over a box (when the SVG is open in a browser) for its full text.
+
+Colours: teal worked or meets every limit, amber misses by little (summed miss up to 30% of the limits), red failed
+or far off, blue still running, purple a controller decision, gray waiting, cancelled or discarded. The 30% is the
+same starting value as the controller's fix candidates.
 """
 from __future__ import annotations
 
@@ -23,21 +29,25 @@ import json
 import pathlib
 import re
 import sys
+import textwrap
 from html import escape
 
 NEAR = 0.30
-X = (104, 236, 368, 500)                       # left edge of the four boxes of a lane
-BOX_W, BOX_H, LANE_STEP, TOP = 120, 40, 54, 44
+LABEL_W, BOX_W, BOX_H, GAP, ROW_H, TOP = 200, 164, 80, 6, 92, 88
 FONT = "Helvetica, Arial, sans-serif"
-COLORS = {                                     # fill, stroke and subtitle, title
+COLORS = {                                     # fill, stroke and small text, title
     "teal": ("#E1F5EE", "#0F6E56", "#085041"),
-    "red": ("#FCEBEB", "#A32D2D", "#791F1F"),
     "amber": ("#FAEEDA", "#854F0B", "#633806"),
+    "red": ("#FCEBEB", "#A32D2D", "#791F1F"),
+    "blue": ("#E6F1FB", "#185FA5", "#0C447C"),
+    "purple": ("#EEEDFE", "#534AB7", "#3C3489"),
     "gray": ("#F1EFE8", "#5F5E5A", "#444441"),
 }
-HEADERS = ("Design", "Solve", "Retry or refine", "Outcome")
+LEGEND = (("teal", "worked / meets limits"), ("amber", "near miss"), ("red", "failed / far off"),
+          ("blue", "running"), ("purple", "controller"), ("gray", "waiting / discarded"))
 
 
+# ---------------- reading the run folder (live_view.py uses these too) ----------------
 def _json(path):
     try:
         return json.loads(pathlib.Path(path).read_text())
@@ -52,10 +62,6 @@ def _stage_records(design_dir):
         if isinstance(d, dict):
             out.append(d)
     return out
-
-
-def _secs(rec):
-    return sum(v for v in (rec.get("seconds") or {}).values() if isinstance(v, (int, float)))
 
 
 def _short_error(rec):
@@ -116,64 +122,17 @@ def _outcome(design_dir, stages, limits):
     return "red", title, "too soft"
 
 
-def _lane(design_dir, limits):
-    """Four boxes (or None for a box this design never reached), each (colour, title, subtitle)."""
-    stages = _stage_records(design_dir)
-    designs = [s for s in stages if s.get("stage") == "design"]
-    setups = [s for s in stages if s.get("stage") == "setup"]
-    solves = [s for s in stages if s.get("stage") == "solve"]
-    good = [s for s in solves if s.get("status") == "success"]
-    boxes = [None, None, None, None]
-    if designs:
-        first = designs[0]
-        ok = first.get("status") == "success"
-        boxes[0] = ("teal" if ok else "red", f"Design {_secs(first):.0f} s", "built" if ok else _short_error(first))
-    if solves:
-        s = solves[0]
-        ok = s.get("status") == "success"
-        boxes[1] = ("teal" if ok else "red", f"Solve {s.get('fidelity') or ''}".strip(),
-                    f"{_secs(s):.0f} s" if ok else _short_error(s))
-    elif setups:
-        last = setups[-1]
-        boxes[1] = ("gray", "Face select", "no solve") if last.get("status") == "success" else \
-                   ("red", "Face select", _short_error(last))
-    rebuilds, refines = max(0, len(designs) - 1), max(0, len(good) - 1)
-    if rebuilds or refines:
-        title = f"Rebuilt x{rebuilds}" if rebuilds else f"Refine x{refines}"
-        if rebuilds and refines:
-            sub = f"refine x{refines}"
-        elif rebuilds:
-            failed = [s for s in solves if s.get("status") != "success"]
-            sub = _short_error(failed[0]) if failed else "design failed"
-        else:
-            fids = []
-            for s in good[1:]:
-                f = s.get("fidelity") or "?"
-                if f not in fids:
-                    fids.append(f)
-            sub = ", ".join(fids)[:15]
-        boxes[2] = ("gray", title, sub)
-    elif good:
-        boxes[2] = ("gray", "No retry", "kept at once")
-    boxes[3] = _outcome(design_dir, stages, limits)
-    return boxes
+def _design_dirs(run_dir):
+    return [p for p in run_dir.iterdir()
+            if p.is_dir() and ((p / "job.json").exists() or (p / "result.json").exists() or (p / "stages").is_dir())]
 
 
+# ---------------- drawing ----------------
 def _events(run_dir):
     try:
         return (run_dir / "events.txt").read_text().splitlines()
     except OSError:
         return []
-
-
-def _queued(lines):
-    """design_id -> seconds into the run when it was queued for CAD creation."""
-    out = {}
-    for line in lines:
-        m = re.match(r"^\[\s*([\d.]+)s\] queued (\S+) for CAD creation", line)
-        if m and m.group(2) not in out:
-            out[m.group(2)] = float(m.group(1))
-    return out
 
 
 def _end_bar(lines):
@@ -193,82 +152,82 @@ def _end_bar(lines):
     return title, sub[:64]
 
 
-def _design_dirs(run_dir):
-    return [p for p in run_dir.iterdir()
-            if p.is_dir() and ((p / "job.json").exists() or (p / "result.json").exists() or (p / "stages").is_dir())]
+def _clean(s):
+    """Text that is safe inside XML: solver errors can carry control characters."""
+    return "".join(c if c >= " " else " " for c in str(s))
 
 
-def _label(design_id, bases):
-    if len(bases) == 1:
-        return "base" if design_id in bases else design_id.split("_")[-1]
-    return design_id[:11]
-
-
-def _box(x, y, colour, title, sub):
-    fill, stroke, ink = COLORS[colour]
-    cx = x + BOX_W // 2
-    return (f'<rect x="{x}" y="{y}" width="{BOX_W}" height="{BOX_H}" rx="6" fill="{fill}" stroke="{stroke}" '
-            f'stroke-width="0.8"/>'
-            f'<text x="{cx}" y="{y + 15}" text-anchor="middle" dominant-baseline="central" font-family="{FONT}" '
-            f'font-size="14" font-weight="500" fill="{ink}">{escape(title)}</text>'
-            f'<text x="{cx}" y="{y + 31}" text-anchor="middle" dominant-baseline="central" font-family="{FONT}" '
-            f'font-size="12" fill="{stroke}">{escape(sub)}</text>')
+def _wrap(s, width, lines):
+    return textwrap.wrap(_clean(s), width=width, max_lines=lines, placeholder="...")
 
 
 def _text(x, y, s, size=12, weight=400, anchor="start", fill="#444441"):
     return (f'<text x="{x}" y="{y}" text-anchor="{anchor}" dominant-baseline="central" font-family="{FONT}" '
-            f'font-size="{size}" font-weight="{weight}" fill="{fill}">{escape(s)}</text>')
+            f'font-size="{size}" font-weight="{weight}" fill="{fill}">{escape(_clean(s))}</text>')
+
+
+def _rect(x, y, w, h, colour, stroke_w=0.8):
+    fill, stroke, _ = COLORS[colour]
+    return (f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" fill="{fill}" stroke="{stroke}" '
+            f'stroke-width="{stroke_w}"/>')
+
+
+def _box(x, y, tile):
+    """One process: title, when it started, and up to two lines about it."""
+    _, stroke, ink = COLORS[tile["color"]]
+    full = f"{tile['title']}: {tile['sub']}" + (f" | started {tile['when']}" if tile.get("when") else "")
+    out = [f"<g><title>{escape(_clean(full))}</title>",
+           _rect(x, y, BOX_W, BOX_H, tile["color"], 2.5 if tile.get("final") else 0.8),
+           _text(x + 8, y + 14, (_wrap(tile["title"], 23, 1) or [""])[0], 13, 700, fill=ink)]
+    line = y + 31
+    if tile.get("when"):
+        out.append(_text(x + 8, line, tile["when"], 11, fill=stroke))
+        line += 16
+    for part in _wrap(tile["sub"], 25, 2):
+        out.append(_text(x + 8, line, part, 12, fill=ink))
+        line += 15
+    out.append("</g>")
+    return "".join(out)
 
 
 def build_svg(run_dir):
     """The flowchart of the run in `run_dir` as an SVG string."""
+    from live_view import build_state          # imported here because live_view imports this module
     run_dir = pathlib.Path(run_dir)
-    limits = _limits(run_dir)
-    lines = _events(run_dir)
-    queued = _queued(lines)
-    dirs = _design_dirs(run_dir)
-    dirs.sort(key=lambda p: (queued.get(p.name, 1e9), p.name))
-    bases = [p.name for p in dirs if "_v" not in p.name]
-    out = ['<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" '
-           'orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="#888780" stroke-width="1.5" '
-           'stroke-linecap="round" stroke-linejoin="round"/></marker></defs>']
-    for x, name in zip(X, HEADERS):
-        out.append(_text(x + BOX_W // 2, 26, name, anchor="middle"))
-    for i, d in enumerate(dirs):
-        y = TOP + i * LANE_STEP
-        out.append(_text(14, y + 14, _label(d.name, bases), 14, 500))
-        t = queued.get(d.name)
-        out.append(_text(14, y + 30, f"{t:.0f} s" if t is not None else "-"))
-        prev = None
-        for j, box in enumerate(_lane(d, limits)):
-            if box is None:
-                continue
-            out.append(_box(X[j], y, *box))
-            if prev is not None:
-                out.append(f'<line x1="{X[prev] + BOX_W + 2}" y1="{y + 20}" x2="{X[j] - 2}" y2="{y + 20}" '
-                           f'stroke="#888780" stroke-width="1.5" marker-end="url(#arrow)"/>')
-            prev = j
-    y = TOP + len(dirs) * LANE_STEP + 6
-    bar = _end_bar(lines)
+    state = build_state(run_dir)
+    rows, limits = state["rows"], state["limits"]
+    longest = max((len(r["tiles"]) for r in rows), default=0)
+    width = max(860, LABEL_W + longest * (BOX_W + GAP) + 14)
+    out = [_text(14, 18, f"{len(rows)} designs, {state['meets']} meeting every limit, {state['clock']} s, "
+                         f"controller ${state['usd']:.4f}", 14, 700)]
+    if limits:
+        out.append(_text(14, 38, f"Limits: deflection <= {limits['max_disp_mm']:g} mm, mass <= "
+                                 f"{limits['max_mass_g']:g} g, safety factor >= {limits['min_safety_factor']:g}"))
+    x = 14
+    for colour, label in LEGEND:
+        out.append(_rect(x, 54, 14, 14, colour))
+        out.append(_text(x + 20, 61, label))
+        x += 20 + len(label) * 6 + 22
+    for i, row in enumerate(rows):
+        y = TOP + i * ROW_H
+        out.append(f'<line x1="14" y1="{y - 6}" x2="{width - 14}" y2="{y - 6}" stroke="#E3E1D8" stroke-width="1"/>')
+        out.append(_text(14, y + 14, row["id"], 14, 700))
+        below = (_wrap(row["origin"], 30, 1) + _wrap(row["intent"], 30, 3))[:4]
+        for k, part in enumerate(below):
+            out.append(_text(14, y + 31 + 14 * k, part, 11, fill="#6F6E69"))
+        for j, tile in enumerate(row["tiles"]):
+            out.append(_box(LABEL_W + j * (BOX_W + GAP), y, tile))
+    y = TOP + len(rows) * ROW_H
+    bar = _end_bar(_events(run_dir))
     if bar:
-        out.append(f'<rect x="{X[0]}" y="{y}" width="{X[3] + BOX_W - X[0]}" height="{BOX_H}" rx="6" fill="{COLORS["gray"][0]}" '
-                   f'stroke="{COLORS["gray"][1]}" stroke-width="0.8"/>')
-        mid = (X[0] + X[3] + BOX_W) // 2
-        out.append(_text(mid, y + 15, bar[0], 14, 500, "middle", COLORS["gray"][2]))
-        out.append(_text(mid, y + 31, bar[1], 12, 400, "middle", COLORS["gray"][1]))
-        y += BOX_H + 14
-    lx = X[0]
-    for colour, label in (("teal", "meets every limit"), ("amber", "near miss"), ("red", "failed or far off"),
-                          ("gray", "step or no result")):
-        fill, stroke, _ = COLORS[colour]
-        out.append(f'<rect x="{lx}" y="{y + 8}" width="14" height="14" rx="3" fill="{fill}" stroke="{stroke}" '
-                   f'stroke-width="0.8"/>')
-        out.append(_text(lx + 20, y + 15, label))
-        lx += 20 + len(label) * 7 + 24
-    height = y + 40
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="680" height="{height}" viewBox="0 0 680 {height}" '
-            f'role="img"><title>Flowchart of the run in {escape(run_dir.name)}</title>'
-            f'<rect width="680" height="{height}" fill="#FFFFFF"/>' + "".join(out) + "</svg>")
+        out.append(_rect(14, y, 520, 40, "gray"))
+        out.append(_text(274, y + 14, bar[0], 13, 700, "middle", COLORS["gray"][2]))
+        out.append(_text(274, y + 29, bar[1], 12, 400, "middle", COLORS["gray"][1]))
+        y += 48
+    height = y + 8
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+            f'viewBox="0 0 {width} {height}" role="img"><title>Flowchart of the run in {escape(run_dir.name)}</title>'
+            f'<rect width="{width}" height="{height}" fill="#FFFFFF"/>' + "".join(out) + "</svg>")
 
 
 def write_flowchart(run_dir, out=None):
@@ -278,14 +237,13 @@ def write_flowchart(run_dir, out=None):
     return path
 
 
-def latest_run_dir(base="runs/step9/jobs"):
-    """The newest run folder under `base`: the folder with the most recently written events.txt, at most two
-    levels down (<base>/<stamp>/<case>), or <base> itself for runs made before the stamp folders."""
-    base = pathlib.Path(base)
-    found = list(base.glob("*/*/events.txt")) + list(base.glob("events.txt"))
-    if not found:
+def latest_run_dir(base="runs"):
+    """The newest run folder under `base`: the one with the most recently written events.txt."""
+    from live_view import newest_run
+    found = newest_run(base)
+    if found is None:
         raise FileNotFoundError(f"no run with an events.txt under {base}")
-    return max(found, key=lambda p: p.stat().st_mtime).parent
+    return found
 
 
 def show(run_dir=None):

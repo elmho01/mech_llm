@@ -193,7 +193,7 @@ The total force is spread over the load faces by area, as nodal forces on the mi
 
 ### `run_ccx(inp_path, timeout_s=300, ccx_cmd="ccx", n_cpus=1)` in `solver.py`
 
-Deletes any old `.dat` file, then runs CalculiX in the deck's folder with `OMP_NUM_THREADS=n_cpus`. It reports failure on a timeout, a missing executable, a nonzero exit code, an `*ERROR` line or no `Job finished` line. On success it returns `solve_s` and `dat_path`.
+Deletes any old `.dat` file, then runs CalculiX in the deck's folder with `OMP_NUM_THREADS=n_cpus` and `CCX_NPROC_EQUATION_SOLVER=1`: the multithreaded equation solver gave wrong results in 10 of 200 solves, so only the other parts of ccx use the extra threads. It reports failure on a timeout, a missing executable, a nonzero exit code, an `*ERROR` line or no `Job finished` line. On success it returns `solve_s` and `dat_path`.
 
 ### `parse_dat(path)` in `results.py`
 
