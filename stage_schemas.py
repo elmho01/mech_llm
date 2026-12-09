@@ -27,9 +27,10 @@ class RunSettings(Strict):
     view: bool | None = None                      # draw setup/view.png; None follows MECH_LLM_VIEWS=1
     timeout_s: int = Field(300, ge=1)             # for each of mesh, input deck and solve
     fidelity: Literal["coarse", "medium", "fine"] = "coarse"
-    max_nodes: int | None = Field(500_000, ge=1)  # None: no node limit
+    max_nodes: int | None = Field(None, ge=1)  # None: no node limit
     profile: str | None = None                    # hybrid, all_cloud, all_local; None: the default
     solver_threads: int = Field(1, ge=1)          # CPU threads for CalculiX in a solve launch; also its CPU claim
+    solve_device: Literal["gpu", "cpu"] = "gpu"   # cpu: CalculiX. Set when a launch starts, by the LLM scheduler
 
 
 class StageRecord(Strict):

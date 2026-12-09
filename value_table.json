@@ -1,5 +1,5 @@
 {
-  "_note": "Fixed values for the Tier 3 run settings, read by every controller mode. Starting values chosen by Claude, not tuned: change them freely, and write the table you used into the experiment record. claims: design and setup both use the GPU through Ollama. A solve meshes and assembles on the CPU and solves on the GPU (gpu_solver.py); it claims CPU cores only, so that it does not take a model stream's gpus slot, and reports its GPU time; capacity.gpus is 2 (two streams): at most two design or setup launches run at once, which needs OLLAMA_NUM_PARALLEL=2 for the local model, and GPU hours accrue about twice as fast (each launch is charged its own wall time). Set it to 1 for one stream (also set parallel.design to 1). A solve reports no model tokens, so its local_tokens limit is only a margin. controller.llm_control true: in --mode llm the controller LLM starts each launch (schedule.jsonl) and parallel, the memory check and the rerun, refine, fix and token caps do not apply; false keeps them. Other modes: parallel.solve 4 is only the ceiling: AuCaM starts a solve when the GPU has memory for it (gpu_policy.py), at least one at a time. AuCaM charges a running launch its claimed CPUs x run time, waiting included, and cancels it past its limit. A solve launch claims solver_threads CPUs when that is more than 1. Solve limits: 0.25 cpu_hours is 225 s at 4 threads (measured: mesh 45 s at most, GPU solve 4 to 35 s up to 282,000 nodes); gpu_hours 0.05 is 180 s.",
+  "_note": "Fixed values for the Tier 3 run settings, read by every controller mode. Starting values chosen by Claude, not tuned: change them freely, and write the table you used into the experiment record. claims: design and setup both use the GPU through Ollama. A solve meshes and assembles on the CPU and solves on the GPU (gpu_solver.py); it claims CPU cores only, so that it does not take a model stream's gpus slot, and reports its GPU time; capacity.gpus is 2 (two streams): at most two design or setup launches run at once, which needs OLLAMA_NUM_PARALLEL=2 for the local model, and GPU hours accrue about twice as fast (each launch is charged its own wall time). Set it to 1 for one stream (also set parallel.design to 1). A solve reports no model tokens, so its local_tokens limit is only a margin. controller.llm_control true: in --mode llm the controller LLM starts each launch (schedule.jsonl) and parallel, the memory check and the rerun, refine, fix and token caps do not apply; false keeps them. capacity.gpus 2 still applies: at most 2 design and setup launches (the local model) run at once. In every mode a solve does not stay queued: it runs on the GPU if there is memory for it, else on the CPU with CalculiX (gpu_policy.py), except a mesh over 150,000 nodes, which waits for the GPU (gpu_solver.CPU_MAX_NODES). In --mode llm the controller decides what the GPU does, putting solutions close to the limits ahead of new designs. Other modes: parallel.solve 4 is the ceiling. AuCaM charges a running launch its claimed CPUs x run time, waiting included, and cancels it past its limit. A solve launch claims solver_threads CPUs when that is more than 1. Solve limits: 0.25 cpu_hours is 225 s at 4 threads (measured: mesh 45 s at most, GPU solve 4 to 35 s up to 282,000 nodes); gpu_hours 0.05 is 180 s.",
   "settings": {
     "design_attempts": 1,
     "design_temperature": 0.4,
@@ -10,7 +10,7 @@
     "view": true,
     "timeout_s": 300,
     "fidelity": "coarse",
-    "max_nodes": 500000,
+    "max_nodes": null,
     "profile": null,
     "solver_threads": 4
   },
@@ -41,7 +41,6 @@
     "setup_attempts": [1, 2, 3],
     "setup_temperature": [0.0, 1.0],
     "seed": [0, 2147483647],
-    "max_nodes": [50000, 600000],
     "timeout_s": [60, 600],
     "solver_threads": [1, 8]
   },

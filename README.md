@@ -34,7 +34,7 @@ python3 -m venv ~/tfem-env
 ~/tfem-env/bin/pip install torch torch-fem numpy
 ```
 
-How many solves run at once follows the free GPU memory (`gpu_policy.py`); `python gpu_solver.py` prints the reading AuCaM and the controller LLM use. Without them, or with `MECH_LLM_GPU_SOLVE=0`, CalculiX solves everything on the CPU. `MECH_LLM_GPU_PYTHON` points to the environment's python if it is somewhere else. `python gpu_solve_test.py` compares the two solvers on finished runs.
+A solve runs on the GPU if the card has memory for it, else on the CPU with CalculiX (`gpu_policy.py`). In `--mode llm` the controller decides what the GPU does, putting solutions close to the limits ahead of new designs. A mesh over 150,000 nodes waits for the GPU instead. `python gpu_solver.py` prints the reading AuCaM and the controller LLM use. Without them, or with `MECH_LLM_GPU_SOLVE=0`, CalculiX solves everything on the CPU. `MECH_LLM_GPU_PYTHON` points to the environment's python if it is somewhere else. `python gpu_solve_test.py` compares the two solvers on finished runs.
 
 On a minimal Linux install, `import gmsh` can fail on a missing system library such as `libXft.so.2` (package `libxft2`).
 
@@ -315,7 +315,7 @@ mesh_tool.py       meshing and mesh gate
 inp_writer.py      CalculiX input deck
 solver.py          ccx runner (fallback)
 gpu_solver.py      GPU solve with torch-fem; reads free GPU memory and loaded models
-gpu_policy.py      AuCaM scheduling policies: the LLM starts launches (llm mode), else solves start as GPU memory allows
+gpu_policy.py      AuCaM scheduling policies: the LLM starts launches (llm mode), solves go to the CPU when the GPU has no room
 results.py         result parsing and metrics
 sim_job.py         end-to-end simulation job and materials
 setup_agent.py     LLM face selection, code check and solve repair

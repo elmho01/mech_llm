@@ -1,7 +1,10 @@
 # gpu_solver.py
 """Solve on the GPU with torch-fem. Meshing and matrix assembly stay on the CPU.
 
-Every solve comes here, whatever its size. CalculiX is only the fallback when a GPU solve fails.
+A solve comes here if the card has memory for it; gpu_policy.py sends it to the CPU (CalculiX) when
+it has none, or when the LLM chooses to leave the GPU to a CAD run. A mesh over CPU_MAX_NODES is too
+slow for CalculiX: it comes here anyway and waits for memory.
+CalculiX is also the fallback when a GPU solve fails.
 Environment variables:
   MECH_LLM_GPU_SOLVE      0 switches the GPU off and solves everything with CalculiX
   MECH_LLM_GPU_PYTHON     python that has torch and torch-fem (default ~/tfem-env/bin/python)
@@ -9,15 +12,14 @@ Environment variables:
 
 torch lives in its own environment, so the solve is a subprocess (harnesses/gpu_harness.py).
 
-How many run at once follows what the card is doing. AuCaM starts a solve only when there is
-memory for it (gpu_policy.py reads solves_that_fit()), and the controller LLM sees the same
-reading (usage_report()). The mesh size is only known after meshing, so each solve then reserves
-its own amount here and waits if the card is full after all. A loaded model holds its memory
-whether it is generating or not.
+How many run on the card at once follows what it is doing (gpu_policy.py reads solves_that_fit()),
+and the controller LLM sees the same reading (usage_report()). The mesh size is only known after
+meshing, so each solve then reserves its own amount here and waits if the card is full after all.
+A loaded model holds its memory whether it is generating or not.
 
-In --mode llm with controller.llm_control (value table) none of that applies: the controller LLM
-starts each launch, a solve runs at once without reserving memory, and a GPU failure is reported
-to the LLM instead of being retried or handed to CalculiX.
+In --mode llm with controller.llm_control (value table) the controller LLM starts each launch, a
+solve up to CPU_MAX_NODES runs at once without reserving memory, and a GPU failure is reported to
+the LLM instead of being handed to CalculiX.
 
 `python gpu_solver.py` prints the current reading.
 """
@@ -35,6 +37,7 @@ STATE_PATH = "/tmp/mech_llm_gpu_solves.json"      # what the running solves have
 BASE_MB, MB_PER_1000_NODES = 400, 5.0
 UNMESHED_MB = 1000        # assumed for a solve whose mesh does not exist yet (about 120k nodes)
 MODEL_MB = 21000          # kept free for the local model when it is wanted but not loaded
+CPU_MAX_NODES = 150_000   # a larger mesh is not solved on the CPU (CalculiX: 35 s at 121k, 400 s at 282k)
 
 
 def gpu_python():
@@ -45,14 +48,23 @@ def use_gpu():
     return os.environ.get("MECH_LLM_GPU_SOLVE", "1") != "0"
 
 
-def need_mb(inp):
-    """Estimated GPU memory for a deck, from its node count."""
+def node_count(inp):
+    """Mesh nodes of a written deck, or None when they cannot be read."""
     try:
         with np.load(pathlib.Path(inp).with_suffix(".nodes.npz")) as d:
-            n = len(d["ids"])
+            return len(d["ids"])
     except (OSError, ValueError, KeyError):
-        n = 500_000
-    return BASE_MB + MB_PER_1000_NODES * n / 1000
+        return None
+
+
+def large_mesh(inp):
+    """Too large for CalculiX: it is solved on the GPU, waiting for room."""
+    return (node_count(inp) or 0) > CPU_MAX_NODES
+
+
+def need_mb(inp):
+    """Estimated GPU memory for a deck, from its node count."""
+    return BASE_MB + MB_PER_1000_NODES * (node_count(inp) or 500_000) / 1000
 
 
 def _smi(query):
@@ -206,11 +218,11 @@ def run_gpu(inp_path, timeout_s=300, n_cpus=4):
     """Like solver.run_ccx, but the results go to one .npz file. solve_s counts the time the solve
     held the GPU, including the start of the subprocess; wait_s is the time waiting for room.
     A solve that runs out of GPU memory beside others is tried once more, alone. When the LLM
-    decides (llm_control), there is no wait and no second try."""
+    decides (llm_control), a solve up to CPU_MAX_NODES has no wait and no second try."""
     inp = pathlib.Path(inp_path).resolve()
     out = inp.with_suffix(".gpu.npz")
 
-    mb = None if llm_control() else need_mb(inp)
+    mb = None if llm_control() and not large_mesh(inp) else need_mb(inp)
     error, stdout, solve_s, wait_s = _solve_once(inp, out, mb, timeout_s, n_cpus)
     if mb is not None and error and "out of memory" in error.lower():
         error, stdout, more_s, more_wait = _solve_once(inp, out, float("inf"), timeout_s, n_cpus)

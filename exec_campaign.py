@@ -24,8 +24,8 @@ on a failed solve without repeating the setup model call.
 Controller modes
   static   launch only: fixed settings, no rerun, no cancel.
   rules    the same, plus reruns with a hint inside a rerun cap, and stops on repeated failure.
-  llm      step 9. A cloud model (role "controller") decides at every failure, every solve and whenever a resource
-           goes idle, and once at the start for the first-launch settings. Code builds the snapshot it reads,
+  llm      step 9. A cloud model (role "controller") decides at every failure, every solve and whenever a local-model
+           slot is free, and once at the start for the first-launch settings. Code builds the snapshot it reads,
            validates each action it returns (controller_llm.validate_actions) and applies the valid ones.
   mixed    step 9. Rules decide the first failure of a routine class (value table controller.mixed_routine) and
            keep a solve that is not flagged; the model decides the rest; rules answer when it cannot.
@@ -52,7 +52,8 @@ state is touched only on the event-loop thread.
 Every decision is logged with the snapshot it was made from, to <workdir>/decisions.jsonl; for a model call the
 full snapshot and reply are in <workdir>/controller/NNN_<kind>.json.
 
-Fresh variants (step 10): with run_campaign(variant_planner=...) a "fresh" launch_variant first asks the planner for a
+Fresh variants (step 10): with run_campaign(variant_planner=...) a "fresh" launch_variant without a parent_id first
+asks the planner for a
 new design (intent, CAD prompt, setup prompt) on a worker thread; the requirements stay the campaign's. The design
 is queued when the answer arrives. A late, failed or invalid answer adds no variant, and after plan_failure_cap such
 answers in a row fresh variants are refused. Without a variant_planner a fresh variant copies the first job, as before.
@@ -71,7 +72,7 @@ import ledger
 import llm
 from aucam import (CampaignBudget, CampaignController, CampaignManager, CampaignSpec,
                    LaunchPriority, LaunchRequest, PolicyResult, WorkflowConfig, WorkflowReporter)
-from gpu_policy import GpuUsagePolicy, LLMStartPolicy
+from gpu_policy import GpuUsagePolicy, LLMStartPolicy, local_model_limit
 from gpu_solver import use_gpu, usage_report, gpu_reading
 from pipeline import PREVIOUS, retry_prompt
 from schemas import JobSpec, ResultRecord
@@ -202,6 +203,7 @@ class DesignState:
     disposition: str | None = None       # kept, failed, cancelled, discarded
     parent: str | None = None            # launch_variant from_parent: the design this one fixes
     node_floor: int | None = None        # a refine failed on the mesh node limit at this max_nodes: more is needed
+    failed_resolve: dict | None = None   # refines that failed since the last good solve: how often, and the last one
 
 
 def read_script(path):
@@ -449,6 +451,7 @@ class StageController(CampaignController):
         self.spending = dict(spending or {})
         self.full_control = mode == "llm" and bool(self.cfg.get("llm_control"))   # the LLM decides, without caps
         self.scheduler = None
+        self.on_cpu = set()                     # launch keys of the solves sent to CalculiX (gpu_policy.py)
         self.ended = False
         self.end_reason = None
         self.ready = mode != "llm"              # llm waits for the start-of-campaign settings before launching
@@ -622,6 +625,7 @@ class StageController(CampaignController):
             return self._finish(st, ResultRecord.model_validate(rec.result))
         if rec.status == "success" and rec.stage == "solve":
             if llm_mode:
+                st.failed_resolve = None
                 return self._solved(st, rec)
             self._log(st, rec, Action("done", why="simulation ran"))
             return self._finish(st, ResultRecord.model_validate(rec.result))
@@ -638,7 +642,7 @@ class StageController(CampaignController):
             if rec.script_sha in st.failed_shas and not self.full_control:
                 self._log(st, rec, Action("stop", why="repeated_design: the rerun made the same script again"))
                 return self._finish(st, st.last_failure)
-            st.design, st.setup, st.failed_choices = rec, None, []
+            st.design, st.setup, st.failed_choices, st.failed_resolve = rec, None, [], None
             self._log(st, rec, Action("next", "setup", why="design succeeded"))
             self._queue(st, "setup", priority=LaunchPriority.HIGH)
             return None
@@ -650,6 +654,11 @@ class StageController(CampaignController):
             if st.refining and rec.stage == "solve":                 # a failed refine: the best solve stands
                 if "mesh too fine" in (rec.error or "") and rec.settings.max_nodes:
                     st.node_floor = rec.settings.max_nodes
+                error = rec.error or rec.reason or ""
+                # of "mesh too fine" keep the node counts only: the rest of that text blames short edges
+                error = error.split(". ")[0] if "mesh too fine" in error else error[-300:]
+                st.failed_resolve = {"times": (st.failed_resolve or {}).get("times", 0) + 1, "fidelity": rec.fidelity,
+                                     "max_nodes": rec.settings.max_nodes, "error": error}
                 st.refining = False
                 self._log(st, rec, Action("done", why="refine failed: the best earlier solve stands"))
                 return self._settle(st, rec)
@@ -834,7 +843,7 @@ class StageController(CampaignController):
     def _resources(self):
         if self.full_control:
             return {"in_flight": {s: sum(1 for d in self.designs.values() if d.inflight == s) for s in STAGES},
-                    "local_model_requests_at_once": self.table["capacity"].get("gpus"), "cpu_cores": os.cpu_count(),
+                    "local_model_limit": local_model_limit(self.table), "cpu_cores": os.cpu_count(),
                     "usage": gpu_reading() if use_gpu() else None}
         return {"in_flight": {s: sum(1 for d in self.designs.values() if d.inflight == s) for s in STAGES},
                 "parallel": self.table["parallel"], "claims": self.table["claims"],
@@ -858,7 +867,7 @@ class StageController(CampaignController):
                          "fidelity": b.fidelity if b is not None else None,
                          "metrics": ((b.result or {}).get("metrics") or {}) if b is not None else {},
                          "discarded": st.discarded, "warnings": len(b.warnings) if b is not None else 0,
-                         "parent": st.parent})
+                         "parent": st.parent, "failed_resolve": st.failed_resolve})
         return rows
 
     def _view(self, st, kind):
@@ -1237,29 +1246,21 @@ class StageController(CampaignController):
         return (not self.pending and not self._planning()
                 and all(d.inflight is None and d.awaiting is None for d in self.designs.values()))
 
-    def _refinable(self, st):
-        return (st.best_solve is not None and not st.discarded and st.refines < self.cfg["refine_cap"]
-                and st.inflight is None and st.awaiting is None and st.setup is not None)
-
     def _idle_groups(self):
-        """The resources that have nothing running or queued and could be given work: "gpu" (design and setup
-        launches, for a new variant) and "cpu" (solve launches, for a refine). Empty while any decision is open,
-        since that decision may launch work."""
-        n_gpu, busy_cpu = len(self._planning()), False
+        """["gpu"] when a local-model slot is free: fewer design and setup launches running, queued or being
+        planned than slots. An idle CPU triggers nothing. Empty while any decision is open, since that decision
+        may launch work."""
+        n_gpu = len(self._planning())
         for st in self.designs.values():
             if st.awaiting is not None:
                 return []
             n_gpu += st.inflight in ("design", "setup")
-            busy_cpu = busy_cpu or st.inflight == "solve"
-        groups = []
         if n_gpu < self._gpu_slots() and len(self.designs) + len(self._planning()) < self.cfg["max_designs"]:
-            groups.append("gpu")
-        if not busy_cpu and any(self._refinable(st) for st in self.designs.values()):
-            groups.append("cpu")
-        return groups
+            return ["gpu"]
+        return []
 
     def _idle_check(self):
-        """Fire a decision when a resource is idle, as soon as it is, without waiting for the others."""
+        """Fire a decision when a local-model slot is free, without waiting for the other launches."""
         if self.ended or not self.started or self.idle_call is not None:
             return
         quiet = self._quiet()
@@ -1349,7 +1350,7 @@ class StageController(CampaignController):
 
     def _variant(self, a, prio, over):
         mode, pid = a["mode"], a.get("parent_id")
-        if mode == "fresh" and self.variant_planner is not None:
+        if mode == "fresh" and self.variant_planner is not None and not pid:    # with pid: reuse its instructions
             return self._start_plan(a, prio, over)
         parent = self.designs.get(pid) if pid else None
         hint = None
@@ -1368,14 +1369,16 @@ class StageController(CampaignController):
     def _add_variant(self, a, base, prio, over, hint, parent_id, update=None):
         """Queue a new design copied from the job `base`, with a new id and seed. update: the planner's fields."""
         self.variant_n += 1                       # counts every variant, for its seed; the id has its own number
-        new_id = C.variant_id({d: s.parent for d, s in self.designs.items()}, self.template.design_id, parent_id)
+        source = None if update else base.design_id           # whose instructions the new design carries
+        new_id = C.variant_id(set(self.designs), self.template.design_id, source)
         job = base.model_copy(update={**(update or {}), "design_id": new_id,
                                       "seed": (base.seed or 0) + 7919 * self.variant_n,
                                       "parent_ids": [parent_id] if parent_id else []})
         nd = DesignState(job=job, parent=parent_id)
         self.designs[new_id] = nd
         self._queue(nd, "design", hint=hint, priority=prio, overrides=over)
-        what = "a fix of " + parent_id if parent_id else "new variant"
+        what = ("a fix of " + parent_id if parent_id else
+                "another try of " + source if source and a.get("parent_id") else "new variant")
         self._event(_parts(f"queued {new_id} for CAD creation ({what})",
                            ("LLM: " + a["why"]) if a.get("why") else ""))
         return None
@@ -1523,6 +1526,8 @@ async def _run_stage(stage, reporter, ctx):
     await reporter.emit(score={"design_id": did, "stage": stage, "status": "running"})
     job = JobSpec.model_validate(ctx["job"])
     settings = RunSettings.model_validate(ctx["settings"])
+    if f"{did}/{stage}/{ctx.get('launch_no', 1)}" in run["on_cpu"]:        # gpu_policy.launch_key
+        settings = settings.model_copy(update={"solve_device": "cpu"})
     common = dict(hint=ctx.get("hint"), launch_no=ctx.get("launch_no", 1), cancel=run["board"].watcher(did),
                   run_id=run["run_id"])
     fn, wd = run["fns"][stage], ctx["workdir"]
@@ -1540,7 +1545,8 @@ async def _run_stage(stage, reporter, ctx):
     n, wait = ctx.get("launch_no", 1), time.time() - ctx.get("requested_at", time.time())
     extra = ""
     if stage == "solve":
-        extra = f" ({settings.fidelity} fidelity, {settings.solver_threads} solver thread(s))"
+        extra = (f" ({settings.fidelity} fidelity, {settings.solver_threads} solver thread(s)"
+                 + (", CalculiX on CPU" if settings.solve_device == "cpu" else "") + ")")
     run["event"](f"AuCaM: started {did} on {_sw(stage)}" + (f" (try {n})" if n > 1 else "") + extra
                  + (f", after {wait:.0f}s in the queue" if wait >= 1 else ""))
     rec = await asyncio.to_thread(call)
@@ -1585,12 +1591,13 @@ def build_spec(controller, table, *, name, policy_interval_s=1.0, idle_exit_s=12
     par, claims, limits = table["parallel"], table["claims"], table["limits"]
     cpus = max(os.cpu_count() or 1, sum(par[s] * claims[s].get("cpus", 1) for s in STAGES))
     capacity = {"cpus": cpus, **table["capacity"]}
-    if controller.full_control:                    # the LLM says what starts: AuCaM's caps are set out of its way
+    if controller.full_control:                    # the LLM says what starts: AuCaM's caps are set out of its way,
+                                                   # except gpus, which limits the local model (2 at once)
         controller.scheduler = policy = LLMStartPolicy(controller)
         par = {s: LLM_MAX_RUNNING for s in STAGES}
-        capacity = {"cpus": 1000, "gpus": 1000}
+        capacity = {"cpus": 1000, "gpus": table["capacity"].get("gpus", 2)}
     else:
-        policy = GpuUsagePolicy()
+        policy = GpuUsagePolicy(controller)
 
     def wf(stage):
         return WorkflowConfig(name=stage, block=BLOCKS[stage], spending_limit=dict(limits[stage]),
@@ -1650,19 +1657,22 @@ async def run_campaign(jobs, *, mode="rules", workdir="runs/step7", table=None, 
     board = board or CancelBoard()
     controller = StageController(jobs, mode=mode, table=table, workdir=workdir, board=board, name=name,
                                  spending=spending, echo=echo, user_feed=user_feed, variant_planner=variant_planner)
-    _RUNS[name] = {"board": board, "run_id": name, "event": controller._event,
+    _RUNS[name] = {"board": board, "run_id": name, "event": controller._event, "on_cpu": controller.on_cpu,
                    "fns": {"design": design_stage, "setup": setup_stage, "solve": solve_stage, **(fns or {})}}
     if user_input and mode in LLM_MODES:
         threading.Thread(target=_read_stdin, args=(controller.user_feed,), daemon=True).start()
         controller._event("you can type a message to the cloud model at any time (for example: stop) and press Enter")
     env_before = os.environ.get("MECH_LLM_LLM_CONTROL")
     os.environ["MECH_LLM_LLM_CONTROL"] = "1" if controller.full_control else "0"
+    pid_file = controller.workdir / "campaign.pid"      # resource_monitor.py: which processes are this campaign's
+    pid_file.write_text(str(os.getpid()))
     try:
         spec = build_spec(controller, table, name=name, policy_interval_s=policy_interval_s,
                           idle_exit_s=idle_exit_s, spending=spending, summary_path=summary_path)
         with asyncflow_dir(async_dir or controller.workdir / "asyncflow"):
             outcome = await (cm or CampaignManager(install_signal_handlers=False)).run(spec)
     finally:
+        pid_file.unlink(missing_ok=True)
         _RUNS.pop(name, None)
         controller.shutdown()
         if env_before is None:

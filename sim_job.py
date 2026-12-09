@@ -5,7 +5,7 @@ from mesh_tool import mesh, FIDELITY, MAX_NODES
 from faces import describe_faces
 from inp_writer import write_inp
 from solver import run_ccx
-from gpu_solver import use_gpu, run_gpu, gpu_metrics, llm_control
+from gpu_solver import use_gpu, run_gpu, gpu_metrics, llm_control, large_mesh, node_count
 from results import compute_metrics
 
 # Material properties in mm / N / MPa units. These are generic placeholder
@@ -75,6 +75,7 @@ def run_simulation(
     singular_factor=SINGULAR_FACTOR,
     max_nodes=MAX_NODES,        # a mesh with more nodes is not solved (None: no limit)
     solver_threads=1,           # CPU threads the solver may use; counted as cores in the ledger
+    device="gpu",               # "cpu": solve with CalculiX and leave the GPU alone
 ):
     step = pathlib.Path(step_path)
     workdir = pathlib.Path(workdir) if workdir else step.parent / f"{step.stem}_sim"
@@ -162,10 +163,15 @@ def run_simulation(
     if moved > 0:
         record["warnings"].append(f"{moved:.1%} of the load moved off nodes shared with a support")
 
-    # --- Stage 3: run the solver, on the GPU (gpu_solver.py). If that fails, or the GPU is
-    # switched off, CalculiX solves on the CPU.
+    # --- Stage 3: run the solver, on the GPU (gpu_solver.py). If that fails, the GPU is
+    # switched off, or this launch was sent to the CPU, CalculiX solves. A large mesh sent to
+    # the CPU waits for the GPU instead: its size is only known now.
     gpu = None
-    if use_gpu():
+    if use_gpu() and device == "cpu" and large_mesh(workdir / "job.inp"):
+        device = "gpu"
+        record["warnings"].append(f"{node_count(workdir / 'job.inp')} nodes is too large for the CPU: "
+                                  "solved on the GPU")
+    if use_gpu() and device != "cpu":
         gpu = run_gpu(workdir / "job.inp", timeout_s=timeout_s, n_cpus=solver_threads)
         ledger.record_tool("solve", gpu["solve_s"], cores=solver_threads, ok=gpu["ok"], gpu=True)
         record["cost"]["gpu_wait_s"] = gpu["wait_s"]

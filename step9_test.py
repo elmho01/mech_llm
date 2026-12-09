@@ -179,8 +179,8 @@ def pure_checks():
     ids = {"a": None, "b": None}
     named = [C.variant_id(ids, "a", "b"), C.variant_id({**ids, "b_v1": "b"}, "a", "b_v1"),
              C.variant_id(ids, "a", None)]
-    check("a fix is named after the design it started from, a new design after the first one",
-          named == ["b_v1", "b_v2", "a_v1"], named)
+    check("a variant is named after the design it was made from, a planner's new design gets its own id",
+          named[:2] == ["b_v1", "b_v2"] and len(named[2]) == 8 and "_" not in named[2] and named[2] not in ids, named)
     order = list(C.ActionIn.model_fields)
     check("mode comes before parent_id in the reply format", order.index("mode") < order.index("parent_id"), order)
     check("a variant is rejected at max_designs", bool(one({"action": "launch_variant", "mode": "fresh"},
@@ -391,15 +391,18 @@ class Brain:
     """The scripted controller model. fn(snapshot dict) returns a reply dict, a text, an exception to raise, or
     None for "nothing to say" (an empty actions list, or empty defaults at the start)."""
 
-    def __init__(self, fn):
+    def __init__(self, fn, cpu=False):
         self.fn, self.snaps, self.lock = fn, [], threading.Lock()
+        self.cpu = cpu           # llm_control: send every solve to the CPU
 
     def __call__(self, s, messages, temperature, seed, schema):
         if s["role"] != "controller":
             raise AssertionError(f"a model call for role {s['role']!r}: the stages are scripted")
         snap = json.loads(messages[1]["content"].split("\n", 1)[1])
         if snap["decision_point"] == "schedule":          # llm_control: start everything that waits
-            reply = json.dumps({"start": [w["id"] for w in snap["waiting"]], "why": "scripted"})
+            cpu = [w["id"] for w in snap["waiting"] if self.cpu and w["stage"] == "solve"]
+            reply = json.dumps({"start": [w["id"] for w in snap["waiting"] if w["id"] not in cpu],
+                                "start_on_cpu": cpu, "why": "scripted"})
             return llm.Reply(reply, s["backend"], s["model"], 300, 20, 0, 0, "stop")
         with self.lock:
             self.snaps.append(snap)
@@ -418,8 +421,8 @@ def acts(*a):
 
 def campaign_checks(work, holder):
     def go(jobs, fn, mode="llm", rule=None, spending=None, table=None, interval=0.2, idle_exit=60, delay=0.05,
-           feed=None):
-        stages, brain = Stages(tempfile.mkdtemp(dir=work), rule, delay), Brain(fn)
+           feed=None, cpu=False):
+        stages, brain = Stages(tempfile.mkdtemp(dir=work), rule, delay), Brain(fn, cpu)
         holder["brain"] = brain
         t = load_table()
         t["controller"]["llm_control"] = False          # these tests check the rules and caps
@@ -472,6 +475,10 @@ def campaign_checks(work, holder):
           all(r.status == "success" for r in run.results.values())
           and (run.controller.workdir / "schedule.jsonl").is_file(),
           {k: v.reason for k, v in run.results.items()})
+    run, st, _ = go([mk("lc3")], lambda s: None, table={"controller": {"llm_control": True}}, cpu=True)
+    check("a solve the model puts in start_on_cpu runs with solve_device cpu",
+          run.results["lc3"].status == "success" and st.of("lc3", "solve")[0][3].solve_device == "cpu"
+          and st.of("lc3", "design")[0][3].solve_device == "gpu", [c[:3] for c in st.calls])
 
     print("llm: a rerun with a hint the model adds to")
     job = mk("r1")
@@ -756,7 +763,8 @@ def more_campaign_checks(work, holder, go):
             tried["n"] = 1
             return acts({"action": "refine", "design_id": "n1", "settings": {"fidelity": "medium"}})
         return None
-    run, st, _ = go([mk("n1")], brain_floor, table={"goal": {"feasible_designs": 9}},
+    run, st, _ = go([mk("n1")], brain_floor, table={"goal": {"feasible_designs": 9},
+                                                    "settings": {"max_nodes": 500000}},
                     rule=lambda d, s, n, x: {"status": "failed", "error": "mesh too fine to solve: 212,000 nodes, limit 175,000"}
                     if (s, n) == ("solve", 2) else {})
     rej = [r for d in run.decisions for r in (d.get("rejected") or [])]

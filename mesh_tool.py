@@ -6,9 +6,10 @@ from runner import run_harness
 # Edit these numbers if the counts below turn out too big or too small.
 FIDELITY = {"coarse": 2, "medium": 3, "fine": 4}
 
-# A mesh with more nodes than this is not solved: the solve would not finish in a few minutes.
-# A 1 mm ledge on a 75 mm part made 1.65 million nodes and the solve timed out at 300 s.
-MAX_NODES = 500_000
+# No node limit: every mesh goes to the solver, and the solve's time limits are what stop a huge one. A number
+# here (or max_nodes in a value table) brings the limit back. For scale: a 1 mm ledge on a 75 mm part made
+# 1.65 million nodes and the solve timed out at 300 s.
+MAX_NODES = None
 SHORT_EDGE_MM = 2.0          # the edge length the failure message asks the designer to stay above
 
 

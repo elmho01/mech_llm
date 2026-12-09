@@ -6,8 +6,9 @@
 Two model calls with code between them:
 
   understand   role "intake": the request becomes the criteria (frame, interfaces, loads, material, limits, fixed
-               directions), each value marked stated or assumed. A need the analysis cannot test raises
-               Unsupported: nothing is planned or launched.
+               directions), each value marked stated or assumed. A test the request asks for that the analysis
+               cannot run raises Unsupported: nothing is planned or launched. Checks it only implies are listed
+               as not tested.
   plan         role "planner": the criteria become N designs, each with instructions for the CAD model (intent,
                prompt) and for the setup model (setup_prompt). Code copies the criteria into every job, so a design
                cannot change them.
@@ -36,6 +37,10 @@ LABELS = {
 CRITERIA_SYSTEM = """You turn a request for a mechanical part into the criteria it will be designed and tested against.
 The only test available is ONE linear static analysis: some faces of the part are held, and one total force
 vector acts on other faces. Results: deflection, stress, safety factor against yield, and mass.
+
+A request may be short and vague, for example only the kind of part and the weight it must hold. Do not refuse it:
+fill in everything else from the part's function and mark it "assumed". A weight the part supports is one static
+force straight down (1 lb = 4.448 N, 1 kg = 9.81 N).
 
 Copy every value the request gives without changing it and mark it "stated". Putting the request's words into the
 JSON format keeps a value "stated": "3000 N straight down" becomes the load [0, 0, -3000], "2 kN" becomes 2000 and
@@ -66,12 +71,15 @@ Return only one JSON object. The keys marked * hold {"value": ..., "source": "st
   priorities *         {"mass": weight, "stiffness": weight}, weights sum to 1
   support_dofs *       directions in which the held faces cannot move: 1=x, 2=y, 3=z. Use [1, 2, 3] unless the
                        request says the part can slide.
-  unsupported          list of strings, not tagged. Name every need that decides whether the part is acceptable and
-                       that this one static analysis cannot test: vibration or natural frequency, impact, fatigue or
-                       cycle life, heat or temperature, torque or an applied moment, pressure, buckling, more than one
-                       load case, or a material that is not in the list above. Leave it empty when one total force
-                       covers the request: a weight that hangs from or rests on the part is a static force. Wishes
-                       about looks or manufacturing do not belong here."""
+  unsupported          list of strings, not tagged. A test the request itself ASKS for that this one static analysis
+                       cannot run: vibration or natural frequency, impact, fatigue or cycle life, heat or temperature,
+                       torque or an applied moment, pressure, buckling, more than one load case, or a material the
+                       request names that is not in the list above. Any entry stops the run, so leave it empty unless
+                       the request's own words ask for it: a weight that hangs from or rests on the part is a static
+                       force. Wishes about looks or manufacturing do not belong here.
+  not_tested           list of strings, not tagged: other checks a real part like this would normally need that the
+                       request does not ask for (for a chair: fatigue, impact, tipping). They are shown to the user
+                       and do not stop the run."""
 
 PLAN_SYSTEM = """You plan the designs of a mechanical part. The criteria are fixed: do not change, relax or contradict
 any of them. You write instructions for two other models. Each sees the criteria and only what you write for it.
@@ -94,6 +102,7 @@ class CriteriaReply(BriefFields):
     frame: str
     support_dofs: Tagged[list[int]]
     unsupported: list[str]
+    not_tested: list[str] = []
 
 
 class DesignReply(PlanItem):
@@ -121,6 +130,7 @@ class Criteria:
     """The locked criteria of one request."""
     brief: Brief
     support_dofs: Tagged[list[int]]
+    not_tested: tuple = ()               # checks a real part would need that the request did not ask for
 
     def tagged(self, field):
         return self.support_dofs if field == "support_dofs" else getattr(self.brief, field)
@@ -136,6 +146,8 @@ class Criteria:
         out = {"frame": self.brief.frame}
         for k in LABELS:
             out[k] = {"value": self.value(k), "source": self.tagged(k).source}
+        if self.not_tested:
+            out["not_tested"] = list(self.not_tested)
         return out
 
 
@@ -194,7 +206,8 @@ def understand(request, answers=(), previous=None, *, profile=None, seed=None):
             raise ValueError("frame is empty")
         brief = Brief(**reply.model_dump(include=set(BriefFields.model_fields)), request=request.strip(),
                       frame=reply.frame.strip())
-        return Criteria(brief, Tagged[list[int]](value=sorted(dofs), source=reply.support_dofs.source))
+        return Criteria(brief, Tagged[list[int]](value=sorted(dofs), source=reply.support_dofs.source),
+                        tuple(x.strip() for x in reply.not_tested if x.strip()))
 
     return _ask_model("intake", CRITERIA_SYSTEM, "\n".join(user), CriteriaReply, check, profile=profile, seed=seed,
                       temperature=0.2)
@@ -265,8 +278,8 @@ def jobs_from(criteria, items, *, seed=12345, round=1):
 
 
 # ---------------- the user ----------------
-def describe(criteria, jobs=()):
-    """The plan as shown for approval."""
+def describe(criteria):
+    """The criteria as shown for approval. The designs are left out; they are saved in the run's plan.json."""
     mark = {k: " *" if k in criteria.assumed() else "" for k in LABELS}
     lines = ["Criteria (* = assumed)", f"  coordinate frame: {criteria.brief.frame}"]
     for k, label in LABELS.items():
@@ -274,11 +287,8 @@ def describe(criteria, jobs=()):
         if k == "support_dofs":
             label, v = "fixed directions", ", ".join(AXES[d - 1] for d in v)
         lines.append(f"  {label}{mark[k]}: {v if isinstance(v, str) else json.dumps(v)}")
-    if jobs:
-        lines.append("Designs")
-        for i, j in enumerate(jobs, 1):
-            lines += [f"  {i}. [{j.design_id}] {j.intent}", f"       CAD:   {j.prompt}",
-                      f"       setup: {j.setup_prompt}"]
+    if criteria.not_tested:
+        lines.append(f"  NOT tested (only the static load is): {', '.join(criteria.not_tested)}")
     return "\n".join(lines)
 
 
@@ -318,7 +328,7 @@ def prepare(request, n=DEFAULT_DESIGNS, *, active=False, approve=True, ask=input
         jobs = jobs_from(criteria, plan(criteria, n, notes, profile=profile, seed=seed))
         if not approve:
             return criteria, jobs
-        say("\n" + describe(criteria, jobs))
+        say("\n" + describe(criteria))
         text = _reply_from(ask, "\nEnter to launch, q to abort, or type a change: ", "q")
         if not text:
             return criteria, jobs

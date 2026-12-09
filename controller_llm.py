@@ -20,6 +20,7 @@ n_designs, budget_left, caps {rerun_cap, refine_cap, design_token_cap, max_desig
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import pathlib
 import re
@@ -37,14 +38,14 @@ MAX_MESSAGE = 400                   # the model's reply to an operator message
 FIX_MAX_VIOLATION = 0.30            # a solved design that misses by up to this much (summed, as a fraction of the
                                     # limits) is shown as a fix candidate; 0.30 is a starting value, not tuned
 FIDELITY_RANK = {"coarse": 0, "medium": 1, "fine": 2}
-INT_SETTINGS = ("design_attempts", "setup_attempts", "seed", "max_nodes", "timeout_s", "solver_threads")
+INT_SETTINGS = ("design_attempts", "setup_attempts", "seed", "timeout_s", "solver_threads")
 UNITS = {"mass": "g", "displacement": "mm", "stiffness": "N/mm", "safety_factor": ""}
 
 # Starting values, not tuned. value_table.json "bounds" and "controller" and "goal" override them key by key.
 DEFAULT_BOUNDS = {
     "design_attempts": [1, 2], "design_temperature": [0.0, 1.0],
     "setup_attempts": [1, 2], "setup_temperature": [0.0, 1.0],
-    "seed": [0, 2147483647], "max_nodes": [50000, 600000], "timeout_s": [60, 600], "solver_threads": [1, 8],
+    "seed": [0, 2147483647], "timeout_s": [60, 600], "solver_threads": [1, 8],
 }
 DEFAULT_CONTROLLER = {
     "decide_timeout_s": 45, "max_decisions": 300, "max_designs": 50,
@@ -90,7 +91,6 @@ class SettingsIn(BaseModel):
     setup_temperature: Optional[float] = None
     seed: Optional[int] = None
     fidelity: Optional[Literal["coarse", "medium", "fine"]] = None
-    max_nodes: Optional[int] = None
     timeout_s: Optional[int] = None
     solver_threads: Optional[int] = None
 
@@ -144,13 +144,13 @@ Operator messages: the operator can type to you during the run. They appear unde
 Reply with one JSON object {"actions": [...], "message": "..."}; "message" is optional. At most 4 actions. An empty list means do nothing. Each action has "action" and "why" (one line, at most 200 characters). Use only the actions listed under "legal" in the state.
 - keep: design_id. The solve result stands (only right after that design's solve).
 - rerun: design_id, from_stage ("design" or "setup"), advice, optional settings. Retry a failed design. Code builds the retry text from the failure; "advice" (at most 400 characters) is one short note on what to do differently.
-- refine: design_id, optional settings (fidelity, max_nodes, timeout_s, solver_threads). Solve the same design and the same faces again. No model call. Use it to confirm a promising coarse result at a finer fidelity.
-- launch_variant: mode "fresh" or "from_parent", optional advice and settings. "fresh" tries a new variant: the same requirements, a new seed, no parent script; advice may steer the approach. "from_parent" (needs parent_id, a solved design: write it right after mode) fixes an existing model: the Builder gets the parent's script, its limit gaps and your advice. Use it when a solved design misses a limit by a little: "fix_candidates" in the state lists such designs (what each misses and what it has to spare).
+- refine: design_id, optional settings (fidelity, timeout_s, solver_threads). Solve the same design and the same faces again. No model call. Use it to confirm a promising coarse result at a finer fidelity.
+- launch_variant: mode "fresh" or "from_parent", optional advice and settings. "fresh" tries a new variant: the same requirements, a new seed, no parent script; advice may steer the approach. Give a "fresh" one a parent_id to try that design's own instructions again (the new design is named after it); leave parent_id out for a different idea. "from_parent" (needs parent_id, a solved design: write it right after mode) fixes an existing model: the Builder gets the parent's script, its limit gaps and your advice. Use it when a solved design misses a limit by a little: "fix_candidates" in the state lists such designs (what each misses and what it has to spare).
 - cancel: design_id. Discard the design. A solved design keeps its result on record but is not ranked, refined or used as a parent.
 - stop: only at an operator message decision. No new launches; running stages finish and every design returns its best result.
 - A launch_variant is legal only when a GPU slot is free (a new design would only wait in the queue otherwise), except when the operator asks for one. "from_parent" is listed under "legal" only when a solved design exists: never use it without a parent_id from that list.
 - Prefer a fix to a fresh variant. When "fix_candidates" is not empty and "from_parent" is legal, launch from_parent on the first candidate and say in "advice" which way to change the geometry, using what the design has to spare (for example: it misses displacement by 17% with 8 g of mass and a large safety-factor margin spare, so move material to where it adds stiffness). A fresh variant is for when there is no candidate, or when fixes of the candidates have already failed (designs whose "parent" is that design). A design can have at most 2 fixes (the code refuses more).
-- A refine that fails with "mesh too fine" fails again at the same fidelity and max_nodes. Raise max_nodes (up to its bound) or do not refine that design again; see this_design.refine_needs_max_nodes_above.
+- Under "designs", "failed_resolve" shows a design's re-solves that failed since its last good solve (how often, and the last one's fidelity and error): check it before you refine.
 Optional on every launching action: priority "high", "normal" or "low", and settings inside "setting_bounds". Leave settings out to use the defaults.
 
 Reading the state
@@ -159,7 +159,9 @@ Reading the state
 - A rerun can recover by making a much simpler part. A repeated script or a repeated face choice is stopped by code.
 - The envelope and keep-out boxes are not checked by the simulation.
 - The spend of a stage that is still running is not known yet.
-- Estimates from earlier runs, not measured for this campaign: a coarse solve takes seconds to a minute; solved meshes up to about 175,000 nodes took about 150 s; meshes of 340,000 nodes and more were too big. A design call takes tens of seconds on the local model.
+- Estimates from earlier runs, not measured for this campaign: a coarse solve takes seconds to a minute; solved meshes up to about 175,000 nodes took about 150 s. A mesh has no node limit, but a very large one can run out of GPU memory or pass the solve's time limits. A design call takes tens of seconds on the local model.
+
+The closer a design is to meeting every limit, the more speed matters: fix or confirm it with priority "high" before spending a launch on a new idea.
 
 Be economical: prefer a few well-chosen actions to many. Use "advice" for what the next attempt should do, never for the failing script itself."""
 
@@ -169,18 +171,26 @@ class ScheduleIn(BaseModel):
     """Which waiting launches start now."""
     model_config = ConfigDict(extra="forbid")
     start: list[str]
+    start_on_cpu: list[str] = []          # waiting solves to start now with CalculiX instead of on the GPU
     why: str = ""
 
 
-SCHEDULE_PROMPT = """You decide which waiting launches of a design-and-simulation campaign start now. A launch you start runs at once: nothing else checks whether the machine has room for it.
+SCHEDULE_PROMPT = """You decide which waiting launches of a design-and-simulation campaign start now. A launch you start runs at once. One limit is fixed: at most local_model_limit design and setup launches together can run; list the ones to start first in the order you want. A solve should not wait: it runs on the GPU if the card has memory for it, otherwise on the CPU.
+
+What the GPU does is your decision. Put a solution that is close to the goal ahead of a new design.
+- "closest_result" on a waiting launch is how far its design, or the design it fixes, was from the limits at its last solve: worst_miss_pct 0 means every limit is met, null means nothing is solved yet.
+- For a close one: list its launch first, put its solve in "start" (GPU), and you may leave a new design out for now so that it gets the card.
 
 Facts about the machine and the launches:
-- design and setup call the local model cad_llm. While loaded it holds about 21,000 MB of the 24,576 MB GPU, whether it is generating or not. It answers local_model_requests_at_once requests at a time; further ones wait inside their launch and use up its time limit.
-- a solve meshes on one CPU core, assembles on solver_threads cores, then solves on the same GPU. It needs about 400 MB plus 5 MB per 1000 mesh nodes of GPU memory (about 500 MB at 24,000 nodes, 1,000 at 121,000, 1,800 at 282,000). The mesh size is only known after meshing; fidelity, max_nodes and an earlier mesh of the same design are your clues.
+- design and setup call the local model cad_llm. While loaded it holds about 21,000 MB of the 24,576 MB GPU, whether it is generating or not. "running" shows what already uses a place under local_model_limit.
+- a solve meshes on one CPU core, assembles on solver_threads cores, then solves on the same GPU or on the CPU. It needs about 400 MB plus 5 MB per 1000 mesh nodes of GPU memory (about 500 MB at 24,000 nodes, 1,000 at 121,000, 1,800 at 282,000). The mesh size is only known after meshing; fidelity and an earlier mesh of the same design are your clues.
 - a solve that runs out of GPU memory fails, and you are then asked what to do about it.
+- a solve on the GPU slows a generating local model (about 97 to 60 tokens/s, measured with a 282,000 node solve).
+- a waiting solve can run on the CPU with CalculiX instead: put its id in "start_on_cpu", not in "start". It takes solver_threads of the cpu_cores and no GPU memory, and gives the same results. It is much slower on large meshes. Measured with 4 solver threads, meshing not included: about 5 s at 24,000 nodes, 20 s at 60,000, 35 s at 121,000 and 400 s at 282,000 (on the GPU: 4, 6, 10 and 22 s). It fails if it passes the solve's timeout_s. A mesh over 150,000 nodes is never solved on the CPU: it waits for GPU memory instead, even if you put it in "start_on_cpu". Use "start_on_cpu" when the GPU has no room, a GPU solve of the design failed ("gpu_failed_before"), or you want the GPU for something closer to the goal.
+- a waiting solve does not stay queued: one you leave out of both lists starts anyway, on the GPU if there is room. One you put in "start" runs on the CPU if the card has no room.
 - a launch is cancelled when it passes its limit in launch_limits (cpu_hours, gpu_hours), waiting included.
 
-Read "gpu" (the live reading) and "running". Reply with one JSON object {"start": [ids from "waiting"], "why": "one line"}. An empty list means wait; you are asked again when something changes."""
+Read "gpu" (the live reading) and "running". Reply with one JSON object {"start": [ids from "waiting"], "start_on_cpu": [ids of waiting solves], "why": "one line"}. Both lists empty means no design or setup starts now; you are asked again when something changes."""
 
 
 def _replace(text, first, last, new):
@@ -195,12 +205,13 @@ def system_prompt(free=False):
     if not free:
         return SYSTEM_PROMPT
     p = _replace(SYSTEM_PROMPT, "Design and setup run on the GPU", "when an operator message asks for a number.",
-                 "Design and setup call a local model that holds most of the GPU memory while loaded; it answers "
-                 "resources.local_model_requests_at_once requests at a time. A solve meshes on the CPU, assembles on "
+                 "Design and setup call a local model that holds most of the GPU memory while loaded; at most "
+                 "resources.local_model_limit design and setup launches run at once. A solve meshes on the CPU, assembles on "
                  "solver_threads CPU cores and solves on the same GPU. You also decide when each queued launch starts "
                  "(you are asked separately). resources.usage is the live GPU reading. Measured solve times, meshing "
                  "not included: about 4 s at 24,000 nodes, 10 s at 121,000 and 22 s at 282,000. A solve that runs out "
-                 "of GPU memory fails; you can run it again.")
+                 "of GPU memory fails; you can run it again. When a solve starts it can also be sent to the CPU "
+                 "(CalculiX), which is slower on large meshes.")
     p = _replace(p, 'from_stage ("design" or "setup")', 'from_stage ("design" or "setup")',
                  'from_stage ("design", "setup", or "solve" to solve the same design and faces again)')
     p = _replace(p, "- A launch_variant is legal only when a GPU slot is free", "except when the operator asks for one. ", "- ")
@@ -371,15 +382,19 @@ def _reasons(a, view, variants_so_far=0):
     return out
 
 
-def variant_id(parents, first_id, parent_id):
-    """The id of a new design. parents: {design_id: its parent id, or None} of the designs so far. A fix is named
-    after the design its chain of fixes started from (a fix of x or of x_v1 is x_vN); a new design, which has no
-    parent_id, after the campaign's first design. N is the lowest number not in use."""
-    stem = parent_id or first_id
-    while parent_id and parents.get(stem):
-        stem = parents[stem]
+def variant_id(taken, first_id, source_id):
+    """The id of a new design. taken: the ids so far. source_id: the design whose instructions or script it is
+    made from. The new one is named after it (from x, x_v1 or x_v2: x_vN, N the lowest number not in use).
+    source_id None: new instructions from the planner, so it gets an 8-character id of its own, like the first
+    designs: made from first_id and a count, so that it is the same from run to run."""
+    if not source_id:
+        k = 1
+        while (new := hashlib.sha1(f"{first_id}:{k}".encode()).hexdigest()[:8]) in taken:
+            k += 1
+        return new
+    stem = re.sub(r"(_v\d+)+$", "", source_id)
     k = 1
-    while f"{stem}_v{k}" in parents:
+    while f"{stem}_v{k}" in taken:
         k += 1
     return f"{stem}_v{k}"
 
@@ -560,7 +575,8 @@ def build_snapshot(*, kind, focus, rows, limits, objectives, tbounds, goal_k, bu
         line.update(feasible=e.feasible, violation=e.violation, front=e.front, tchebycheff=e.tchebycheff, rank=e.rank)
         scores.append(line)
     designs = [{"design": r["design_id"], "state": r["state"], "fidelity": r.get("fidelity"),
-                "parent": r.get("parent"), "discarded": r.get("discarded", False)} for r in rows]
+                "parent": r.get("parent"), "discarded": r.get("discarded", False),
+                **({"failed_resolve": r["failed_resolve"]} if r.get("failed_resolve") else {})} for r in rows]
     feasible_now = sum(1 for e in ranking.entries if e.feasible)
     snap = {"decision_point": kind, "brief": brief,
             "goal": {"feasible_designs_needed": goal_k, "feasible_now": feasible_now},

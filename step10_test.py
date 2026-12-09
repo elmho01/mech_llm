@@ -6,13 +6,14 @@
   python step10_test.py criteria --all          every case, then requests that must abort
   python step10_test.py plan CASE [-n 4]        real intake and planner calls; prints the plan, builds nothing
   python step10_test.py run "REQUEST"           your request: plan, approval, then a campaign
+  python step10_test.py run --prompt            the same, but you type or paste the request when asked
   python step10_test.py run --case CASE         the same for a test request; face choices are scored on its key
 
 run takes --active (ask about assumed values), --yes (no approval), -n designs, --mode static|rules|llm|mixed,
 --goal N, --spending JSON, --profile P, --table PATH, --workdir DIR. The cloud models need ANTHROPIC_API_KEY.
 Planner calls before the campaign are logged as run <name>_plan; those during it count toward its spending cap.
 """
-import argparse, datetime, json, os, pathlib, sys, tempfile, threading, time, uuid
+import argparse, datetime, json, os, pathlib, select, sys, tempfile, threading, time, uuid
 
 import ledger, llm
 import planner as P
@@ -28,7 +29,7 @@ from step7_test import check, report
 from step9_test import SPEND as TEST_SPEND, Stages
 
 OUT = pathlib.Path("runs/step10")
-SPEND = {"usd": 0.02, "cpu_hours": 1, "gpu_hours": 1}          # the author's per-campaign cap
+SPEND = {"usd": 0.05, "cpu_hours": 1, "gpu_hours": 1}          # the author's per-campaign cap
 CASE = "wall_bracket.full.tight"
 
 ABORT_REQUESTS = [
@@ -190,8 +191,8 @@ def planner_checks(holder):
     shown = []
     model(intake=script(criteria_reply(assumed=("max_mass_g",))), planner=script(designs("a", "b")))
     P.prepare(request, 2, ask=typed("q"), say=shown.append)
-    check("the plan shown marks assumed values and lists each design",
-          "maximum mass (g) *" in shown[0] and "material:" in shown[0] and "1. [" in shown[0] and "2. [" in shown[0],
+    check("the plan shown marks assumed values and has no design list",
+          "maximum mass (g) *" in shown[0] and "material:" in shown[0] and "1. [" not in shown[0],
           shown[:1])
     never = typed()
     check("without approval nothing is asked",
@@ -352,7 +353,7 @@ def cmd_plan(a):
             criteria, jobs = P.prepare(request_for(a.case), a.n, approve=False, profile=a.profile)
         except (P.Unsupported, P.PlannerError) as e:
             raise SystemExit(str(e))
-    print(P.describe(criteria, jobs))
+    print(P.describe(criteria))
     print(ledger.summary(run_id="step10-plan"))
     return 0
 
@@ -376,9 +377,42 @@ def score_faces(family, run):
                       f"load {s['load']['got']} (key {s['load']['key']})")
 
 
+def _more_waiting():
+    """True when more input is already there: the rest of a paste."""
+    try:
+        return bool(select.select([sys.stdin], [], [], 0.2)[0])
+    except (OSError, ValueError):
+        return False
+
+
+def ask_request(ask=input, more_waiting=_more_waiting):
+    """The request typed or pasted at the terminal. Enter on an empty line sends it (a blank line inside
+    a paste is kept); a line saying END sends it too."""
+    print("Type or paste your design request, then press Enter on an empty line to send it.")
+    lines = []
+    while True:
+        try:
+            line = ask()
+        except EOFError:
+            break
+        if line.strip().upper() == "END":
+            break
+        if not line.strip() and any(lines) and not more_waiting():
+            break
+        lines.append(line)
+    request = "\n".join(lines).strip()
+    if request:
+        print("Request received. Asking the cloud model for the plan...")
+    return request
+
+
 def cmd_run(a):
-    if bool(a.request) == bool(a.case):
-        raise SystemExit('give either a request in quotes or --case CASE')
+    if sum(map(bool, (a.request, a.case, a.prompt))) > 1:
+        raise SystemExit("give only one of: a request in quotes, --case CASE, --prompt")
+    if not a.request and not a.case:                  # --prompt, or nothing given
+        a.request = ask_request()
+        if not a.request:
+            raise SystemExit("no request typed, nothing launched")
     if a.case:
         s2.need_levels()
     request = a.request or request_for(a.case)
@@ -455,6 +489,7 @@ if __name__ == "__main__":
     p.set_defaults(fn=cmd_plan)
     r = sub.add_parser("run")
     r.add_argument("request", nargs="?")
+    r.add_argument("--prompt", action="store_true", help="type or paste the request when asked")
     r.add_argument("--case", choices=list(s2.CASES))
     r.add_argument("--active", action="store_true")
     r.add_argument("--yes", action="store_true")

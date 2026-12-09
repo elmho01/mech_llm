@@ -173,15 +173,25 @@ def _rect(x, y, w, h, colour, stroke_w=0.8):
 
 
 def _box(x, y, tile):
-    """One process: title, when it started, and up to two lines about it."""
+    """One process: title, when it started, what it ran on, and up to two lines about it."""
     _, stroke, ink = COLORS[tile["color"]]
-    full = f"{tile['title']}: {tile['sub']}" + (f" | started {tile['when']}" if tile.get("when") else "")
+    res = tile.get("res")
+    full = (f"{tile['title']}: {tile['sub']}" + (f" | started {tile['when']}" if tile.get("when") else "")
+            + (f" | {res}" if res else ""))
     out = [f"<g><title>{escape(_clean(full))}</title>",
            _rect(x, y, BOX_W, BOX_H, tile["color"], 2.5 if tile.get("final") else 0.8),
            _text(x + 8, y + 14, (_wrap(tile["title"], 23, 1) or [""])[0], 13, 700, fill=ink)]
     line = y + 31
-    if tile.get("when"):
-        out.append(_text(x + 8, line, tile["when"], 11, fill=stroke))
+    if res:                       # a badge at the right of the time line: GPU filled, CPU outlined, cloud dashed
+        w = 10 + 6 * len(res)
+        left = x + BOX_W - 6 - w
+        dash = ' stroke-dasharray="3 2"' if res == "cloud" else ""
+        out.append(f'<rect x="{left}" y="{line - 7}" width="{w}" height="14" rx="3" '
+                   f'fill="{"#2C2C2A" if res == "GPU" else "#FFFFFF"}" stroke="#2C2C2A" stroke-width="0.8"{dash}/>')
+        out.append(_text(left + w / 2, line, res, 10, 700, "middle", "#FFFFFF" if res == "GPU" else "#2C2C2A"))
+    if tile.get("when") or res:
+        if tile.get("when"):
+            out.append(_text(x + 8, line, tile["when"], 11, fill=stroke))
         line += 16
     for part in _wrap(tile["sub"], 25, 2):
         out.append(_text(x + 8, line, part, 12, fill=ink))
@@ -208,6 +218,8 @@ def build_svg(run_dir):
         out.append(_rect(x, 54, 14, 14, colour))
         out.append(_text(x + 20, 61, label))
         x += 20 + len(label) * 6 + 22
+    out.append(_text(14, 76, "Badge: what the step ran on (GPU, CPU, cloud). A GPU simulation still meshes and "
+                             "assembles on the CPU.", 11, fill="#6F6E69"))
     for i, row in enumerate(rows):
         y = TOP + i * ROW_H
         out.append(f'<line x1="14" y1="{y - 6}" x2="{width - 14}" y2="{y - 6}" stroke="#E3E1D8" stroke-width="1"/>')

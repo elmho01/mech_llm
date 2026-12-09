@@ -311,6 +311,8 @@ def solve_stage(job: JobSpec, settings: RunSettings, workdir, try_dir, choice, *
             sdir = fresh(pathlib.Path(setup_dir or tdir / "setup") / "attempt1")
             t = time.perf_counter()
             more = {} if settings.solver_threads == 1 else {"solver_threads": settings.solver_threads}
+            if settings.solve_device == "cpu":
+                more["device"] = "cpu"
             try:
                 sim = simulate(step, design_rec["result"]["volume_mm3"], choice["support_faces"],
                                choice["load_faces"], job.requirements.load, job.requirements.material,
