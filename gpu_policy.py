@@ -5,7 +5,7 @@ In every mode a solve does not stay queued: it runs on the GPU if the card has m
 on the CPU (place_solves). The local model's memory is never counted as free.
 A mesh too large for CalculiX goes to the GPU after meshing, whatever was picked here (sim_job.py).
 
-LLMStartPolicy (launch_scheduler "llm" in the mode file: --mode llm): the
+LLMStartPolicy (launch_scheduler "llm" in settings/modes.csv: --mode llm): the
 controller LLM picks which queued launches start and what the GPU does, from its live reading,
 putting solutions close to the limits ahead of new designs; it may send a solve to the CPU
 (CalculiX). One more limit is fixed: design and setup launches, which use the local model, run at
@@ -20,6 +20,7 @@ import concurrent.futures, json, os, time
 from aucam.scheduler import FIFOSchedulingPolicy
 
 import controller_llm as C
+import checks
 import controller_prompts as P
 import gpu_solver
 import ledger
@@ -88,8 +89,9 @@ class GpuUsagePolicy(FIFOSchedulingPolicy):
         return picked
 
 
-RECHECK_S = 15        # ask again this often while launches wait and nothing has changed
-STALL_AFTER = 3       # "start nothing" answers in a row, with nothing running, before code starts some
+_CHECKS = checks.load("scheduler")
+RECHECK_S = _CHECKS["recheck_s"]        # ask again this often while launches wait and nothing has changed
+STALL_AFTER = _CHECKS["stall_after"]       # "start nothing" answers in a row, with nothing running, before code starts some
 
 
 def local_model_limit(table):

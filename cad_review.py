@@ -10,7 +10,7 @@ the fewest major findings is kept (the earliest one on a tie).
 
 `rounds` is the run setting cad_review_rounds (0: off, the record comes back unchanged). In the static, rules and
 mixed modes it is the value table's number (settings.cad_review_rounds), a fixed rule for every design; in llm mode
-the controller sets it per launch, and the table's number is its starting value (modes/README.md, key cad_review). The review is advice: any error in it (pictures, model call,
+the controller sets it per launch, and the table's number is its starting value (settings/modes.md, rule cad_review). The review is advice: any error in it (pictures, model call,
 a failed rebuild) keeps the design as it was and is written down, and nothing here raises.
 
 Files, next to the design's folder (<folder> is the tryN folder):
@@ -28,6 +28,8 @@ import json
 import pathlib
 import time
 from types import SimpleNamespace
+
+import stopper
 
 def badness(item):
     """Major findings, plus one when the box check flags the part. None when the look failed (no verdict)."""
@@ -91,6 +93,8 @@ def review_design(job, rec, folder, rounds=0, profile=None, model=None, attempts
                 break
             new["attempts"] = designs[k].get("attempts", []) + new.get("attempts", [])
             designs.append(new)
+    except stopper.Stopped:                # the campaign ended: the designs made so far stand
+        notes.append("stopped: the campaign had ended")
     except Exception as e:                 # the review is advice: never lose the design
         notes.append("review stopped: " + repr(e)[:300])
 

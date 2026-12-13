@@ -17,42 +17,19 @@ import ledger
 import llm
 import visualize
 from faces import describe_faces
+import checks
+import prompt_files
 from schemas import Strict
 from sim_job import run_simulation
 
-SIZE_TOL_MM = 0.6      # a declared hole diameter against a face's extent
-TWIN_TOL_MM = 0.2      # two cylinder faces this close in size count as alike
-MAX_FACES = 300        # more than this will not fit the local model's context
-LONG_BORE_RATIO = 4.0  # a chosen hole longer than this many diameters is queried
-FAR_FACTOR = 2.5       # a support farther than this many typical spacings from the others is queried
+_CHECKS = checks.load("setup_agent")
+SIZE_TOL_MM = _CHECKS["size_tol_mm"]      # a declared hole diameter against a face's extent
+TWIN_TOL_MM = _CHECKS["twin_tol_mm"]      # two cylinder faces this close in size count as alike
+MAX_FACES = _CHECKS["max_faces"]        # more than this will not fit the local model's context
+LONG_BORE_RATIO = _CHECKS["long_bore_ratio"]  # a chosen hole longer than this many diameters is queried
+FAR_FACTOR = _CHECKS["far_factor"]       # a support farther than this many typical spacings from the others is queried
 
-SYSTEM = """You set up a static finite element analysis of one part. From the face table,
-choose the faces that are held fixed (support) and the faces the force acts on (load).
-
-Reading the face table:
-- center is the middle of the face and extent is the size of its bounding box, both as [x, y, z] in mm.
-- A round hole is a face of type Cylinder. Two of its extents equal the hole diameter and the
-  third is its length, along the hole axis.
-- A flat face is of type Plane. Its extent is 0 along the direction it faces.
-
-Modelling convention:
-- A bolted or pinned hole is represented by the cylindrical face inside the hole, not by the
-  flat face around it.
-- A welded, bonded or loaded flat surface is represented by that flat face.
-
-Rules:
-- Use only face numbers from the table. A face cannot be both support and load.
-- List every face that belongs to an interface, for example all bolt holes, not just one.
-- If the part has no face that matches a required interface, leave that group empty and name
-  the interface in "missing". Never substitute a different face.
-
-Return only one JSON object:
-{"support": {"faces": [numbers], "face_type": "Plane" or "Cylinder", "diameter_mm": number or null},
- "load":    {"faces": [numbers], "face_type": "Plane" or "Cylinder", "diameter_mm": number or null},
- "missing": [strings],
- "note": "one short sentence"}
-face_type and diameter_mm describe the interface the requirements ask for. Give diameter_mm for
-holes and null for flat faces."""
+SYSTEM = prompt_files.get("setup", "system")
 
 
 class FaceGroup(Strict):
@@ -191,21 +168,9 @@ def find_doubts(choice, faces):
 
 
 def doubt_message(doubts):
-    parts = []
-    if "unpicked" in doubts:
-        parts.append(f"Faces {doubts['unpicked']} are cylinders that look like part of an interface you "
-                     "chose (the same size, or touching a chosen face, for example the other half of a "
-                     "bore that the CAD split into two faces), and you left them out. If they belong to "
-                     "the interface, include them.")
-    if "long" in doubts:
-        parts.append(f"Faces {doubts['long']} are holes much longer than their diameter. A bolted or "
-                     "pinned hole normally sits in a thin flange, so check that these are the interface "
-                     "and not a hole running through the whole part.")
-    if "far" in doubts:
-        parts.append(f"Support faces {doubts['far']} are far from the other support faces. Check that "
-                     "they belong to the same mounting interface.")
-    return ("\n".join(parts)
-            + "\nIf your answer is already right, repeat it. Otherwise return the complete corrected JSON object.")
+    parts = [prompt_files.fill(prompt_files.get("setup", f"doubt_{kind}"), faces=doubts[kind])
+             for kind in ("unpicked", "long", "far") if kind in doubts]
+    return "\n".join(parts) + "\n" + prompt_files.get("setup", "doubt_closing")
 
 
 def doubt_warnings(doubts):
@@ -332,8 +297,7 @@ class _SetupSession:
         if problems:
             row.update(outcome="rejected", problems=problems)
             self.last = ("invalid_choice", "; ".join(problems)[:1500], "setup", None)
-            self.say("The code check rejected that choice:\n- " + "\n- ".join(problems)
-                     + "\nReturn the complete corrected JSON object.")
+            self.say(prompt_files.fill(prompt_files.get("setup", "rejected_by_code"), problems="\n- ".join(problems)))
             return None
 
         doubts = find_doubts(choice, self.faces)
@@ -352,7 +316,7 @@ class _SetupSession:
         except ValueError as e:
             row.update(outcome="unreadable", problems=[str(e)[:500]])
             self.last = ("invalid_choice", f"reply is not in the required form: {str(e)[:1000]}", "setup", None)
-            self.say(f"That reply could not be read: {str(e)[:500]}\nReturn only the JSON object.")
+            self.say(prompt_files.fill(prompt_files.get("setup", "unreadable_reply"), error=str(e)[:500]))
             return None
 
     def _on_missing(self, choice, row):
@@ -361,9 +325,7 @@ class _SetupSession:
         if self.double_check("missing"):
             self.asked.add("missing")
             self.budget += 1
-            self.say("Check the face table once more for the interfaces you reported missing "
-                     f"({'; '.join(choice.missing)}). If they are there, give the corrected answer. "
-                     "If not, repeat your answer.")
+            self.say(prompt_files.fill(prompt_files.get("setup", "check_missing"), missing="; ".join(choice.missing)))
             return None
         return self.finish("failed", "interface_missing",
                            "interface not found on the part: " + "; ".join(choice.missing))
@@ -402,9 +364,7 @@ class _SetupSession:
         if not fixable_by_setup(sim):
             return self.finish_last()
         self.tried.append(picked)
-        self.say(f"The simulation with those faces failed at stage {sim.get('stage')}:\n{error}\n"
-                 "Choose again and return the complete JSON object. If your faces are certainly right, "
-                 "repeat them.")
+        self.say(prompt_files.fill(prompt_files.get("setup", "solve_failed"), stage=sim.get("stage"), error=error))
         return None
 
 

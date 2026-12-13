@@ -17,7 +17,7 @@ and the controller LLM sees the same reading (usage_report()). The mesh size is 
 meshing, so each solve then reserves its own amount here and waits if the card is full after all.
 A loaded model holds its memory whether it is generating or not.
 
-With gpu_solve_handling "llm" in the mode file (--mode llm), a solve up to
+With gpu_solve_handling "llm" in settings/modes.csv (--mode llm), a solve up to
 CPU_MAX_NODES runs at once without reserving memory, and a GPU failure is reported to the
 controller LLM instead of being handed to CalculiX (exec_campaign sets MECH_LLM_LLM_CONTROL).
 
@@ -28,6 +28,8 @@ import contextlib, fcntl, json, os, pathlib, subprocess, time, urllib.request, u
 import numpy as np
 
 from results import metrics_from_fields
+import checks
+import stopper
 from runner import run_measured
 
 HARNESS = pathlib.Path(__file__).parent / "harnesses" / "gpu_harness.py"
@@ -36,9 +38,10 @@ STATE_PATH = "/tmp/mech_llm_gpu_solves.json"      # what the running solves have
 # GPU memory of one solve. torch held 110, 280, 554 and 1354 MB at 24k, 60k, 121k and 282k nodes;
 # the process as a whole took about 340 MB more than that at 282k.
 BASE_MB, MB_PER_1000_NODES = 400, 5.0
-UNMESHED_MB = 1000        # assumed for a solve whose mesh does not exist yet (about 120k nodes)
-MODEL_MB = 21000          # kept free for the local model when it is wanted but not loaded
-CPU_MAX_NODES = 150_000   # a larger mesh is not solved on the CPU (CalculiX: 35 s at 121k, 400 s at 282k)
+_CHECKS = checks.load("gpu")
+UNMESHED_MB = _CHECKS["unmeshed_mb"]        # assumed for a solve whose mesh does not exist yet (about 120k nodes)
+MODEL_MB = _CHECKS["model_mb"]          # kept free for the local model when it is wanted but not loaded
+CPU_MAX_NODES = _CHECKS["cpu_max_nodes"]   # a larger mesh is not solved on the CPU (CalculiX: 35 s at 121k, 400 s at 282k)
 
 
 def gpu_python():
@@ -167,6 +170,7 @@ def gpu_memory(mb):
     mb=float("inf"): run alone."""
     key = uuid.uuid4().hex
     while True:
+        stopper.check()                            # do not wait for room for a solve that was stopped
         with _reservations() as held:
             try:
                 fits = not held or free_for_solves(held) >= mb

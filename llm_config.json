@@ -10,6 +10,7 @@
     "hybrid": {
       "intake":     {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 8000},
       "planner":    {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 16000},
+      "evolution":  {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 16000},
       "controller": {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 4000, "effort": "low"},
       "judge":      {"backend": "anthropic", "model": "claude-sonnet-5-5", "max_tokens": 16000, "effort": "medium"},
       "cad_check":  {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 3000, "effort": "medium"},
@@ -19,6 +20,7 @@
     "all_cloud": {
       "intake":     {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 8000},
       "planner":    {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 16000},
+      "evolution":  {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 16000},
       "controller": {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 4000, "effort": "low"},
       "judge":      {"backend": "anthropic", "model": "claude-sonnet-5-5", "max_tokens": 16000, "effort": "medium"},
       "cad_check":  {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 3000, "effort": "medium"},
@@ -28,6 +30,7 @@
     "all_local": {
       "intake":     {"backend": "ollama", "model": "cad_llm"},
       "planner":    {"backend": "ollama", "model": "cad_llm"},
+      "evolution":  {"backend": "ollama", "model": "cad_llm"},
       "controller": {"backend": "ollama", "model": "cad_llm"},
       "judge":      {"backend": "ollama", "model": "cad_llm"},
       "cad_check":  {"backend": "ollama", "model": "cad_llm"},

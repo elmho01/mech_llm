@@ -12,7 +12,7 @@ None), t0, snapshot (what the model is shown), text, schema, future, raw, rules_
   _log_llm       one decision row per answer (decisions.jsonl) and the "answered call" event; the full snapshot and
                  reply go to controller/NNN_<kind>.json (_save_call)
 
-The controller supplies: pool, calls, n_calls, cfg, costs, settings, rules (the mode file), workdir, mode, campaign_name,
+The controller supplies: pool, calls, n_calls, cfg, costs, settings, rules (the mode's column), workdir, mode, campaign_name,
 _event, _stats, _write_row and the methods _resolve_start, _resolve_idle, _resolve_stage, _resolve_user and
 _resolve_plan.
 """
@@ -42,7 +42,8 @@ class ModelCalls:
         controller's; the controller's overhead is the ledger rows with role controller."""
         with ledger.tags(run_id=self.campaign_name, stage="controller"):
             return llm.complete(
-                "controller", [{"role": "system", "content": P.system_prompt(self.rules.free_prompt)},
+                "controller", [{"role": "system", "content": P.system_prompt(self.rules.free_prompt,
+                                                                            "llm" in self.round_triggers)},
                                {"role": "user", "content": call["text"]}],
                 profile=self.settings.profile, schema=call["schema"], timeout_s=self.cfg["decide_timeout_s"])
 

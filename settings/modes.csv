@@ -1,0 +1,21 @@
+rule,static,rules,mixed,llm,what_it_does
+_summary,launch only,code reruns with a hint inside the caps,cloud model decides inside the caps; code starts launches,cloud model has full control,rows starting with _ are notes and are not read
+cloud_controller,false,false,true,true,true/false. The cloud model is called at all
+first_launch_settings,table,table,table,llm,table | llm. Who picks the first launch's settings
+after_failure,stop,rules,llm,llm,stop | rules | llm. What follows a failed stage
+routine_failures_to_rules,none,none,none,none,stage:reason patterns (; between them) the rules take before the model; none
+after_solve,keep,keep,llm,llm,keep | llm | llm_if_flagged. What follows a successful solve
+no_answer_on_failure,stop,stop,rules,stop,stop | rules. When the model gives no usable answer on a failure
+rerun_temperature_step,none,after_any_rerun,none,none,none | rule_reruns | after_any_rerun. When a rerun gets a higher temperature
+operator_messages,false,false,true,true,true/false. Lines you type go to the model
+planner_variants,false,false,true,true,true/false. A fresh variant asks the planner for a new design
+launch_scheduler,gpu_memory,gpu_memory,gpu_memory,llm,gpu_memory | llm. Who decides which queued launch starts
+prompt,standard,standard,standard,free,standard | free. Which controller system prompt is used
+caps,true,true,true,false,"true/false. Rerun, refine and fix caps, and the GPU-slot rule for variants"
+stop_repeats,true,true,true,false,true/false. Stop a repeated script or face choice; refuse an identical launch
+rerun_from_solve,false,false,false,true,true/false. A rerun may start from the solve
+model_sets_solver_threads,never,never,after_operator_message,always,never | after_operator_message | always
+gpu_solve_handling,code,code,code,llm,code | llm. Who handles GPU memory waits and failed GPU solves
+cad_review,table,table,table,llm,table | llm. Who sets cad_review_rounds
+round_end,none,budget_share; failures,llm; failures,llm,"what ends a round: failures, llm, budget_share (; between them); none = one campaign"
+open_suggestions,false,false,true,true,true/false. New materials and default values may be proposed

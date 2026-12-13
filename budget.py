@@ -19,11 +19,13 @@ Who uses it
 import json
 import time
 
+import checks
 import ledger
 
-DEFAULT_LIMITS = {"usd": 0.05, "cpu_hours": 1, "gpu_hours": 1}      # per campaign, in modes with the cloud controller
+_CHECKS = checks.load("budget")
+DEFAULT_LIMITS = _CHECKS["default_limits"]      # per campaign, in modes with the cloud controller
 AUCAM_DIMS = ("cloud_tokens", "local_tokens", "cpu_hours", "gpu_hours")   # the dimensions AuCaM meters itself
-NEAR_LIMIT = 0.98                      # a dimension counts as used up at this share of its limit
+NEAR_LIMIT = _CHECKS["near_limit"]                      # a dimension counts as used up at this share of its limit
 
 
 def limits_from_option(text, needs_budget):

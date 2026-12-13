@@ -10,9 +10,13 @@ import uuid
 
 import ledger
 import llm
+import prompt_files
 import run_paths
 from builder_llm import SYSTEM
 from cad_tool import build
+
+FIX_SCRIPT = prompt_files.get("builder", "fix_script_error")
+FIX_GEOMETRY = prompt_files.get("builder", "fix_geometry_checks")
 
 
 def sha(path):
@@ -39,11 +43,8 @@ def extract_code(text):
 def make_feedback(res):
     """What the model is told when its script failed: the error or the failed checks."""
     if res["stage"] == "script":
-        issue = f"The script failed to run with this error:\n{res['error']}"
-    else:
-        issue = "The script ran but the geometry failed checks: " + "; ".join(res["problems"])
-    return (issue + "\n\nFix the script. Return the complete corrected script "
-            "in a single python code block, following the original rules.")
+        return prompt_files.fill(FIX_SCRIPT, error=res["error"])
+    return prompt_files.fill(FIX_GEOMETRY, problems="; ".join(res["problems"]))
 
 
 def _messages(brief, parent_context, last_text, feedback):

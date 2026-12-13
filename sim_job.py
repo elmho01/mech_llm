@@ -4,17 +4,20 @@ run_simulation() never raises for a bad input or a failed stage: it returns a re
 stage that failed and the reason, so the agent that made the inputs can read what was wrong."""
 import json
 import pathlib
+import re
+import sys
 
 import ledger
 from faces import describe_faces
 from gpu_solver import gpu_metrics, large_mesh, llm_control, node_count, run_gpu, use_gpu
 from inp_writer import write_inp
+import checks
 from mesh_tool import FIDELITY, MAX_NODES, mesh
 from results import compute_metrics
 from solver import run_ccx
 
-# Material properties in mm / N / MPa units. These are generic placeholder
-# values, so confirm them before trusting any stress result.
+# Material properties in mm / N / MPa units. These are typical handbook values,
+# not a certificate for your stock, so confirm them before trusting a stress result.
 #   E_mpa          stiffness (Young's modulus)
 #   nu             Poisson's ratio
 #   density_t_mm3  density in tonnes per mm^3 (steel 7850 kg/m^3 = 7.85e-9)
@@ -24,15 +27,108 @@ MATERIALS = {
                       "density_t_mm3": 7.85e-9, "yield_mpa": 250.0},
     "aluminum_6061": {"E_mpa": 68900.0, "nu": 0.33,
                       "density_t_mm3": 2.70e-9, "yield_mpa": 276.0},
+    # annealed
+    "stainless_304": {"E_mpa": 193000.0, "nu": 0.29,
+                      "density_t_mm3": 8.00e-9, "yield_mpa": 207.0},
+    # grade 5, annealed
+    "titanium_6al4v": {"E_mpa": 110000.0, "nu": 0.31,
+                       "density_t_mm3": 4.43e-9, "yield_mpa": 827.0},
+    # C11000, half hard (annealed copper yields at about a quarter of this)
+    "copper_c11000": {"E_mpa": 120000.0, "nu": 0.34,
+                      "density_t_mm3": 8.90e-9, "yield_mpa": 260.0},
+    # C36000 free-cutting brass, half hard (the yield is on the low side of datasheets)
+    "brass_c36000": {"E_mpa": 100000.0, "nu": 0.31,
+                     "density_t_mm3": 8.50e-9, "yield_mpa": 140.0},
+    # Woods: USDA Wood Handbook clear wood at 12% moisture. E and yield are ALONG THE GRAIN (yield is the
+    # compression strength; wood has no true yield point). Density is specific gravity x 1.12. The analysis
+    # treats every material as the same in all directions, and wood is far weaker and softer across the grain,
+    # so a wood result is optimistic wherever the load crosses the grain.
+    "wood_oak": {"E_mpa": 12300.0, "nu": 0.37,             # white oak
+                 "density_t_mm3": 0.76e-9, "yield_mpa": 51.3},
+    "wood_maple": {"E_mpa": 12600.0, "nu": 0.42,           # sugar (hard) maple
+                   "density_t_mm3": 0.71e-9, "yield_mpa": 54.0},
+    "wood_douglas_fir": {"E_mpa": 13400.0, "nu": 0.29,     # coast
+                         "density_t_mm3": 0.54e-9, "yield_mpa": 49.9},
+    "wood_pine": {"E_mpa": 8500.0, "nu": 0.33,             # eastern white pine (nu: typical softwood)
+                  "density_t_mm3": 0.39e-9, "yield_mpa": 33.1},
 }
 REQUIRED_MATERIAL_KEYS = {"E_mpa", "nu", "density_t_mm3", "yield_mpa"}
+
+# Materials that are not in the list above: proposed by a cloud model (mixed and llm mode) and approved by the user.
+# Approved ones are saved in CUSTOM_PATH and loaded from there afterwards; edit or delete that file freely.
+CUSTOM_PATH = pathlib.Path(__file__).parent / "settings" / "custom_materials.json"
+BUILT_IN = frozenset(MATERIALS)
+# wide sanity ranges that catch a wrong unit, not a wrong value
+MATERIAL_RANGES = {"E_mpa": (1.0, 1.3e6), "nu": (0.0, 0.49), "density_t_mm3": (1e-11, 2.5e-8),
+                   "yield_mpa": (0.1, 1.0e4)}
+
+
+def check_material(name, props):
+    """(name, properties) of a material that is not built in. Raises ValueError."""
+    name = str(name).strip().lower().replace(" ", "_").replace("-", "_")
+    if not re.fullmatch(r"[a-z][a-z0-9_]{1,39}", name):
+        raise ValueError(f"material name {name!r}: use 2 to 40 letters, digits or underscores")
+    if name in BUILT_IN:
+        raise ValueError(f"{name} is a built-in material")
+    clean = {}
+    for key, (low, high) in MATERIAL_RANGES.items():
+        try:
+            value = float(props[key])
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f"material {name}: {key} is missing or not a number") from None
+        if not low <= value <= high:
+            raise ValueError(f"material {name}: {key}={value:g} is outside {low:g} to {high:g}")
+        clean[key] = value
+    return name, clean
+
+
+def add_material(name, props):
+    """Make a material usable in this process. Returns its name."""
+    name, clean = check_material(name, props)
+    MATERIALS[name] = clean
+    return name
+
+
+def describe_material(name):
+    m = MATERIALS[name]
+    return (f"E {m['E_mpa'] / 1000:g} GPa, Poisson {m['nu']:g}, density {m['density_t_mm3'] * 1e12:g} kg/m3, "
+            f"yield {m['yield_mpa']:g} MPa")
+
+
+def saved_materials():
+    """What CUSTOM_PATH holds."""
+    try:
+        data = json.loads(CUSTOM_PATH.read_text())
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        print(f"{CUSTOM_PATH.name} could not be read and is ignored: {e}", file=sys.stderr)
+        return {}
+
+
+def save_material(name):
+    """Keep an approved material for later runs. Built-in materials are not written."""
+    if name in BUILT_IN:
+        return
+    data = saved_materials()
+    data[name] = MATERIALS[name]
+    CUSTOM_PATH.write_text(json.dumps(data, indent=2))
+
+
+for _name, _props in saved_materials().items():
+    try:
+        add_material(_name, _props)
+    except ValueError as e:
+        print(f"{CUSTOM_PATH.name}: {e}", file=sys.stderr)
 
 # Stress next to a held face is not used for the safety factor (it is a singularity). The
 # distance ignored is, unless given, SINGULAR_FACTOR times the radius of the largest support
 # hole, and SINGULAR_DEFAULT_MM when no support face is a hole. The factor is a starting value
 # that has not been checked against the reference parts.
-SINGULAR_FACTOR = 1.5
-SINGULAR_DEFAULT_MM = 3.0
+_CHECKS = checks.load("simulation")
+SINGULAR_FACTOR = _CHECKS["singular_factor"]
+SINGULAR_DEFAULT_MM = _CHECKS["singular_default_mm"]
 
 
 def hole_diameter_mm(face):

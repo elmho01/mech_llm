@@ -7,8 +7,8 @@ blocks bounds, controller and goal from the defaults in controller_llm.py. A cam
 Blocks: settings (the defaults of every launch), rerun and rules (what happens after a failure), parallel,
 capacity and claims (how much runs at once and what each stage takes), limits (spending limit per stage; local
 tokens are tracked, never limited: a table that limits them is refused),
-bounds, controller and goal (modes with the cloud controller; see controller_llm.py).
-Who decides what, per mode, is not here: it is in modes/<mode>.json (mode_rules.py).
+bounds, controller and goal (modes with the cloud controller; see controller_llm.py), and rounds (session.py).
+Who decides what, per mode, is not here: it is in settings/modes.csv (mode_rules.py).
 """
 import copy
 import json
@@ -17,7 +17,7 @@ import pathlib
 import controller_llm as C
 from stage_schemas import RunSettings
 
-TABLE_PATH = pathlib.Path(__file__).parent / "value_table.json"
+TABLE_PATH = pathlib.Path(__file__).parent / "settings" / "value_table.json"
 STAGES = ("design", "setup", "solve")
 
 
@@ -53,4 +53,5 @@ def load_table(table=None):
                          "and shown with their electricity cost in live_view.py). Remove it from the table.")
     table["controller"] = {**copy.deepcopy(C.DEFAULT_CONTROLLER), **C.clean(table.get("controller"))}
     table["goal"] = {**C.DEFAULT_GOAL, **C.clean(table.get("goal"))}
+    table["rounds"] = {**C.DEFAULT_ROUNDS, **C.clean(table.get("rounds"))}
     return table

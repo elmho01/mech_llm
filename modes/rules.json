@@ -18,5 +18,7 @@
   "rerun_from_solve": false,
   "model_sets_solver_threads": "never",
   "gpu_solve_handling": "code",
-  "cad_review": "table"
+  "cad_review": "table",
+  "round_end": ["budget_share", "failures"],
+  "open_suggestions": false
 }

@@ -32,6 +32,7 @@ import time
 import traceback
 
 import ledger
+import prompt_files
 import run_paths
 from repair_loop import run_design
 from schemas import Cost, JobSpec, ResultRecord, result_from_records
@@ -65,10 +66,8 @@ def geometry_fault(out):
 
 
 def retry_prompt(script, why):
-    return ("Here is your previous design:\n```python\n" + script + "\n```\n"
-            "It built a valid solid, but the analysis could not be set up: " + str(why)[:800] + "\n"
-            "Change the geometry so that this works. Return the complete corrected script "
-            "in a single python code block, following the original rules.")
+    """For a valid design the analysis could not be set up on (prompts/builder.md)."""
+    return prompt_files.fill(prompt_files.get("builder", "rerun_setup_impossible"), script=script, why=str(why)[:800])
 
 
 def fresh(path):

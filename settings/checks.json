@@ -1,0 +1,71 @@
+{
+  "_note": "Thresholds the code uses. Edit a value and run again. Starting values, not tuned. Spending, reruns, rounds and goal are in value_table.json.",
+
+  "setup_agent": {
+    "_note": "When the setup agent's face choice is questioned. size_tol_mm: a declared hole diameter against a face. twin_tol_mm: two cylinder faces this close in size count as alike. max_faces: more will not fit the local model. long_bore_ratio: a chosen hole longer than this many diameters is queried. far_factor: a support farther than this many typical spacings from the others is queried.",
+    "size_tol_mm": 0.6,
+    "twin_tol_mm": 0.2,
+    "max_faces": 300,
+    "long_bore_ratio": 4.0,
+    "far_factor": 2.5
+  },
+
+  "mesh": {
+    "_note": "element_order_by_fidelity: how many elements fit across the shortest edge. node_budget: about how many nodes the whole part may come to (null: no budget). short_edge_mm: the edge length the too-fine message asks the designer to stay above.",
+    "element_order_by_fidelity": {"coarse": 2, "medium": 3, "fine": 4},
+    "node_budget": {"coarse": 400000, "medium": 800000, "fine": 1600000},
+    "short_edge_mm": 2.0
+  },
+
+  "simulation": {
+    "_note": "Stress near the supports is ignored for the safety factor within singular_factor x the largest support hole radius, or singular_default_mm when no support is a hole.",
+    "singular_factor": 1.5,
+    "singular_default_mm": 3.0
+  },
+
+  "planner": {
+    "_note": "designs_per_round: the default for --n. attempts: one answer plus corrections when code rejects it. The *_max_chars limits are also written into the planner prompt.",
+    "designs_per_round": 4,
+    "attempts": 2,
+    "intent_max_chars": 200,
+    "prompt_max_chars": 1500,
+    "setup_prompt_max_chars": 600
+  },
+
+  "evolution": {
+    "_note": "Most changes the evolution agent may propose at once, and the length limits of its reply (also written into its prompt).",
+    "max_changes": 3,
+    "max_default_changes": 5,
+    "diagnosis_max_chars": 600,
+    "feedback_max_chars": 1500,
+    "change_max_chars": 400
+  },
+
+  "controller": {
+    "_note": "Limits on a controller reply (also written into its prompt). fix_max_violation: a solved design missing the limits by up to this much (summed, as a fraction) is offered as a fix candidate.",
+    "max_actions": 4,
+    "max_why_chars": 200,
+    "max_advice_chars": 400,
+    "max_message_chars": 400,
+    "fix_max_violation": 0.30
+  },
+
+  "scheduler": {
+    "_note": "llm mode. recheck_s: ask again this often while launches wait. stall_after: 'start nothing' answers in a row, with nothing running, before code starts some.",
+    "recheck_s": 15,
+    "stall_after": 3
+  },
+
+  "gpu": {
+    "_note": "unmeshed_mb: GPU memory assumed for a solve not meshed yet. model_mb: kept free for the local model. cpu_max_nodes: a larger mesh is never solved on the CPU.",
+    "unmeshed_mb": 1000,
+    "model_mb": 21000,
+    "cpu_max_nodes": 150000
+  },
+
+  "budget": {
+    "_note": "default_limits: a campaign's spending when --spending is not given. near_limit: a budget counts as used up at this share.",
+    "default_limits": {"usd": 0.05, "cpu_hours": 1, "gpu_hours": 1},
+    "near_limit": 0.98
+  }
+}

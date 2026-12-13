@@ -18,7 +18,8 @@ this launch alone (ledger rows are tagged with stage and launch_id; CPU is measu
 summary of the design, the chosen
 interface faces with their extents, mesh statistics, and the signals (geometry_fault, fixable_by_setup).
 
-Hints. A rerun is a new launch with a hint text (design_hint, length_hint, pipeline.retry_prompt, setup_hint). The
+Hints. A rerun is a new launch with a hint text (design_hint, length_hint, pipeline.retry_prompt, setup_hint; the
+wording is in prompts/builder.md and prompts/setup.md). The
 design hint goes to run_design as parent_context; the setup hint goes to run_setup.
 """
 import json
@@ -28,6 +29,8 @@ import traceback
 import uuid
 
 import ledger
+import prompt_files
+import stopper
 from cad_review import review_design
 from faces import describe_faces
 from pipeline import PREVIOUS, fresh, geometry_fault, stop_reason, try_dirs
@@ -37,6 +40,10 @@ from setup_agent import fixable_by_setup, run_setup
 from sim_job import MATERIALS, hole_diameter_mm, run_simulation
 from stage_schemas import RunSettings, StageRecord
 
+RERUN_NO_SOLID = prompt_files.get("builder", "rerun_no_solid")
+RERUN_OVER_MASS = prompt_files.get("builder", "rerun_over_mass")
+RERUN_CUT_OFF = prompt_files.get("builder", "rerun_reply_cut_off")
+SETUP_RERUN = prompt_files.get("setup", "rerun_hint")
 RESULT_STAGE = {"design": "design", "setup": "setup", "solve": "simulate"}   # the stage names of a ResultRecord
 MESH_KEYS = ("n_nodes", "n_tets", "shortest_edge_mm", "shortest_edge_at_mm", "size_max_mm", "sicn_min",
              "n_inverted", "volume_err", "mesh_s", "fidelity", "size_budget_mm", "est_nodes")
@@ -45,15 +52,8 @@ MESH_KEYS = ("n_nodes", "n_tets", "shortest_edge_mm", "shortest_edge_at_mm", "si
 # ---------------- hints for a rerun ----------------
 def design_hint(script, why, reason=None):
     """For a design that did not produce a valid solid, or (reason over_mass) one that is over the mass limit."""
-    if reason == "over_mass":
-        return ("Here is your previous design:\n```python\n" + script + "\n```\n" + str(why)[:800] + "\n"
-                "Make the part lighter while it still does its job: less material, fewer or slimmer members, "
-                "pockets or slots where the load allows. Return the complete corrected script in a single python "
-                "code block, following the original rules.")
-    return ("Here is your previous design:\n```python\n" + script + "\n```\n"
-            "It did not produce a valid solid: " + str(why)[:800] + "\n"
-            "Fix the script. Return the complete corrected script in a single python code block, "
-            "following the original rules.")
+    text = RERUN_OVER_MASS if reason == "over_mass" else RERUN_NO_SOLID
+    return prompt_files.fill(text, script=script, why=str(why)[:800])
 
 
 def too_heavy(job, rec):
@@ -74,14 +74,12 @@ def too_heavy(job, rec):
 
 def length_hint():
     """For a Builder reply that was cut off at the context limit (there is no script to show)."""
-    return ("Your previous reply was cut off before the script was complete. Write a shorter, simpler "
-            "script. Return the complete script in a single python code block, following the original rules.")
+    return RERUN_CUT_OFF
 
 
 def setup_hint(why):
     """For a setup answer that was rejected or whose simulation failed."""
-    return ("Your previous answer did not work: " + str(why)[:800] + "\n"
-            "Choose again. If your faces are certainly right, repeat them.")
+    return prompt_files.fill(SETUP_RERUN, why=str(why)[:800])
 
 
 # ---------------- the face table kept next to a STEP file ----------------
@@ -234,6 +232,13 @@ class Launch:
         return self.finish("cancelled", "cancelled", f"cancelled before {stage}: {why}",
                            result=cancelled_result(self.job, stage, why, design_rec), **extra)
 
+    def stopped(self, design_rec=None, **extra):
+        """The record of a launch cut off while it ran: the campaign ended and the grace period ran out."""
+        stage = RESULT_STAGE[self.stage]
+        why = f"stopped during {stage}: the campaign had ended and the grace period ran out"
+        result = cancelled_result(self.job, stage, why, design_rec).model_copy(update={"error": why})
+        return self.finish("cancelled", "cancelled", why, result=result, **extra)
+
     def crashed(self):
         """The record of an exception inside the stage: a failed launch that carries the traceback."""
         tb = traceback.format_exc()
@@ -256,6 +261,8 @@ def design_stage(job: JobSpec, settings: RunSettings, workdir, *, hint=None, lau
             if why:
                 return launch.cancelled(why)
             return _make_design(launch)
+        except stopper.Stopped:
+            return launch.stopped()
         except Exception:
             return launch.crashed()
 
@@ -310,6 +317,7 @@ def setup_stage(job: JobSpec, settings: RunSettings, workdir, try_dir, *, hint=N
     run_job's reasons (faces, interface_missing, invalid_choice, llm_error).
     cancel is checked once, before the setup agent is called."""
     launch = Launch(job, "setup", settings, workdir, hint, launch_no, run_id)
+    design_rec = None
     with launch.tags():
         try:
             tdir, design_rec, script, step = load_design(job, try_dir)
@@ -317,6 +325,8 @@ def setup_stage(job: JobSpec, settings: RunSettings, workdir, try_dir, *, hint=N
             if why:
                 return launch.cancelled(why, design_rec, try_dir=str(tdir))
             return _choose_faces(launch, tdir, design_rec, script, step)
+        except stopper.Stopped:
+            return launch.stopped(design_rec, try_dir=str(try_dir))
         except Exception:
             return launch.crashed()
 
@@ -351,6 +361,7 @@ def solve_stage(job: JobSpec, settings: RunSettings, workdir, try_dir, choice, *
     cancel is checked once, before the solve."""
     launch = Launch(job, "solve", settings, workdir, hint, launch_no, run_id)
     launch.seconds = {"simulate": 0.0}
+    design_rec, common = None, {}
     with launch.tags():
         try:
             tdir, design_rec, script, step = load_design(job, try_dir)
@@ -362,6 +373,8 @@ def solve_stage(job: JobSpec, settings: RunSettings, workdir, try_dir, choice, *
                 return launch.cancelled(why, design_rec, **common)
             sim = _simulate(launch, tdir, design_rec, step, choice, setup_dir)
             return _solve_record(launch, design_rec, sim, view_path, setup_warnings, common)
+        except stopper.Stopped:
+            return launch.stopped(design_rec, **common)
         except Exception:
             return launch.crashed()
 

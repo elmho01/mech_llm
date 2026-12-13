@@ -28,6 +28,8 @@ def _action_text(a):
         extra = " with " + ", ".join(f"{k} {v}" for k, v in over.items())
     if kind == "stop":
         return "stop the campaign"
+    if kind == "end_round":
+        return "end this round"
     if kind == "keep":
         return f"keep {did}'s result as it is"
     if kind == "cancel":
@@ -172,6 +174,8 @@ def simple_lines(row):
             lines.append(parts(f"dropped {xid}", pre))
         elif k == "stop":
             lines.append(parts("stopping the campaign", pre))
+        elif k == "end_round":
+            lines.append(parts("ending the round", pre))
     if not applied and did and row.get("after"):
         lines.append(_rule_line(did, act, seen, "LLM"))
     return lines

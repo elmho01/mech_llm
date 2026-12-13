@@ -1,24 +1,25 @@
-"""The controller modes: one settings file per mode in modes/, read into a ModeRules.
+"""The controller modes: settings/modes.csv, one row per rule and one column per mode, read into a ModeRules.
 
-    rules = load_mode("llm")                # modes/llm.json
-    rules = load_mode("my_try.json")        # or any file of the same shape
+    table = read_table()                    # {"llm": {"after_failure": "llm", ...}, ...}: the cells as text
+    rules = load_mode("llm")                # that column, converted and checked
     rules.after_failure                     # "llm"
 
-Every difference in behaviour between static, rules, mixed and llm is a key in these files; the code reads the
-keys and never compares mode names. The numbers a mode uses (caps, temperature steps, timeouts, bounds) stay in
-value_table.json, and what the cloud model is told stays in controller_prompts.py. modes/README.md explains every
-key and compares the modes side by side.
+Every difference in behaviour between static, rules, mixed and llm is a row of the table; the code reads the
+rules and never compares mode names. The numbers a mode uses (caps, temperature steps, timeouts, bounds) stay in
+settings/value_table.json, and what the cloud model is told is in prompts/controller.md. settings/modes.md explains
+every rule.
 
-A new mode is a new file in modes/: --mode takes its name. A key with a value outside the lists below, a missing
-key, an unknown key, or a combination the code cannot run raises ModeError when the file is loaded.
+A new mode is a new column: --mode takes its heading. A value outside the lists below, a missing rule, an unknown
+rule, or a combination the code cannot run raises ModeError when the mode is loaded.
 """
-import json
+import csv
 import pathlib
 from dataclasses import dataclass, fields
 
-MODES_DIR = pathlib.Path(__file__).parent / "modes"
+MODES_CSV = pathlib.Path(__file__).parent / "settings" / "modes.csv"
+NOTE_COLUMN = "what_it_does"            # for the reader of the table; not a mode
 
-# the allowed values of each key that is not true or false
+# the allowed values of each rule that is not true or false
 CHOICES = {
     "first_launch_settings": ("table", "llm"),
     "after_failure": ("stop", "rules", "llm"),
@@ -31,15 +32,16 @@ CHOICES = {
     "gpu_solve_handling": ("code", "llm"),
     "cad_review": ("table", "llm"),
 }
+ROUND_ENDS = ("failures", "llm", "budget_share")     # what the list round_end may hold
 
 
 class ModeError(ValueError):
-    """A mode file that cannot be run."""
+    """A mode that cannot be run."""
 
 
 @dataclass(frozen=True)
 class ModeRules:
-    """One mode, as its file says. See modes/README.md for each key."""
+    """One mode, as its column says. See settings/modes.md for each rule."""
     name: str
     # who decides
     cloud_controller: bool                 # the cloud model is called at all
@@ -60,6 +62,8 @@ class ModeRules:
     model_sets_solver_threads: str         # never | after_operator_message | always
     gpu_solve_handling: str                # code | llm: memory wait, retry and CalculiX fallback, or the model
     cad_review: str                        # table | llm: who sets cad_review_rounds, the value table (a rule) or the model
+    round_end: tuple                       # what ends a round of a session ("failures", "llm", "budget_share"); empty: one round
+    open_suggestions: bool                 # new materials and changes to default values may be proposed, for approval
     path: str = ""
 
     @property
@@ -67,47 +71,63 @@ class ModeRules:
         return self.prompt == "free"
 
 
+def read_table(path=MODES_CSV):
+    """The table as {mode: {rule: cell text}}. The first row is "rule" and the mode names; then one row per rule.
+    Rows whose first cell is blank or starts with "_" are skipped, and so is the what_it_does column."""
+    try:
+        with open(path, newline="", encoding="utf-8-sig") as f:         # utf-8-sig: a spreadsheet may add a mark
+            rows = [[c.strip() for c in row] for row in csv.reader(f)]
+    except (OSError, ValueError, csv.Error) as e:
+        raise ModeError(f"{path}: cannot read it: {e}") from e
+    if not rows or not rows[0] or rows[0][0] != "rule":
+        raise ModeError(f"{path}: the first row must be: rule, then one column per mode")
+    columns = [(name, i) for i, name in enumerate(rows[0]) if i and name and name != NOTE_COLUMN]
+    table = {name: {} for name, _ in columns}
+    if len(table) != len(columns):
+        raise ModeError(f"{path}: two columns have the same mode name")
+    for row in rows[1:]:
+        if not row or not row[0] or row[0].startswith("_"):
+            continue
+        rule = row[0]
+        for name, i in columns:
+            if rule in table[name]:
+                raise ModeError(f"{path}: the rule {rule!r} has two rows")
+            table[name][rule] = row[i] if i < len(row) else ""
+    return table
+
+
+def _value(cell, kind):
+    """A cell as the type ModeRules wants. A value that does not fit is left for check() to refuse."""
+    text = cell.lower()                                     # a spreadsheet saves TRUE and FALSE in capitals
+    if kind is tuple:                                       # a list: "a; b", or none
+        return () if text in ("", "none") else tuple(x.strip() for x in text.split(";") if x.strip())
+    if kind is bool:
+        return {"true": True, "false": False}.get(text, cell)
+    return text
+
+
 def mode_names():
-    """The modes --mode offers: one per file in modes/."""
-    return tuple(sorted(p.stem for p in MODES_DIR.glob("*.json")))
-
-
-def _path(mode):
-    p = pathlib.Path(mode)
-    if p.suffix == ".json":
-        return p
-    p = MODES_DIR / f"{mode}.json"
-    if not p.exists():
-        raise ModeError(f"no mode {mode!r}: the modes are {', '.join(mode_names())} (files in {MODES_DIR})")
-    return p
-
-
-def _clean(block):
-    return {k: v for k, v in block.items() if not str(k).startswith("_")}
+    """The modes --mode offers: the columns of the table."""
+    return tuple(sorted(read_table()))
 
 
 def load_mode(mode):
-    """The ModeRules of a mode name (modes/<name>.json), a path to a mode file, or a ModeRules (returned as is)."""
+    """The ModeRules of a mode name (a column of settings/modes.csv), or a ModeRules (returned as is)."""
     if isinstance(mode, ModeRules):
         return mode
-    path = _path(mode)
-    try:
-        raw = _clean(json.loads(path.read_text()))
-    except (OSError, ValueError) as e:
-        raise ModeError(f"{path}: cannot read it: {e}") from e
-    names = {f.name for f in fields(ModeRules)} - {"name", "path"}
-    missing, unknown = sorted(names - set(raw)), sorted(set(raw) - names)
-    if "llm_control" in unknown or "full_control" in unknown:
-        raise ModeError(f"{path}: llm_control and full_control are gone: llm always has full control, and mixed "
-                        "is the capped mode. Set the keys directly (modes/README.md).")
+    table = read_table()
+    if mode not in table:
+        raise ModeError(f"no mode {mode!r}: the modes are {', '.join(sorted(table))} (columns of {MODES_CSV})")
+    cells, where = table[mode], f"{MODES_CSV}, column {mode}"
+    kinds = {f.name: f.type for f in fields(ModeRules) if f.name not in ("name", "path")}
+    missing, unknown = sorted(set(kinds) - set(cells)), sorted(set(cells) - set(kinds))
     if missing or unknown:
-        raise ModeError(f"{path}: " + "; ".join(
-            ([f"missing keys {missing}"] if missing else []) + ([f"unknown keys {unknown}"] if unknown else [])))
-    raw["routine_failures_to_rules"] = tuple(raw["routine_failures_to_rules"])
-    rules = ModeRules(name=path.stem, path=str(path), **raw)
+        raise ModeError(f"{where}: " + "; ".join(
+            ([f"missing rules {missing}"] if missing else []) + ([f"unknown rules {unknown}"] if unknown else [])))
+    rules = ModeRules(name=mode, path=str(MODES_CSV), **{k: _value(cells[k], kind) for k, kind in kinds.items()})
     problems = check(rules)
     if problems:
-        raise ModeError(f"{path}: " + "; ".join(problems))
+        raise ModeError(f"{where}: " + "; ".join(problems))
     return rules
 
 
@@ -118,12 +138,17 @@ def check(r):
         if getattr(r, key) not in allowed:
             out.append(f"{key} is {getattr(r, key)!r}, not one of {allowed}")
     for key in ("cloud_controller", "operator_messages", "planner_variants", "caps", "stop_repeats",
-                "rerun_from_solve"):
+                "rerun_from_solve", "open_suggestions"):
         if not isinstance(getattr(r, key), bool):
             out.append(f"{key} must be true or false")
     for pat in r.routine_failures_to_rules:
         if not isinstance(pat, str) or ":" not in pat:
             out.append(f"routine_failures_to_rules entry {pat!r} is not 'stage:reason'")
+    for trigger in r.round_end:
+        if trigger not in ROUND_ENDS:
+            out.append(f"round_end entry {trigger!r} is not one of {ROUND_ENDS}")
+    if "llm" in r.round_end and not r.cloud_controller:
+        out.append("round_end llm needs cloud_controller true")
     if out:
         return out
     if r.cloud_controller:

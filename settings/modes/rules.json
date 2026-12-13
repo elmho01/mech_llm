@@ -1,0 +1,24 @@
+{
+  "_note": "rules: a baseline where code decides. After a failure failure_rules.rules_action reruns the design or the setup with a hint, inside value_table.json rules.rerun_cap and rules.design_token_cap, or stops; a repeated script or face choice stops the design. A solve is kept. Each rerun raises the temperature by value_table.json rerun.*_temperature_step. No cloud model is called. Keys are explained in modes/README.md.",
+
+  "cloud_controller": false,
+  "first_launch_settings": "table",
+  "after_failure": "rules",
+  "routine_failures_to_rules": [],
+  "after_solve": "keep",
+  "no_answer_on_failure": "stop",
+  "rerun_temperature_step": "after_any_rerun",
+  "operator_messages": false,
+  "planner_variants": false,
+
+  "launch_scheduler": "gpu_memory",
+  "prompt": "standard",
+  "caps": true,
+  "stop_repeats": true,
+  "rerun_from_solve": false,
+  "model_sets_solver_threads": "never",
+  "gpu_solve_handling": "code",
+  "cad_review": "table",
+  "round_end": ["budget_share", "failures"],
+  "open_suggestions": false
+}

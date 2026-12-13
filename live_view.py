@@ -525,7 +525,7 @@ def _campaign_spending(run_dir):
 
 def _mode_of(run_id):
     """The mode name in a run_campaign run id (campaign_<mode>_<MMDD>_<HHMMSS>), or None."""
-    parts = run_id.rsplit("_", 2)
+    parts = re.sub(r"_r\d+$", "", run_id).rsplit("_", 2)       # a session's round ends in _rN
     if len(parts) != 3 or not parts[0].startswith("campaign_"):
         return None
     return parts[0][len("campaign_"):] or None
@@ -542,7 +542,7 @@ def derived_limits(run_dir, run_id):
     mode = _mode_of(run_id)
     try:
         cloud = load_mode(mode).cloud_controller if mode else None
-    except Exception:                           # a mode file renamed or changed since the run
+    except Exception:                           # a mode renamed or changed since the run
         cloud = None
     running, text = _campaign_spending(run_dir)
     if running and text:

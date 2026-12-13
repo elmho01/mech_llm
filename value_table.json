@@ -56,5 +56,11 @@
   "goal": {
     "_note": "The campaign ends early when this many designs meet every limit (best-fidelity result, not discarded). Otherwise it ends when compute runs out.",
     "feasible_designs": 3
+  },
+  "rounds": {
+    "_note": "A session runs a request in up to max_rounds rounds (session.py), in the modes whose round_end list is not empty. failure_limit: a round ends when this many of its designs finished without a simulation or miss a limit (modes with \"failures\"). cloud_reserve_usd: held back from a round's dollars while another round remains, for the evolution agent and the next plan (never more than half of what is left). The goal counts designs of all rounds.",
+    "max_rounds": 3,
+    "failure_limit": 4,
+    "cloud_reserve_usd": 0.005
   }
 }

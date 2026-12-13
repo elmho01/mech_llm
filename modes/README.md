@@ -35,6 +35,8 @@ In one line each:
 | `model_sets_solver_threads` | never | never | after_operator_message | always |
 | `gpu_solve_handling` | code | code | code | llm |
 | `cad_review` | table | table | table | llm |
+| `round_end` | none | budget_share, failures | llm, failures | llm |
+| `open_suggestions` | false | false | true | true |
 
 The limits below apply in every mode, including llm:
 - the spending budget
@@ -70,6 +72,22 @@ The limits below apply in every mode, including llm:
 | `model_sets_solver_threads` | `never`, `after_operator_message`, `always` | Whether a `solver_threads` value from the model is used at decisions. The first-launch call never sets it, in any mode. | `campaign_controller._apply`, `_resolve_start` |
 | `gpu_solve_handling` | `code`, `llm` | `code`: a GPU solve waits for memory, an out-of-memory error is retried once alone, and a failure falls back to CalculiX. `llm`: the solve starts at once, and a failure goes to the model. | `exec_campaign._llm_control_env` sets `MECH_LLM_LLM_CONTROL`, read by `gpu_solver.llm_control()` and `sim_job` |
 | `cad_review` | `table`, `llm` | Who sets the run setting `cad_review_rounds`: after a valid design, a cloud model looks at pictures of it and a code check measures it, and the Builder rebuilds it when it is flagged, at most that many times (0: off). `table`: the value table's `settings.cad_review_rounds` (1) applies to every design launch, a fixed rule; the model is not offered it. `llm`: the model sets it per launch inside `bounds` (0 to 2) and the table's number is only the starting value. There is no command-line option: the mode decides, and the number is in the table (0 there turns it off). `llm` needs `cloud_controller` true and `prompt` free. | `stages._make_design`, `cad_review.review_design`; `campaign_controller.__init__` (bounds), `controller_prompts.READ_CAD_REVIEW` |
+
+## Rounds
+
+A session (`session.py`) runs a request as up to `rounds.max_rounds` rounds, one campaign each. Between rounds the evolution agent (`evolution.py`, role `evolution`, the planner's model) reviews the designs and writes feedback for the planner. It may propose a change to the locked criteria, which you approve or reject.
+
+| Key | Values | What it does | Where in the code |
+|---|---|---|---|
+| `round_end` | list of `"failures"`, `"llm"`, `"budget_share"` | What may end a round early. Empty: one campaign, no rounds. `failures`: `value_table.json` `rounds.failure_limit` designs finished without a simulation or miss a limit. `llm`: the model's `end_round` action (needs `cloud_controller`). `budget_share`: a round gets what is left of `--spending` divided by the rounds left, and the next round follows when it is used; without it a round may use everything left. A round also ends when nothing is left to do (every design finished, or the model has nothing more to try). | `campaign_controller._round_check`, `_may_end_round`; `session.round_share`, `next_step` |
+
+| Key | Values | What it does | Where in the code |
+|---|---|---|---|
+| `open_suggestions` | true, false | New materials and changes to default values may be proposed. A material that is not listed may be named in the request (the planner gives its properties) or proposed between rounds. Between rounds the evolution agent may propose a new value for any value table entry, the budget or the number of designs, from the results or from what you typed. Nothing applies without your yes. An approved default holds for that session only; an approved material is saved in `custom_materials.json`. | `planner.understand`, `evolution.review`, `defaults.py`, `session.py` |
+
+With `budget_share` or not, `rounds.cloud_reserve_usd` is held back for the calls between rounds while another round remains. `--rounds 1` turns rounds off in any mode.
+
+`llm` mode has no failure limit: if the model never ends the round, the first round can use the whole budget.
 
 ## Checks when a mode loads
 

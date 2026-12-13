@@ -9,11 +9,14 @@ computed: that is the call's GPU time), and "openai" (any OpenAI-compatible serv
 which does not report it: the call's wall time is charged as GPU time instead). The ledger row's gpu_basis
 says which one a row used.
 """
+import contextlib
 import functools
+import http.client
 import json
 import os
 import pathlib
 import re
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -21,9 +24,10 @@ from dataclasses import dataclass
 
 import ledger
 import meter
+import stopper
 
 CONFIG_PATH = pathlib.Path(os.environ.get("MECH_LLM_CONFIG",
-                                          pathlib.Path(__file__).parent / "llm_config.json"))
+                                          pathlib.Path(__file__).parent / "settings" / "llm_config.json"))
 
 
 @functools.lru_cache(maxsize=None)
@@ -132,6 +136,37 @@ def _send_openai(s, messages, temperature, seed, schema):
                  cache_write_tokens=0, cache_read_tokens=0, finish_reason=c.finish_reason)
 
 
+def _read_stoppable(request, timeout):
+    """urlopen and read the JSON reply, over a connection a stop can shut down (stopper.py). Ollama sees the client
+    leave and drops the request."""
+    held = []
+
+    def cut():
+        for sock in held:
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+
+    class Connection(http.client.HTTPConnection):
+        def connect(self):
+            super().connect()
+            held.append(self.sock)
+            stopper.check()
+
+    class Handler(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(Connection, req)
+
+    try:
+        with stopper.stoppable(cut):
+            with urllib.request.build_opener(Handler).open(request, timeout=timeout) as r:
+                return json.load(r)
+    except urllib.error.HTTPError:
+        raise
+    except Exception:
+        stopper.check()                  # a connection that was cut is a stop, not a model failure
+        raise
+
+
 def _send_ollama(s, messages, temperature, seed, schema):
     """Ollama's own chat API. Same request as _send_openai, plus the model's compute time: prompt_eval_duration
     + eval_duration (nanoseconds). Queueing behind other calls and loading the model are not in it."""
@@ -151,8 +186,7 @@ def _send_ollama(s, messages, temperature, seed, schema):
     request = urllib.request.Request(b["base_url"].rstrip("/") + "/api/chat", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(request, timeout=s.get("timeout_s") or b["timeout_s"]) as r:
-            d = json.load(r)
+        d = _read_stoppable(request, s.get("timeout_s") or b["timeout_s"])
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"ollama {e.code}: {e.read().decode(errors='replace')[:500]}") from e
     compute_ns = (d.get("prompt_eval_duration") or 0) + (d.get("eval_duration") or 0)
@@ -186,6 +220,7 @@ def complete(role, messages, *, profile=None, backend=None, model=None,
     send = SENDERS[config()["backends"][s["backend"]]["type"]]
     base = dict(role=role, profile=s["profile"], backend=s["backend"], placement=s["placement"],
                 temperature=temperature if local else None, seed=seed if local else None)
+    stopper.check()                  # a stopped stage sends no further calls
     t0 = time.perf_counter()
     # while a local call runs, its elapsed time counts as GPU time on the stage's live meter (an upper bound;
     # the measured time below replaces it)
@@ -193,7 +228,7 @@ def complete(role, messages, *, profile=None, backend=None, model=None,
     try:
         with meter.live(**elapsed):
             reply = send(s, messages, temperature, seed, schema)
-    except Exception as e:
+    except BaseException as e:         # a stopped call too: its time was spent
         dt = time.perf_counter() - t0
         ledger.write("llm", **base, model=s["model"], ok=False, error=repr(e)[:500],
                      seconds=round(dt, 3), input_tokens=0, output_tokens=0,

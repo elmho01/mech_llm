@@ -6,7 +6,7 @@ stage record or calls a model: every function works on plain dictionaries.
   limits_from_job, brief_from_job     the limits and the brief the controller reads, from job.requirements
   rank_rows, goal_count, is_flagged   scoring (scoring.py) over one row per design (best-fidelity result)
   build_snapshot, snapshot_text       what the model reads at a decision point
-  ReplyIn, StartIn                    the shape of the model's answer (what it is told: controller_prompts.py)
+  ReplyIn, StartIn                    the shape of the model's answer (what it is told: prompts/controller.md)
   parse_reply, parse_start            the answer, as plain dictionaries, or an error text
   validate_actions, legal_actions     which actions code will accept now (a pure function of `view`)
   compose_hint, variant_hint          the hint texts: facts from code, the model adds only a short note
@@ -15,7 +15,8 @@ A "row" is one design: {design_id, state, status ("success" when it has a solve 
 ResultRecord metrics, field names as in schemas.Metrics), discarded, warnings (a count), parent}.
 
 A "view" is the state validation needs: {kind ("failure", "solve", "idle"), trigger (design_id or None), ended,
-n_designs, budget_left, gpu_free, caps_apply and rerun_from_solve (the mode file's caps and rerun_from_solve),
+n_designs, budget_left, gpu_free, caps_apply and rerun_from_solve (the mode's caps and rerun_from_solve),
+end_round (may the model end the round now),
 caps {rerun_cap, refine_cap, fix_cap, max_designs}, bounds, designs {design_id: {state, solved,
 discarded, terminal, deciding, inflight, has_design, has_choice, reruns, refines, local_tokens, fixes}}}.
 """
@@ -29,15 +30,18 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+import checks
 import controller_prompts as P
+import prompt_files
 import scoring as S
 
-CONFIG_PATH = pathlib.Path(__file__).parent / "scoring_config.json"
-MAX_ACTIONS = 4
-MAX_ADVICE = 400
-MAX_WHY = 200
-MAX_MESSAGE = 400                   # the model's reply to an operator message
-FIX_MAX_VIOLATION = 0.30            # a solved design that misses by up to this much (summed, as a fraction of the
+CONFIG_PATH = pathlib.Path(__file__).parent / "settings" / "scoring_config.json"
+_CHECKS = checks.load("controller")
+MAX_ACTIONS = _CHECKS["max_actions"]
+MAX_ADVICE = _CHECKS["max_advice_chars"]
+MAX_WHY = _CHECKS["max_why_chars"]
+MAX_MESSAGE = _CHECKS["max_message_chars"]                   # the model's reply to an operator message
+FIX_MAX_VIOLATION = _CHECKS["fix_max_violation"]            # a solved design that misses by up to this much (summed, as a fraction of the
                                     # limits) is shown as a fix candidate; 0.30 is a starting value, not tuned
 FIDELITY_RANK = {"coarse": 0, "medium": 1, "fine": 2}
 INT_SETTINGS = ("design_attempts", "setup_attempts", "seed", "timeout_s", "solver_threads", "cad_review_rounds")
@@ -48,17 +52,18 @@ DEFAULT_BOUNDS = {
     "design_attempts": [1, 2], "design_temperature": [0.0, 1.0],
     "setup_attempts": [1, 2], "setup_temperature": [0.0, 1.0],
     "seed": [0, 2147483647], "timeout_s": [60, 600], "solver_threads": [1, 8],
-    "cad_review_rounds": [0, 2],     # offered to the model only when the mode file says cad_review llm
+    "cad_review_rounds": [0, 2],     # offered to the model only when the mode says cad_review llm
 }
 DEFAULT_CONTROLLER = {
     "decide_timeout_s": 45, "max_decisions": 300, "max_designs": 50,
     "plan_timeout_s": 90, "plan_failure_cap": 3,       # the planner call for a fresh variant
     "refine_cap": 2, "fix_cap": 2, "idle_cooldown_s": 60,
 }
-# gone from the value table: a table that still has them is refused (who decides what is in modes/<mode>.json)
+# gone from the value table: a table that still has them is refused (who decides what is in settings/modes.csv)
 MOVED_TO_MODES = {"llm_control": "gone: --mode llm always has full control, --mode mixed is the capped one",
-                  "mixed_routine": "gone: modes/<mode>.json key routine_failures_to_rules"}
+                  "mixed_routine": "gone: settings/modes.csv row routine_failures_to_rules"}
 DEFAULT_GOAL = {"feasible_designs": 3}
+DEFAULT_ROUNDS = {"max_rounds": 3, "failure_limit": 4, "cloud_reserve_usd": 0.005, "stop_grace_s": 60}
 
 
 def clean(block):
@@ -101,7 +106,7 @@ class SettingsIn(BaseModel):
 
 class ActionIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["keep", "rerun", "refine", "launch_variant", "cancel", "stop"]
+    action: Literal["keep", "rerun", "refine", "launch_variant", "cancel", "stop", "end_round"]
     design_id: Optional[str] = None       # keep, rerun, refine, cancel
     # mode must stay ahead of parent_id: the model fills the reply in this order, writes the mode first and, with
     # parent_id listed before it, never added the parent (every fix in the first real runs was rejected)
@@ -232,12 +237,14 @@ def check_settings(s, bounds):
 def _reasons(a, view, variants_so_far=0):
     """Why action `a` (a dict with action, design_id, parent_id, mode, from_stage) is not legal now. Empty: legal."""
     caps, designs, kind = view["caps"], view["designs"], a["action"]
-    capped = view.get("caps_apply", True)            # the mode file's caps: false lifts every cap check below
+    capped = view.get("caps_apply", True)            # the mode's caps: false lifts every cap check below
     if view.get("ended"):
         return ["the campaign has ended"]
     out = []
     if kind == "stop":
         return [] if view["kind"] == "user" else ["stop is only allowed when the operator typed a message"]
+    if kind == "end_round":
+        return [] if view.get("end_round") else ["end_round is not available now"]
     if kind == "launch_variant":
         mode, pid = a.get("mode"), a.get("parent_id")
         if mode not in ("fresh", "from_parent"):
@@ -398,6 +405,8 @@ def legal_actions(view):
     legal = {"designs": out, "launch_variant": variants}
     if not _reasons({"action": "stop"}, view):
         legal["stop"] = True
+    if not _reasons({"action": "end_round"}, view):
+        legal["end_round"] = True
     return legal
 
 
@@ -482,7 +491,7 @@ def fix_candidates(rows, limits, ranking, legal, n=3):
 
 
 def build_snapshot(*, kind, focus, rows, limits, objectives, tbounds, goal_k, budget, resources, legal, bounds, brief,
-                   user=None):
+                   user=None, round_info=None):
     """The state at a decision point, as a plain dictionary (compact JSON is about 2,000 to 3,500 tokens).
     kind: "failure", "solve", "idle" or "user". user: the operator's messages so far, oldest first. focus: what the trigger is about (see StageController._focus)."""
     ranking = rank_rows(rows, limits, objectives, tbounds)
@@ -509,6 +518,8 @@ def build_snapshot(*, kind, focus, rows, limits, objectives, tbounds, goal_k, bu
         snap["fix_candidates"] = fixes
     if user:
         snap["operator_messages"] = user
+    if round_info:
+        snap["round"] = round_info
     return snap
 
 
@@ -527,7 +538,7 @@ def snapshot_text(kind, snap):
 # ---------------- hints ----------------
 def compose_hint(base, advice):
     """The code-built hint plus the model's short note. None when both are empty."""
-    note = f"{P.CONTROLLER_NOTE}{advice.strip()}" if advice and advice.strip() else None
+    note = prompt_files.fill(P.CONTROLLER_NOTE, advice=advice.strip()) if advice and advice.strip() else None
     return "\n\n".join(x for x in (base, note) if x) or None
 
 
@@ -552,7 +563,7 @@ def variant_hint(mode, script, report, advice):
     base = "\n".join([
         P.VARIANT_PARENT_INTRO,
         "```python", script, "```",
-        P.VARIANT_RESULTS.format(fidelity=report.get("fidelity") or "coarse"),
+        prompt_files.fill(P.VARIANT_RESULTS, fidelity=report.get("fidelity") or "coarse"),
         *limit_lines(report),
         P.VARIANT_TASK])
     return compose_hint(base, advice)

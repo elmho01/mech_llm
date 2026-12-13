@@ -21,6 +21,9 @@ local tokens, measured CPU time and GPU time (meter.py). AuCaM checks these runn
 limits every policy cycle and cancels a launch past them; it charges the last report. Local tokens are reported
 but not limited (no stage limit names them); live_view.py shows them with their electricity cost (local_cost.py). The claims in the value
 table still decide what fits on the machine at once, but they are no longer what a launch is charged.
+
+Ending. When a campaign ends (goal, budget, failure limit, the model, or "stop" typed), stages still running get
+rounds.stop_grace_s seconds and are then stopped (stopper.py). Ctrl+C stops them at once.
 """
 import asyncio
 import contextlib
@@ -118,6 +121,7 @@ async def _run_stage(stage, reporter, ctx):
     run = _RUNS[ctx["campaign"]]
     design_id, launch_no = ctx["design_id"], ctx.get("launch_no", 1)
     meter = Meter()
+    run["meters"].add(meter)
     # a first report, so that a workflow that dies before its stage record still tells the controller whose it
     # was. It already carries spend (zero), so AuCaM checks this launch on what it reports from the start.
     running = {"design_id": design_id, "stage": stage, "status": "running"}
@@ -133,13 +137,14 @@ async def _run_stage(stage, reporter, ctx):
     call = functools.partial(
         STAGE_FUNCTIONS[stage], job, settings, ctx["workdir"], *args, **kwargs, hint=ctx.get("hint"),
         launch_no=launch_no, cancel=run["board"].watcher(design_id), run_id=run["run_id"])
-    stage_done = asyncio.ensure_future(asyncio.to_thread(meter.run, call))
+    stage_done = asyncio.ensure_future(asyncio.to_thread(run["switch"].run, meter.run, call))
     while True:                     # spend so far, every few seconds, until the stage returns
         done, _ = await asyncio.wait({stage_done}, timeout=REPORT_EVERY_S)
         if done:
             break
         await reporter.emit(score=running, metrics=_spend_metrics(**meter.totals()))
     rec = stage_done.result()
+    run["meters"].discard(meter)
 
     # the final totals: the stage record's spend, summed from the same ledger rows the meter booked
     await reporter.emit(
@@ -243,6 +248,29 @@ def _llm_control_env(model_handles_gpu_solves):
             os.environ["MECH_LLM_LLM_CONTROL"] = before
 
 
+async def _watch_budget(controller, meters):
+    """End the campaign when its spend, running work included, reaches a limit: the grace period starts then."""
+    limits = {k: v for k, v in (controller.costs.limits or {}).items() if v}
+    while limits and not controller.ended:
+        await asyncio.sleep(REPORT_EVERY_S)
+        spent = controller.costs.spent()
+        for meter in list(meters):
+            live = meter.live_totals()
+            spent["cpu_hours"] += live["cpu_s"] / 3600
+            spent["gpu_hours"] += live["gpu_s"] / 3600
+        if any(spent.get(k, 0) >= v for k, v in limits.items()):
+            controller._end("compute_exhausted")
+
+
+async def _wait_for_stages(switch, grace_s):
+    """AuCaM can end a campaign while stage threads still run: they get the grace period and are then stopped."""
+    if switch.busy:
+        switch.arm("the campaign is over", grace_s)
+    deadline = time.time() + grace_s + 30
+    while switch.busy and time.time() < deadline:
+        await asyncio.sleep(0.5)
+
+
 def _end_reason(controller, exit_reason, unfinished):
     """Why the campaign ended: the controller's own reason, else compute running out, else AuCaM's."""
     if controller.end_reason:
@@ -255,10 +283,10 @@ def _end_reason(controller, exit_reason, unfinished):
 
 async def run_campaign(jobs, *, mode="rules", workdir="runs/campaigns", table=None, name=None, policy_interval_s=1.0,
                        idle_exit_s=120.0, spending=None, summary_path=None, echo=False, user_input=False,
-                       variant_planner=None):
+                       variant_planner=None, user_feed=None, round_info=None, first_hints=None):
     """Run one campaign over `jobs` and return a CampaignRun.
 
-    mode: a mode name ("static", "rules", "mixed", "llm": modes/<mode>.json), a path to a mode file, or a
+    mode: a mode name ("static", "rules", "mixed", "llm": the columns of settings/modes.csv) or a
           mode_rules.ModeRules. A mode with cloud_controller true needs `spending` and a cloud model.
     table: value table (None for value_table.json, a path, or a dict).
     spending: campaign limits per dimension, for example {"usd": 0.05, "cpu_hours": 1, "gpu_hours": 2}.
@@ -266,16 +294,26 @@ async def run_campaign(jobs, *, mode="rules", workdir="runs/campaigns", table=No
     user_input: lines typed in the terminal go to the cloud model at once (only if the mode's operator_messages).
     variant_planner: (history, advice) -> PlanItem for fresh variants (planner.variant_planner); used only when
           the cloud controller asks for a fresh variant.
+    user_feed: a queue of typed lines that a session reads for all its rounds; used instead of user_input.
+    round_info, first_hints: a session's round (campaign_controller.StageController).
     """
     name = name or f"campaign_{uuid.uuid4().hex[:6]}"
     table = load_table(table)
     board = CancelBoard()
     controller = StageController(jobs, mode=mode, table=table, workdir=workdir, board=board, name=name,
-                                 spending=spending, echo=echo, variant_planner=variant_planner)
-    _RUNS[name] = {"board": board, "run_id": name, "event": controller._event, "on_cpu": controller.on_cpu}
-    if user_input and controller.rules.operator_messages:
-        threading.Thread(target=_read_stdin, args=(controller.user_feed,), daemon=True).start()
-        controller._event("you can type a message to the cloud model at any time (for example: stop) and press Enter")
+                                 spending=spending, echo=echo, variant_planner=variant_planner,
+                                 round_info=round_info, first_hints=first_hints)
+    meters, switch = set(), controller.switch
+    grace_s = table["rounds"]["stop_grace_s"]
+    _RUNS[name] = {"board": board, "run_id": name, "event": controller._event, "on_cpu": controller.on_cpu,
+                   "switch": switch, "meters": meters}
+    if user_input or user_feed is not None:
+        if user_feed is not None:
+            controller.user_feed = user_feed
+        else:
+            threading.Thread(target=_read_stdin, args=(controller.user_feed,), daemon=True).start()
+        also = ", or any other message to the cloud model," if controller.rules.operator_messages else ""
+        controller._event(f"you can type stop (or q){also} at any time and press Enter")
 
     with _llm_control_env(controller.rules.gpu_solve_handling == "llm"):
         pid_file = controller.workdir / "campaign.pid"      # resource_monitor.py: which processes are this campaign's
@@ -285,12 +323,19 @@ async def run_campaign(jobs, *, mode="rules", workdir="runs/campaigns", table=No
         (controller.workdir / "run.json").write_text(json.dumps({"run_id": name,
                                                                  "ledger": str(ledger.path().resolve()),
                                                                  "spending": controller.costs.limits}))
+        watch = asyncio.ensure_future(_watch_budget(controller, meters))
         try:
             spec = build_spec(controller, table, name=name, policy_interval_s=policy_interval_s,
                               idle_exit_s=idle_exit_s, summary_path=summary_path)
             with asyncflow_dir(controller.workdir / "asyncflow"):
                 outcome = await CampaignManager(install_signal_handlers=False).run(spec)
+        except BaseException:                       # Ctrl+C or a crash: nothing is waited for
+            switch.stop_now("interrupted")
+            raise
         finally:
+            watch.cancel()
+            await _wait_for_stages(switch, grace_s)
+            switch.stop_now()                       # whatever is left, such as a dropped planner call
             pid_file.unlink(missing_ok=True)
             _RUNS.pop(name, None)
             controller.shutdown()

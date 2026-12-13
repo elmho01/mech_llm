@@ -18,5 +18,7 @@
   "rerun_from_solve": false,
   "model_sets_solver_threads": "after_operator_message",
   "gpu_solve_handling": "code",
-  "cad_review": "table"
+  "cad_review": "table",
+  "round_end": ["llm", "failures"],
+  "open_suggestions": true
 }

@@ -83,6 +83,21 @@ class BriefFields(Strict):
         return self
 
 
+class MaterialIn(Strict):
+    """A material that is not in sim_job.MATERIALS, as a cloud model proposes it."""
+    name: str
+    E_gpa: float
+    nu: float
+    density_kg_m3: float
+    yield_mpa: float
+    basis: str = ""      # form or temper assumed, and where the values come from
+
+    def properties(self):
+        """In the units of sim_job.MATERIALS."""
+        return {"E_mpa": self.E_gpa * 1000, "nu": self.nu, "density_t_mm3": self.density_kg_m3 * 1e-12,
+                "yield_mpa": self.yield_mpa}
+
+
 class Brief(BriefFields):
     """A locked campaign brief. `request` is added by code. `frame` comes from the planner."""
     request: str = ""

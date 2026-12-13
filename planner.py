@@ -16,16 +16,21 @@ Two model calls with code between them:
 """
 import json
 from dataclasses import dataclass
+from typing import Optional
 
 from pydantic import BaseModel, Field
 
+import checks
 import llm
-from schemas import Brief, BriefFields, JobSpec, PlanItem, Requirements, Strict, Tagged
-from sim_job import MATERIALS
+import prompt_files
+from schemas import Brief, BriefFields, JobSpec, MaterialIn, PlanItem, Requirements, Strict, Tagged
+from sim_job import BUILT_IN, MATERIALS, add_material, describe_material, save_material, saved_materials
 
-ATTEMPTS = 2                      # one answer, and one correction if code rejects it
-DEFAULT_DESIGNS = 4
-LIMITS = {"intent": 200, "prompt": 1500, "setup_prompt": 600}      # characters
+_CHECKS = checks.load("planner")
+ATTEMPTS = _CHECKS["attempts"]                      # one answer, and one correction if code rejects it
+DEFAULT_DESIGNS = _CHECKS["designs_per_round"]
+LIMITS = {"intent": _CHECKS["intent_max_chars"], "prompt": _CHECKS["prompt_max_chars"],
+          "setup_prompt": _CHECKS["setup_prompt_max_chars"]}      # characters
 AXES = "xyz"
 
 LABELS = {
@@ -34,82 +39,13 @@ LABELS = {
     "min_safety_factor": "minimum safety factor", "priorities": "priorities", "support_dofs": "fixed directions (1=x 2=y 3=z)",
 }
 
-CRITERIA_SYSTEM = """You turn a request for a mechanical part into the criteria it will be designed and tested against.
-The only test available is ONE linear static analysis: some faces of the part are held, and one total force
-vector acts on other faces. Results: deflection, stress, safety factor against yield, and mass.
+CRITERIA_SYSTEM = prompt_files.fill(prompt_files.get("intake", "system"), materials=", ".join(MATERIALS))
 
-A request may be short and vague, for example only the kind of part and the weight it must hold. Do not refuse it:
-fill in everything else from the part's function and mark it "assumed". Where this kind of object has real examples,
-base every assumed value on them: the size, mass, load, material and mounting that a real one has (an earbud case is
-a palm-sized shell of a few tens of grams; a chair seat is about 450 mm high). Where it has none, choose values that
-make sense in the real world for what the part does. A weight the part supports is one static force
-straight down (1 lb = 4.448 N, 1 kg = 9.81 N).
+# added to CRITERIA_SYSTEM in a mode with open_suggestions
+NEW_MATERIAL_RULE = "\n\n" + prompt_files.get("intake", "new_material_rule")
 
-Copy every value the request gives without changing it and mark it "stated". Putting the request's words into the
-JSON format keeps a value "stated": "3000 N straight down" becomes the load [0, 0, -3000], "2 kN" becomes 2000 and
-"6061 aluminum" becomes aluminum_6061. Mark a value "assumed" when you had to guess or calculate any part of it
-(for example a mass in kg turned into a force in N). For every value the request does not give, choose a sensible
-one from the part's function and mark it "assumed".
-
-Check that your numbers fit together: every hole and face lies inside the envelope, with at least one hole diameter
-of material between a hole's edge and the outside. Change only "assumed" values to make them fit.
-
-Units are mm, N, MPa and grams.
-
-The load is "stated" when the request gives its size in N or kN and its direction in any wording, such as
-"straight down" or "pulling away from the wall": writing that as [fx, fy, fz] is not working it out. It is
-"assumed" if you had to guess either one.
-
-Return only one JSON object. The keys marked * hold {"value": ..., "source": "stated" or "assumed"}.
-  frame                a string, not tagged: where the coordinate system sits and which way is up. If the request
-                       describes it, copy that wording.
-  envelope *           {"x": [min, max], "y": [min, max], "z": [min, max]}
-  interfaces *         string: every mounting and load feature, with sizes and positions
-  keep_out *           list of {"x": [min, max], "y": [min, max], "z": [min, max]}, may be empty
-  load *               [fx, fy, fz] total force in N
-  material *           one of: """ + ", ".join(MATERIALS) + """
-  max_disp_mm *        number
-  max_mass_g *         number
-  min_safety_factor *  number
-  priorities *         {"mass": weight, "stiffness": weight}, weights sum to 1
-  support_dofs *       directions in which the held faces cannot move: 1=x, 2=y, 3=z. Use [1, 2, 3] unless the
-                       request says the part can slide.
-  unsupported          list of strings, not tagged. A test the request itself ASKS for that this one static analysis
-                       cannot run: vibration or natural frequency, impact, fatigue or cycle life, heat or temperature,
-                       torque or an applied moment, pressure, buckling, more than one load case, or a material the
-                       request names that is not in the list above. Any entry stops the run, so leave it empty unless
-                       the request's own words ask for it: a weight that hangs from or rests on the part is a static
-                       force. Wishes about looks or manufacturing do not belong here.
-  not_tested           list of strings, not tagged: other checks a real part like this would normally need that the
-                       request does not ask for (for a chair: fatigue, impact, tipping). They are shown to the user
-                       and do not stop the run."""
-
-PLAN_SYSTEM = """You plan the designs of a mechanical part. The criteria are fixed: do not change, relax or contradict
-any of them. You write instructions for two other models. Each sees the criteria and only what you write for it.
-
-- The CAD model writes a CadQuery script for one solid part. It gets "intent" (one line: the design idea) and
-  "prompt" (how to build it). It is a small local model, so ask for simple geometry made of boxes, extruded
-  profiles, cylinders and holes. No fillets, shells, lofts or sweeps.
-- The setup model sees the finished part only as a table of faces, and picks the faces that are held and the faces
-  the force acts on. "setup_prompt" tells it which features of this design are the mounting and load interfaces and
-  which similar-looking features (other holes, other flat faces) are not. Do not give face numbers: they do not
-  exist yet.
-
-The part has to make sense as a real object. If the request names a kind of object that has real examples (an earbud
-case, a chair, a wall bracket), resemble them: start every "prompt" by naming the object and saying what a real one
-looks like (overall shape, proportions, characteristic features), ask for that overall form built from the simple
-geometry above (stepped boxes and cylinders stand in for curved forms), and keep every design recognisable as that
-kind of object: the designs differ in how it is built, not in what it is. If the request describes a part with no
-familiar real example (a custom fixture, an abstract load-carrying part), do not invent a look-alike; just make the
-form plausible for its function, with sensible proportions, a clear load path, and nothing there for no reason.
-Either way, do not ask for shapes no real maker would produce: needle-thin
-pins or spikes, knife-edge slivers, walls or ribs far thinner than the rest of the part, pieces that taper to a
-point, pieces held on by a thin edge or a point, or tilted pieces whose ends poke through the floor or past the
-envelope.
-
-Make the designs differ in structural approach, not only in dimensions.
-Each design has: intent (at most 200 characters), prompt (at most 1500), setup_prompt (at most 600),
-param_ranges (a few named dimensions in mm: {"name", "min", "max"}) and parent_ids (always [])."""
+PLAN_SYSTEM = prompt_files.fill(prompt_files.get("planner", "system"), intent_max=LIMITS["intent"],
+                                prompt_max=LIMITS["prompt"], setup_prompt_max=LIMITS["setup_prompt"])
 
 
 class CriteriaReply(BriefFields):
@@ -118,6 +54,10 @@ class CriteriaReply(BriefFields):
     support_dofs: Tagged[list[int]]
     unsupported: list[str]
     not_tested: list[str] = []
+
+
+class OpenCriteriaReply(CriteriaReply):
+    new_material: Optional[MaterialIn] = None
 
 
 class DesignReply(PlanItem):
@@ -191,13 +131,13 @@ def _ask_model(role, system, user, schema, check, *, profile=None, seed=None, te
             problem = str(e)[:800]
             messages = messages + [
                 {"role": "assistant", "content": reply.text or "(empty reply)"},
-                {"role": "user", "content": f"That reply was not accepted: {problem}\n"
-                                            "Return the complete corrected JSON object."}]
+                {"role": "user", "content": prompt_files.fill(prompt_files.get("planner", "correction"),
+                                                              problem=problem)}]
     raise PlannerError(f"no usable answer for role {role!r} after {ATTEMPTS} tries: {problem}")
 
 
 # ---------------- call 1: criteria ----------------
-def understand(request, answers=(), previous=None, *, profile=None, seed=None):
+def understand(request, answers=(), previous=None, *, new_materials=False, profile=None, seed=None):
     """The criteria of a request. answers: the user's replies and change requests. previous: the criteria of the
     last round, whose values are kept unless an answer changes them. Raises Unsupported or PlannerError."""
     if not request.strip():
@@ -206,6 +146,9 @@ def understand(request, answers=(), previous=None, *, profile=None, seed=None):
     if previous is not None:
         user += ["", "Criteria of the last round. Keep every value that the answers below do not change:",
                  json.dumps(previous.as_dict())]
+        material = previous.value("material")
+        if new_materials and material in MATERIALS and material not in BUILT_IN:
+            user.append(f"Properties of {material}, to keep unless an answer changes them: {describe_material(material)}")
     if answers:
         user += ["", 'The user\'s answers (a value taken from them is "stated"):'] + [f"- {a}" for a in answers]
 
@@ -213,6 +156,16 @@ def understand(request, answers=(), previous=None, *, profile=None, seed=None):
         needs = [str(x).strip() for x in (obj.get("unsupported") or []) if str(x).strip()]
         if needs:                            # checked first: such a request may not fill the other fields sensibly
             raise Unsupported(needs)
+        if new_materials:                    # before the brief check, which needs the material to be known
+            obj = dict(obj)
+            new = obj.pop("new_material", None)
+            named = obj.get("material")
+            named = named.get("value") if isinstance(named, dict) else None
+            fixed = BUILT_IN | set(saved_materials())      # a saved material keeps its saved values
+            if new and isinstance(obj.get("material"), dict) and str(named).strip().lower().replace(" ", "_").replace("-", "_") not in fixed:
+                item = MaterialIn.model_validate(new)
+                name = add_material(item.name, item.properties())
+                obj["material"] = {**obj["material"], "value": name}
         reply = CriteriaReply.model_validate(obj)
         dofs = reply.support_dofs.value
         if not dofs or not set(dofs) <= {1, 2, 3} or len(set(dofs)) != len(dofs):
@@ -224,8 +177,10 @@ def understand(request, answers=(), previous=None, *, profile=None, seed=None):
         return Criteria(brief, Tagged[list[int]](value=sorted(dofs), source=reply.support_dofs.source),
                         tuple(x.strip() for x in reply.not_tested if x.strip()))
 
-    return _ask_model("intake", CRITERIA_SYSTEM, "\n".join(user), CriteriaReply, check, profile=profile, seed=seed,
-                      temperature=0.2)
+    system, schema = CRITERIA_SYSTEM, CriteriaReply
+    if new_materials:
+        system, schema = CRITERIA_SYSTEM + NEW_MATERIAL_RULE, OpenCriteriaReply
+    return _ask_model("intake", system, "\n".join(user), schema, check, profile=profile, seed=seed, temperature=0.2)
 
 
 # ---------------- call 2: designs ----------------
@@ -233,6 +188,8 @@ def criteria_text(criteria):
     """The locked criteria as the planner reads them."""
     out = Requirements.from_brief(criteria.brief).model_dump()
     out["fixed_directions"] = [AXES[d - 1] for d in criteria.support_dofs.value]
+    if criteria.value("material") in MATERIALS:
+        out["material_properties"] = describe_material(criteria.value("material"))
     return json.dumps(out)
 
 
@@ -257,34 +214,42 @@ def _check_plan(obj, n, used):
     return items
 
 
-def plan(criteria, n=DEFAULT_DESIGNS, notes=(), *, profile=None, seed=None):
-    """n PlanItems for the criteria. notes: what the user asked to change when shown an earlier plan."""
+def plan(criteria, n=DEFAULT_DESIGNS, notes=(), *, feedback=None, history=None, profile=None, seed=None):
+    """n PlanItems for the criteria. notes: what the user asked to change when shown an earlier plan.
+    feedback, history: for a later round of a session, the evolution agent's feedback and the earlier designs."""
     if n < 1:
         raise ValueError("n must be at least 1")
     user = ["The user's request:", criteria.brief.request, "", "Criteria:", criteria_text(criteria), "",
-            f"Write exactly {n} designs."]
+            prompt_files.fill(prompt_files.get("planner", "all_designs"), n=n)]
+    if history:
+        user += ["", "Designs of the earlier rounds:", json.dumps(history)]
+    if feedback:
+        user += ["", prompt_files.get("planner", "follow_feedback"), feedback]
     if notes:
         user += ["", "The user asked for these changes:"] + [f"- {x}" for x in notes]
     return _ask_model("planner", PLAN_SYSTEM, "\n".join(user), PlanReply, lambda obj: _check_plan(obj, n, []),
                       profile=profile, seed=seed)
 
 
-def another(criteria, history, advice=None, *, profile=None, seed=None, timeout_s=None):
+def another(criteria, history, advice=None, *, feedback=None, profile=None, seed=None, timeout_s=None):
     """One more design. history: one dict per earlier design (design, intent, state, and its results against the
     limits or how it failed). advice: the controller's note on what to try."""
     used = [h.get("intent", "") for h in history]
     user = ["The user's request:", criteria.brief.request, "", "Criteria:", criteria_text(criteria), "",
             "Designs so far:", json.dumps(history), "",
-            "Write exactly 1 new design whose idea differs from all of these. Learn from their results."]
+            prompt_files.get("planner", "another_design")]
+    if feedback:
+        user += ["", "Feedback on the earlier rounds:", feedback]
     if advice:
         user += ["", f"Advice from the campaign controller: {advice}"]
     return _ask_model("planner", PLAN_SYSTEM, "\n".join(user), PlanReply, lambda obj: _check_plan(obj, 1, used)[0],
                       profile=profile, seed=seed, timeout_s=timeout_s)
 
 
-def variant_planner(criteria, *, profile=None, timeout_s=90):
+def variant_planner(criteria, *, profile=None, timeout_s=90, feedback=None):
     """The function run_campaign(variant_planner=...) takes: (history, advice) -> PlanItem."""
-    return lambda history, advice: another(criteria, history, advice, profile=profile, timeout_s=timeout_s)
+    return lambda history, advice: another(criteria, history, advice, feedback=feedback, profile=profile,
+                                           timeout_s=timeout_s)
 
 
 def jobs_from(criteria, items, *, seed=12345, round=1):
@@ -304,6 +269,8 @@ def describe(criteria):
         if k == "support_dofs":
             label, v = "fixed directions", ", ".join(AXES[d - 1] for d in v)
         lines.append(f"  {label}{mark[k]}: {v if isinstance(v, str) else json.dumps(v)}")
+        if k == "material" and v not in BUILT_IN and v in MATERIALS:
+            lines.append(f"    not a built-in material, check these values: {describe_material(v)}")
     if criteria.not_tested:
         lines.append(f"  NOT tested (only the static load is): {', '.join(criteria.not_tested)}")
     return "\n".join(lines)
@@ -328,26 +295,37 @@ def ask_assumed(criteria, ask=input):
     return answers
 
 
-def prepare(request, n=DEFAULT_DESIGNS, *, active=False, approve=True, ask=input, say=print, profile=None, seed=None):
+def prepare(request, n=DEFAULT_DESIGNS, *, active=False, approve=True, new_materials=False, ask=input, say=print,
+            profile=None, seed=None):
     """Request to approved jobs: (Criteria, [JobSpec]), or None when the user aborts at approval.
 
     active: ask about every assumed value. approve: show the plan and wait: Enter launches, "q" aborts, anything
     else is a change, after which the criteria and designs are redone and shown again. Raises Unsupported when
     the request needs a test that cannot be run, and PlannerError when the model gives no usable answer."""
-    criteria = understand(request, profile=profile, seed=seed)
+    new = {"new_materials": new_materials}
+    criteria = understand(request, profile=profile, seed=seed, **new)
     answers = []
     if active:
         answers = ask_assumed(criteria, ask)
         if answers:
-            criteria = understand(request, answers, criteria, profile=profile, seed=seed)
+            criteria = understand(request, answers, criteria, profile=profile, seed=seed, **new)
     notes = []
     while True:
         jobs = jobs_from(criteria, plan(criteria, n, notes, profile=profile, seed=seed))
+        material = criteria.value("material")
+        unchecked = material not in BUILT_IN and material not in saved_materials()
         if not approve:
+            if unchecked:                    # a model's material values are never used without a yes
+                say(f"\n{material} is not a known material: {describe_material(material)}")
+                if _reply_from(ask, "Use these values? [y/N]: ", "n").lower() not in ("y", "yes"):
+                    return None
+                save_material(material)
             return criteria, jobs
         say("\n" + describe(criteria))
         text = _reply_from(ask, "\nEnter to launch, q to abort, or type a change: ", "q")
         if not text:
+            if unchecked:
+                save_material(material)      # approved with the plan
             return criteria, jobs
         if text.lower() == "q":
             return None

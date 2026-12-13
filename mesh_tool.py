@@ -1,22 +1,24 @@
 """Meshes a STEP file with Gmsh (in a subprocess) and checks the mesh before it goes to a solver."""
 import time
 
+import checks
 from runner import run_harness
 
 # fidelity -> how many elements to fit across the shortest edge of the part
-FIDELITY = {"coarse": 2, "medium": 3, "fine": 4}
+_CHECKS = checks.load("mesh")
+FIDELITY = _CHECKS["element_order_by_fidelity"]
 
 # fidelity -> about how many nodes the whole part may come to. The element size is never finer than the part's
 # volume allows at this count (mesh_harness.py), so a big part gets bigger elements and a small one finer, and a
 # tiny edge cannot force millions of nodes. Starting values, not tuned: a 637,000-node coarse desk meshed in 16 s
 # and solved on the GPU; None for a fidelity switches the budget off. Not in the value table, like FIDELITY.
-NODE_BUDGET = {"coarse": 400_000, "medium": 800_000, "fine": 1_600_000}
+NODE_BUDGET = _CHECKS["node_budget"]
 
 # No node limit: every mesh goes to the solver, and the solve's time limits are what stop a huge one. A number
 # here (or max_nodes in a value table) brings the limit back. For scale: a 1 mm ledge on a 75 mm part made
 # 1.65 million nodes and the solve timed out at 300 s.
 MAX_NODES = None
-SHORT_EDGE_MM = 2.0          # the edge length the failure message asks the designer to stay above
+SHORT_EDGE_MM = _CHECKS["short_edge_mm"]          # the edge length the failure message asks the designer to stay above
 
 
 def _too_fine_message(info, max_nodes):

@@ -3,6 +3,9 @@
     run_measured(cmd, role="ccx", timeout_s=300)     like subprocess.run(capture_output=True, text=True)
     run_harness("mesh", [...])                       a script from harnesses/, returning the JSON it prints last
 
+A process of a campaign stage is killed when the stage is stopped (stopper.py): its CPU time is still booked, and
+the caller gets stopper.Stopped.
+
 Every process started here is charged what it really used: its CPU time (user + system, all of its threads),
 taken from the kernel when it exits (os.wait4), not wall time x cores. While it runs, the stage's live meter
 reads its CPU time so far from /proc, so AuCaM sees a long solve's spend before it ends (meter.py).
@@ -10,6 +13,7 @@ reads its CPU time so far from /proc, so AuCaM sees a long solve's spend before 
 import json
 import os
 import pathlib
+import signal
 import subprocess
 import sys
 import tempfile
@@ -17,6 +21,7 @@ import time
 
 import ledger
 import meter
+import stopper
 
 HARNESS_DIR = pathlib.Path(__file__).parent / "harnesses"
 
@@ -59,16 +64,22 @@ def run_measured(cmd, *, role, timeout_s=None, cwd=None, env=None, on_start=None
     measured GPU time is booked by the caller afterwards).
     Raises subprocess.TimeoutExpired after killing it at timeout_s, and OSError when it cannot start, like
     subprocess.run. Its CPU time is booked on a time-out too."""
+    stopper.check()
     t0 = time.perf_counter()
+    killed = []
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         # files, not pipes: a child that writes a lot can never block on a full pipe while we poll it
         p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=out, stderr=err)
         if on_start:
             on_start(p.pid)
+        def kill():                      # by pid: Popen.kill would collect the exit status that _wait reads
+            killed.append(True)
+            os.kill(p.pid, signal.SIGKILL)
+
         readers = {"cpu_s": lambda: meter.process_cpu_s(p.pid)}
         if gpu_live:
             readers["gpu_s"] = lambda: time.perf_counter() - t0
-        with meter.live(**readers):
+        with meter.live(**readers), stopper.stoppable(kill):
             status, cpu_s, timed_out = _wait(p, timeout_s, t0)
         p.returncode = -1 if status is None else os.waitstatus_to_exitcode(status)
         if book:
@@ -77,6 +88,8 @@ def run_measured(cmd, *, role, timeout_s=None, cwd=None, env=None, on_start=None
         err.seek(0)
         stdout = out.read().decode(errors="replace")
         stderr = err.read().decode(errors="replace")
+    if killed and p.returncode != 0:
+        raise stopper.Stopped(f"{role} was stopped")
     if timed_out:
         raise subprocess.TimeoutExpired(cmd, timeout_s, output=stdout, stderr=stderr)
     return subprocess.CompletedProcess(cmd, p.returncode, stdout, stderr)

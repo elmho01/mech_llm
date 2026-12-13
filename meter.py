@@ -51,6 +51,19 @@ class Meter:
             self._booked["cpu_s"] += row.get("cpu_core_s") or 0.0
             self._booked["gpu_s"] += row.get("gpu_s") or 0.0
 
+    def live_totals(self):
+        """What the work still running has used so far: the part of totals() that is not in the ledger yet."""
+        with self._lock:
+            readers = list(self._live.values())
+        t = {"cpu_s": 0.0, "gpu_s": 0.0}
+        for r in readers:
+            for k, fn in r.items():
+                try:
+                    t[k] += fn()
+                except Exception:            # a reading must never break the campaign
+                    pass
+        return t
+
     def totals(self):
         """Booked spend plus what the work still running has used so far."""
         with self._lock:
