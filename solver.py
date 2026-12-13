@@ -1,12 +1,17 @@
-# solver.py
-import subprocess, pathlib, time, os
+"""Runs CalculiX (ccx) on an input deck. Its measured CPU time goes to the ledger (runner.run_measured)."""
+import os
+import pathlib
+import subprocess
+import time
+
+from runner import run_measured
+
 
 def run_ccx(inp_path, timeout_s=300, ccx_cmd="ccx", n_cpus=1):
     inp = pathlib.Path(inp_path).resolve()
     dat, frd = inp.with_suffix(".dat"), inp.with_suffix(".frd")
 
-    # Delete any old results first. Otherwise, if ccx failed quietly, we
-    # would read the previous run's file and report its numbers as new.
+    # delete old results first: if ccx failed quietly we would read the previous run's file as new numbers
     dat.unlink(missing_ok=True)
     frd.unlink(missing_ok=True)
 
@@ -17,18 +22,15 @@ def run_ccx(inp_path, timeout_s=300, ccx_cmd="ccx", n_cpus=1):
 
     t0 = time.time()
     try:
-        # ccx wants the job name without ".inp", and writes its output files
-        # into the current folder, so we run it from the input file's folder.
-        p = subprocess.run([ccx_cmd, inp.stem], cwd=inp.parent, env=env,
-                           capture_output=True, text=True, timeout=timeout_s)
+        # ccx wants the job name without ".inp" and writes its output into the current folder: run it there
+        p = run_measured([ccx_cmd, inp.stem], role="ccx", cwd=inp.parent, env=env, timeout_s=timeout_s)
     except subprocess.TimeoutExpired:
         return {"ok": False, "stage": "solve", "error": f"timeout after {timeout_s}s"}
     except FileNotFoundError:
         return {"ok": False, "stage": "solve", "error": f"'{ccx_cmd}' not found on PATH"}
     solve_s = round(time.time() - t0, 2)
 
-    # Three separate signs of failure: a bad exit code, an *ERROR line, or a
-    # missing "Job finished" line.
+    # three signs of failure: a bad exit code, an *ERROR line, or no "Job finished" line
     text = p.stdout + p.stderr
     if p.returncode != 0 or "*ERROR" in text or "Job finished" not in p.stdout:
         return {"ok": False, "stage": "solve", "error": text[-1500:], "solve_s": solve_s}

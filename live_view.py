@@ -15,7 +15,19 @@ over, the strip holds only the final simulation of each design that meets every 
 ranking). The simulation pictures are drawn here, at low priority, by harnesses/result_harness.py (numpy and matplotlib, so start this with the
 python the campaign uses) and saved as result.png in the solve's folder.
 
-The graphs at the top show CPU and GPU use now (resource_monitor.py): campaign, local model, everything else.
+The graphs at the top show CPU and GPU use now (resource_monitor.py): campaign, local model, everything else,
+and the card's power draw.
+
+The budget row under the header shows what the campaign has used of each limit in its spending cap (cloud dollars,
+CPU hours, GPU hours, ...), as the ledger has it, and updates every second. Where the limits come from, first
+found wins:
+  1. the run's run.json (exec_campaign writes them there)
+  2. the campaign itself, while it runs: run_campaign.py's command line (/proc/<campaign.pid>/cmdline), its
+     --spending, else the default limits (budget.DEFAULT_LIMITS) when its mode has a cloud controller
+  3. live_view --spending default | JSON, for a finished run that saved none
+  4. assumed: the default limits, when the run's mode (from its run id) has a cloud controller
+The note under the bars says which one it was. A step that is still running counts
+when it finishes. Each design's row also shows the local tokens its finished steps used. Local tokens are not limited.
 
 Colours: teal worked or meets every limit, amber near miss, red failed or far off, blue running now,
 purple a controller decision, gray waiting, cancelled or discarded.
@@ -34,6 +46,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+import ledger
 from resource_monitor import Monitor
 from run_flowchart import NEAR, _design_dirs, _json, _limits, _outcome, _short_error, _stage_records
 from runner import run_harness
@@ -203,10 +216,58 @@ def picture(run_dir, path):
         return None
 
 
-def stage_tile(run_dir, did, index, rec, limits, started):
+def review_steps(design_dir):
+    """tryN folder name -> its cad_review.json (cad_review.py), for every launch of this design that has one."""
+    out = {}
+    for p in sorted(design_dir.glob("try*/cad_review.json")):
+        data = _json(p)
+        if isinstance(data, dict):
+            out[p.parent.name] = data
+    return out
+
+
+def review_seconds(data):
+    """Wall time of the review's looks and rebuilds, which the design stage's own seconds include."""
+    return sum(max(0.0, (s.get("t1") or 0) - (s.get("t0") or 0)) for s in data.get("steps") or [])
+
+
+def review_tiles(run_dir, did, name, data, launch):
+    """One tile per picture review (cloud) and per redesign (GPU) of one design launch, in the order they ran."""
+    tiles = []
+    kept = data.get("kept") if not data.get("running") else None
+    for st in data.get("steps") or []:
+        at = st.get("t0") or 0.0
+        secs = max(0.0, (st.get("t1") or 0.0) - at)
+        common = {"started": stamp(at, None), "time": f"{secs:.1f} s", "design launch": launch}
+        if st.get("kind") == "rebuild":
+            k = st.get("k", 1)
+            ok = st.get("status") == "success"
+            detail = dict(common, status=st.get("status"),
+                          **{"carried on to setup": "yes" if kept == f"rebuild{k}" else None})
+            tiles.append(tile(f"{did}/{name}/rebuild{k}", "teal" if ok else "red", f"Redesign {k}",
+                              "rebuilt" if ok else "failed at the CAD gate", detail, at=at,
+                              when=common["started"], res="GPU"))
+            continue
+        k = st.get("look", 0)
+        if "error" in st:
+            colour, sub = "red", "review failed"
+        else:
+            flags = (["model: fix"] if st.get("verdict") == "fix" else []) + (
+                ["box check flagged"] if st.get("code_flagged") else [])
+            colour, sub = ("amber", " + ".join(flags)) if flags else ("teal", "ok")
+        detail = dict(common, verdict=st.get("verdict"), summary=st.get("summary"), issues=st.get("issues"),
+                      **{"box check flagged": st.get("code_flagged") or None,
+                         "overshoot mm": st.get("overshoot_mm"), "error": st.get("error"),
+                         "carried on to setup": "yes" if kept == ("original" if k == 0 else f"rebuild{k}") else None})
+        tiles.append(tile(f"{did}/{name}/look{k}", colour, f"CAD review {k + 1}", sub, detail,
+                          picture(run_dir, st.get("image")), at, common["started"], "cloud"))
+    return tiles
+
+
+def stage_tile(run_dir, did, index, rec, limits, started, review_s=0.0):
     stage, status = rec.get("stage"), rec.get("status")
     when = stamp(rec.get("started_at"), started.get((did, stage, rec.get("launch_no", 1))))
-    secs = sum((rec.get("seconds") or {}).values())
+    secs = max(0.0, sum((rec.get("seconds") or {}).values()) - review_s)    # the review has tiles of its own
     title = f"{NAMES.get(stage, stage)} {rec.get('launch_no', 1)}"
     if stage == "solve" and rec.get("fidelity"):
         title += f" ({rec['fidelity']})"
@@ -229,7 +290,8 @@ def stage_tile(run_dir, did, index, rec, limits, started):
         if all(metrics.get(k) is not None for k in ("max_disp_mm", "mass_g", "safety_factor")):
             sub = (f"{word}: {metrics['max_disp_mm']:.3g} mm, {metrics['mass_g']:.0f} g, "
                    f"SF {metrics['safety_factor']:.2f}")
-    detail = {"started": when, "time": f"{secs:.1f} s", "error": rec.get("error"),
+    detail = {"started": when, "time": f"{secs:.1f} s", "local tokens": (rec.get("spend") or {}).get("local_tokens"),
+              "error": rec.get("error"),
               "given a hint": rec.get("hint_given") or None,
               "metrics": {k: v for k, v in metrics.items() if v is not None},
               "faces": rec.get("choice"), "mesh": rec.get("mesh"), "warnings": rec.get("warnings"),
@@ -314,7 +376,7 @@ class Painter:
                     spec = pathlib.Path(d) / "result_view.json"
                     spec.write_text(json.dumps({"folder": str(folder), "out_path": str(folder / "result.png"),
                                                 "title": title}))
-                    r = run_harness("result", [spec], 300)
+                    r = run_harness("result", [spec], 300, book=False)
                 error = None if r["ok"] else r["error"].strip().splitlines()[-1][:200]
             except Exception as e:
                 error = repr(e)[:200]
@@ -403,8 +465,134 @@ def final_pictures(run_dir, painter, found, limits, discarded):
     return out
 
 
+# ---------------- budget ----------------
+class UsageTail:
+    """What each run has used, summed from the ledger. The ledger is shared by every run and only grows, so it is
+    read once and then only what was added since; only the sums are kept."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.files = {}                         # path -> [offset, file id, {run_id: totals}]
+
+    def totals(self, path, run_id):
+        path = pathlib.Path(path)
+        with self.lock:
+            try:
+                st = path.stat()
+            except OSError:
+                return None
+            entry = self.files.get(path)
+            if entry is None or entry[1] != (st.st_dev, st.st_ino) or st.st_size < entry[0]:
+                entry = self.files[path] = [0, (st.st_dev, st.st_ino), {}]      # new, replaced or cut: start over
+            if st.st_size > entry[0]:
+                with open(path, "rb") as f:
+                    f.seek(entry[0])
+                    chunk = f.read(st.st_size - entry[0])
+                end = chunk.rfind(b"\n") + 1                 # a row still being written waits for next time
+                for line in chunk[:end].splitlines():
+                    try:
+                        row = json.loads(line)
+                        one = ledger.total([row])
+                    except (ValueError, KeyError, TypeError):
+                        continue
+                    mine = entry[2].setdefault(row.get("run_id"), {})
+                    for k, v in one.items():
+                        mine[k] = mine.get(k, 0) + v
+                entry[0] += end
+            return dict(entry[2].get(run_id) or {})
+
+
+_DERIVED = {}                                   # run folder -> (limits, source), for runs without saved limits
+
+
+def _campaign_spending(run_dir):
+    """(running, --spending text or None) from the command line of the run_campaign.py process that is running
+    this run. running is False when there is no such process (the run ended, or it was not started that way)."""
+    try:
+        pid = int((pathlib.Path(run_dir) / "campaign.pid").read_text())
+        args = pathlib.Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace").split("\0")
+    except (OSError, ValueError):
+        return False, None
+    if not any(a.endswith("run_campaign.py") for a in args):   # a reused pid, or another entry point
+        return False, None
+    for i, a in enumerate(args):
+        if a == "--spending" and i + 1 < len(args):
+            return True, args[i + 1]
+        if a.startswith("--spending="):
+            return True, a.split("=", 1)[1]
+    return True, None
+
+
+def _mode_of(run_id):
+    """The mode name in a run_campaign run id (campaign_<mode>_<MMDD>_<HHMMSS>), or None."""
+    parts = run_id.rsplit("_", 2)
+    if len(parts) != 3 or not parts[0].startswith("campaign_"):
+        return None
+    return parts[0][len("campaign_"):] or None
+
+
+def derived_limits(run_dir, run_id):
+    """(limits, source) for a run whose run.json has no limits: from the running campaign ("campaign"), else
+    assumed from its mode ("assumed"), else (None, None). Kept per run folder once found."""
+    key = str(pathlib.Path(run_dir).resolve())
+    if key in _DERIVED:
+        return _DERIVED[key]
+    from budget import DEFAULT_LIMITS
+    from mode_rules import load_mode
+    mode = _mode_of(run_id)
+    try:
+        cloud = load_mode(mode).cloud_controller if mode else None
+    except Exception:                           # a mode file renamed or changed since the run
+        cloud = None
+    running, text = _campaign_spending(run_dir)
+    if running and text:
+        try:
+            found = (json.loads(text), "campaign")
+        except ValueError:
+            found = (None, None)
+    elif running:
+        found = (dict(DEFAULT_LIMITS) if cloud else {}, "campaign") if cloud is not None else (None, None)
+    else:
+        found = (dict(DEFAULT_LIMITS), "assumed") if cloud else (None, None)
+    if found[1]:                                # nothing found is asked again: the campaign may not be up yet
+        _DERIVED[key] = found
+    return found
+
+
+def budget_state(run_dir, usage, spending=None):
+    """The budget row: per dimension what the run used and its limit (none when the run did not save one).
+    The sums are what budget.Budget.spent() reads, so the bars match what the campaign enforces.
+    spending: limits from live_view --spending, used for a run that saved none and is no longer running."""
+    try:
+        info = json.loads((pathlib.Path(run_dir) / "run.json").read_text())
+        run_id, path = info["run_id"], info.get("ledger") or ledger.path()
+    except (OSError, ValueError, KeyError):
+        return {"missing": True}
+    total = usage.totals(path, run_id)
+    if total is None:
+        return {"error": f"cannot read the ledger {path}"}
+    spent = {"usd": total.get("usd", 0.0), "cpu_hours": total.get("cpu_core_s", 0.0) / 3600,
+             "gpu_hours": total.get("gpu_s", 0.0) / 3600, "cloud_tokens": total.get("cloud_tokens", 0),
+             "local_tokens": total.get("local_tokens", 0)}
+    source = "run" if "spending" in info else None
+    limits = info.get("spending") or {}
+    if source is None:
+        limits, source = derived_limits(run_dir, run_id)
+        if source == "assumed" and spending:    # what you said beats a guess
+            limits, source = spending, "option"
+        elif source is None and spending:
+            limits, source = spending, "option"
+    limits = {k: v for k, v in (limits or {}).items() if v}
+    shown = list(limits) if limits else ["usd", "cpu_hours", "gpu_hours"]
+    planning = (usage.totals(path, f"{run_id}_plan") or {}).get("usd", 0.0)
+    return {"items": [{"key": k, "spent": spent.get(k, 0), "limit": limits.get(k)} for k in shown],
+            "limited": bool(limits), "known": source is not None, "source": source, "mode": _mode_of(run_id),
+            "planning_usd": planning}
+
+
 # ---------------- the whole picture ----------------
-def build_state(run_dir, painter=None):
+def build_state(run_dir, painter=None, usage=None, spending=None):
+    """Everything the page shows. usage: a UsageTail, for the budget row (none without it)."""
     run_dir = pathlib.Path(run_dir)
     ev = read_events(run_dir)
     limits = _limits(run_dir)
@@ -422,10 +610,29 @@ def build_state(run_dir, painter=None):
         d = dirs.get(did, run_dir / did)
         stages = _stage_records(d)
         job = _json(d / "job.json") or {}
+        tokens = 0
         for r in stages:
             for k in booked:
                 booked[k] += (r.get("spend") or {}).get(k) or 0.0
-        tiles = [stage_tile(run_dir, did, i, r, limits, ev["started"]) for i, r in enumerate(stages)]
+            tokens += (r.get("spend") or {}).get("local_tokens") or 0
+        reviews = review_steps(d)
+        launches = {pathlib.Path(r.get("try_dir") or "").name: r.get("launch_no", 1) for r in stages
+                    if r.get("stage") == "design"}
+        live = ev["running"].get(did)
+        if live and live["stage"] == "design":          # a design still being reviewed has no record yet
+            for name in reviews:
+                launches.setdefault(name, live["launch_no"])
+        tiles = [stage_tile(run_dir, did, i, r, limits, ev["started"],
+                            review_seconds(reviews.get(pathlib.Path(r.get("try_dir") or "").name) or {})
+                            if r.get("stage") == "design" else 0.0) for i, r in enumerate(stages)]
+        for name, data in reviews.items():
+            tiles += review_tiles(run_dir, did, name, data, launches.get(name))
+        partial = next((r for r in reviews.values() if r.get("running")), None)
+        if (live and live["stage"] == "design" and partial
+                and not any(r.get("stage") == "design" and r.get("launch_no") == live["launch_no"] for r in stages)):
+            built_at = ev["mtime"] - ev["last"] + live["at"] if ev["mtime"] else None
+            tiles.append(tile(f"{did}/built", "teal", f"{NAMES['design']} {live['launch_no']}", "built, under review",
+                              when=stamp(built_at, live["at"]), res="GPU", at=built_at or 0.0))
         tiles += decisions.get(did, [])
         found[did] = solves(d)
         if not done:
@@ -444,8 +651,12 @@ def build_state(run_dir, painter=None):
             if run["fidelity"] and run["stage"] == "solve":
                 title += f" ({run['fidelity']})"
             epoch = ev["mtime"] - ev["last"] + run["at"] if ev["mtime"] else None
-            tiles.append(tile(f"{did}/run", "blue", title, f"running, {max(0.0, clock - run['at']):.0f} s",
-                              when=stamp(epoch, run["at"]), res="CPU" if run["cpu"] else "GPU"))
+            sub, res = f"running, {max(0.0, clock - run['at']):.0f} s", "CPU" if run["cpu"] else "GPU"
+            if run["stage"] == "design" and partial:      # the design is built: what runs now is a review or a redesign
+                title = partial.get("now") or title
+                sub = f"running, {max(0.0, now - (partial.get('now_at') or now)):.0f} s"
+                res = "cloud" if title.startswith("CAD review") else "GPU"
+            tiles.append(tile(f"{did}/run", "blue", title, sub, when=stamp(epoch, run["at"]), res=res))
         elif did in ev["deciding"].values():
             tiles.append(tile(f"{did}/ask", "purple", "LLM deciding", "waiting for the cloud model", res="cloud"))
             tiles[-1]["pulse"] = True
@@ -464,13 +675,21 @@ def build_state(run_dir, painter=None):
             tiles[-1]["final"] = True
         if run:
             tiles[-1]["pulse"] = True
-        rows.append({"id": did, "origin": ev["origin"].get(did, ""), "intent": job.get("intent", ""), "tiles": tiles})
+        rows.append({"id": did, "origin": ev["origin"].get(did, ""), "intent": job.get("intent", ""), "tiles": tiles,
+                     "tokens": tokens})
     pictures = (final_pictures(run_dir, painter, found, limits, discarded) if done
                 else sorted(shots, key=lambda s: s["at"]))
+    budget = None
+    if usage is not None:
+        try:
+            budget = budget_state(run_dir, usage, spending)
+        except Exception as e:                  # a budget row must never stop the page
+            budget = {"error": repr(e)[:300]}
     return {"final": done, "pictures": pictures,
             "run": str(run_dir), "status": ev["status"], "end": ev["end"], "clock": round(clock),
             "quiet": round(quiet_s), "limits": limits, "usd": round(ev["usd"], 4), "meets": meets,
-            "busy": list(ev["busy"].values()), "rows": rows, "log": ev["log"][-12:], "booked": booked}
+            "busy": list(ev["busy"].values()), "rows": rows, "log": ev["log"][-12:], "booked": booked,
+            "budget": budget}
 
 
 # ---------------- the page ----------------
@@ -517,9 +736,17 @@ PAGE = """<!doctype html>
  .panel b{font-size:13px} .panel svg{display:block;width:100%;height:70px;margin:4px 0;cursor:crosshair;
       border-bottom:1px solid #c3c2b7}
  .swatch{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 10px}
+ #budget{margin-top:10px;border:1px solid #e3e1d8;border-radius:8px;padding:6px 10px;max-width:1290px}
+ #budget .meters{display:flex;flex-wrap:wrap;gap:6px 24px;margin-top:4px}
+ .meter{width:250px} .meter .top{display:flex;justify-content:space-between;font-size:12px}
+ .meter .bar{position:relative;height:10px;background:#F1EFE8;border-radius:5px;margin:3px 0;overflow:hidden}
+ .meter .fill{height:100%;border-radius:5px 0 0 5px;transition:width .5s}
+ .meter .fill.teal{background:#0F6E56} .meter .fill.amber{background:#854F0B} .meter .fill.red{background:#A32D2D}
+ .meter .mark{position:absolute;top:0;bottom:0;width:2px;background:#2c2c2a;opacity:.5}
 </style></head><body>
 <h1>Campaign live view</h1>
 <div id="head"></div>
+<div id="budget" style="display:none"></div>
 <div style="margin-top:8px">
  <span class="key teal">worked / meets limits</span><span class="key amber">near miss</span>
  <span class="key red">failed / far off</span><span class="key blue">running</span>
@@ -565,6 +792,61 @@ function header(){
   h.append(el("div", "muted", where));
 }
 
+const money = v => "$" + (v >= 1 ? v.toFixed(2) : v >= 0.01 ? v.toFixed(3) : v.toFixed(4));
+const BUDGET = {usd: ["Cloud dollars", money], cpu_hours: ["CPU hours", v => v.toFixed(3) + " h"],
+                gpu_hours: ["GPU hours", v => v.toFixed(3) + " h"],
+                cloud_tokens: ["Cloud tokens", v => Math.round(v).toLocaleString()],
+                local_tokens: ["Local tokens", v => Math.round(v).toLocaleString()]};
+const meters = new Map();                       // dimension -> its elements, updated in place
+let budgetRun = null;
+function budget(){
+  const box = $("budget"), B = state.budget;
+  box.style.display = B ? "" : "none";
+  if(!B) return;
+  if(budgetRun !== state.run){ box.replaceChildren(); meters.clear(); budgetRun = state.run; }
+  if(B.error || B.missing){
+    box.replaceChildren(); meters.clear();
+    box.append(el("div", "muted", B.error ? "Budget: " + B.error : "Budget: this run has no run.json (it started "
+      + "before that file was written), so its ledger rows cannot be picked out."));
+    return;
+  }
+  if(!box.querySelector(".meters")){
+    box.replaceChildren(el("b", "", "Budget used"), el("div", "meters"), el("div", "muted"));
+    meters.clear();
+  }
+  const row = box.querySelector(".meters");
+  for(const it of B.items){
+    let m = meters.get(it.key);
+    if(!m){
+      m = {box: el("div", "meter"), name: el("span"), nums: el("span"), bar: el("div", "bar"), fill: el("div", "fill")};
+      const top = el("div", "top"); top.append(m.name, m.nums);
+      m.bar.append(m.fill); m.box.append(top, m.bar);
+      meters.set(it.key, m); row.append(m.box);
+    }
+    const [name, fmt] = BUDGET[it.key] || [it.key, v => String(v)];
+    const share = it.limit ? it.spent / it.limit : null;
+    m.name.textContent = name;
+    m.nums.textContent = fmt(it.spent) + (it.limit ? " of " + fmt(it.limit) + " (" + (share * 100).toFixed(0) + "%)"
+                                                   : " (no limit)");
+    m.fill.style.width = (share === null ? 0 : Math.min(100, share * 100)) + "%";
+    m.fill.className = "fill " + (share >= 0.9 ? "red" : share >= 0.7 ? "amber" : "teal");
+  }
+  const notes = [];
+  if(!B.limited) notes.push(B.known ? "this run had no spending cap" : "this run did not save its limits (it started "
+                                      + "before they were written), so there are no bars");
+  else notes.push("the campaign stops launching work at 98% of any limit");
+  if(B.source === "campaign") notes.push("limits read from the running campaign's command line (this run did not "
+                                         + "save them)");
+  if(B.source === "option") notes.push("limits from live_view --spending: this run did not save its own");
+  if(B.source === "assumed") notes.push("this run did not save its limits: these are run_campaign's defaults for a "
+                                        + (B.mode || "cloud") + " run. If it was started with --spending they may "
+                                        + "differ: restart live_view with the same --spending");
+  if(B.planning_usd) notes.push("planning before the campaign cost " + money(B.planning_usd) + " more, not counted "
+                                + "against the cap");
+  notes.push("from the ledger: a step still running counts when it finishes");
+  box.lastChild.textContent = notes.join(" | ");
+}
+
 function board(){
   const b = $("board"), left = b.scrollLeft, top = b.scrollTop;
   const atEnd = b.scrollWidth - b.clientWidth - left < 20;
@@ -575,6 +857,7 @@ function board(){
     label.append(el("b", "", row.id));
     if(row.origin) label.append(el("div", "muted", row.origin));
     if(row.intent) label.append(el("div", "muted", row.intent));
+    if(row.tokens) label.append(el("div", "muted", row.tokens.toLocaleString() + " local tokens"));
     for(const t of row.tiles){
       n++;
       const btn = el("button", "tile " + t.color + (t.final ? " final" : "") + (t.pulse ? " pulse" : "")
@@ -620,7 +903,10 @@ const PANELS = [
   {key: "gpu", title: "GPU memory", values: s => s.gpu, max: r => r.gpu_total_gb,
    unit: r => "of " + r.gpu_total_gb + " GB"},
   {key: "busy", title: "GPU busy (whole card)", values: s => s.busy === null ? null : [s.busy], max: r => 100,
-   unit: r => "%", line: true}
+   unit: r => "%", line: true},
+  {key: "watts", title: "GPU power (whole card)", values: s => s.watts == null ? null : [s.watts],
+   max: r => Math.max(...r.history.map(s => s.watts || 0)) || 1,
+   unit: r => "W", line: true}
 ];
 const hover = {};                                    // panel key -> samples back from now, under the mouse
 
@@ -736,7 +1022,7 @@ async function tick(){
     const next = await (await fetch("/state", {cache: "no-store"})).json();
     if(state && state.run !== next.run){ selected = null; count = 0; }
     state = next;
-    header(); resources(); board(); gallery(); detail();
+    header(); budget(); resources(); board(); gallery(); detail();
     $("log").textContent = (state.log || []).join("\\n");
   }catch(e){
     $("head").textContent = "Lost contact with live_view.py (" + e + ")";
@@ -750,7 +1036,9 @@ tick();
 
 
 # ---------------- the server ----------------
-def make_handler(fixed, base, monitor=None, painter=None):
+def make_handler(fixed, base, monitor=None, painter=None, spending=None):
+    usage = UsageTail()                        # what each run has used, from the ledger, read incrementally
+
     def current():
         return fixed or newest_run(base)
 
@@ -770,7 +1058,7 @@ def make_handler(fixed, base, monitor=None, painter=None):
             run_dir = current()
             if url.path == "/state":
                 try:
-                    state = build_state(run_dir, painter) if run_dir else {
+                    state = build_state(run_dir, painter, usage, spending) if run_dir else {
                         "run": None, "message": f"Waiting for a run under {base}/ ...", "rows": [], "log": []}
                     if monitor:
                         state["resources"] = monitor.snapshot()
@@ -796,12 +1084,25 @@ def main():
     ap.add_argument("--base", default="runs", help="where to look for the newest run")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--host", default="127.0.0.1", help="0.0.0.0 shows it to other machines on your network")
+    ap.add_argument("--spending", help='limits for a finished run that saved none (a running one is read from '
+                                       'its command line): "default" or JSON, for example \'{"usd": 0.05}\'')
     a = ap.parse_args()
+    spending = None
+    if a.spending == "default":
+        from budget import DEFAULT_LIMITS
+        spending = dict(DEFAULT_LIMITS)
+    elif a.spending:
+        try:
+            spending = json.loads(a.spending)
+        except ValueError as e:
+            ap.error(f"--spending is not JSON: {e}")
+        if not isinstance(spending, dict):
+            ap.error("--spending must be a JSON object, for example '{\"usd\": 0.05}'")
     fixed = pathlib.Path(a.run_folder) if a.run_folder else None
     if fixed and not fixed.is_dir():
         ap.error(f"no such folder: {fixed}")
     monitor = Monitor(lambda: fixed or newest_run(a.base))
-    server = ThreadingHTTPServer((a.host, a.port), make_handler(fixed, a.base, monitor, Painter()))
+    server = ThreadingHTTPServer((a.host, a.port), make_handler(fixed, a.base, monitor, Painter(), spending))
     print(f"live view on http://localhost:{a.port}  (Ctrl-C to stop)")
     try:
         server.serve_forever()

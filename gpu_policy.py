@@ -5,12 +5,13 @@ In every mode a solve does not stay queued: it runs on the GPU if the card has m
 on the CPU (place_solves). The local model's memory is never counted as free.
 A mesh too large for CalculiX goes to the GPU after meshing, whatever was picked here (sim_job.py).
 
-LLMStartPolicy (--mode llm with controller.llm_control): the controller LLM picks which queued
-launches start and what the GPU does, from its live reading, putting solutions close to the limits
-ahead of new designs; it may send a solve to the CPU (CalculiX). One more limit is fixed: design and setup launches, which use the local model, run at most capacity.gpus (2)
-at a time.
+LLMStartPolicy (launch_scheduler "llm" in the mode file: --mode llm): the
+controller LLM picks which queued launches start and what the GPU does, from its live reading,
+putting solutions close to the limits ahead of new designs; it may send a solve to the CPU
+(CalculiX). One more limit is fixed: design and setup launches, which use the local model, run at
+most capacity.gpus (2) at a time.
 
-GpuUsagePolicy (every other mode): first-in-first-out under the same caps as before.
+GpuUsagePolicy (launch_scheduler "gpu_memory"): first-in-first-out under the same caps as before.
 parallel.solve in the value table is the ceiling; CPU cores and spending limits are still AuCaM's
 own checks.
 """
@@ -19,6 +20,7 @@ import concurrent.futures, json, os, time
 from aucam.scheduler import FIFOSchedulingPolicy
 
 import controller_llm as C
+import controller_prompts as P
 import gpu_solver
 import ledger
 import llm
@@ -136,7 +138,7 @@ class LLMStartPolicy(FIFOSchedulingPolicy):
         return self._model_slots(ctx) > 0 or any(r.workflow_type == "solve" for r in waiting.values())
 
     def _ask(self, waiting, ctx):
-        if not self.c._budget_left():
+        if not self.c.costs.has_room():
             return self._without_llm(waiting, ctx, "no budget for another model call")
         snap = self._snapshot(waiting)
         self.call = (self.pool.submit(self._worker, snap), snap, time.time())
@@ -144,7 +146,7 @@ class LLMStartPolicy(FIFOSchedulingPolicy):
     def _worker(self, snap):
         with ledger.tags(run_id=self.c.campaign_name, stage="controller"):
             return llm.complete(
-                "controller", [{"role": "system", "content": C.SCHEDULE_PROMPT},
+                "controller", [{"role": "system", "content": P.SCHEDULE_PROMPT},
                                {"role": "user", "content": C.snapshot_text("schedule", snap)}],
                 profile=self.c.settings.profile, schema=C.ScheduleIn, timeout_s=self.c.cfg["decide_timeout_s"])
 
@@ -222,15 +224,10 @@ class LLMStartPolicy(FIFOSchedulingPolicy):
         busy = sum(ctx.running_by_type.get(s, 0) for s in MODEL_STAGES)
         return max(0, local_model_limit(self.c.table) - busy)
 
-    def _compute_nearly_spent(self):
-        """A limit other than cloud dollars is 98% used."""
-        spent = self.c._spent()
-        return any(spent.get(k, 0) >= 0.98 * v for k, v in (self.c.spending or {}).items() if v and k != "usd")
-
     def _without_llm(self, waiting, ctx, error, snap=None):
         waits = [k for k in waiting if k not in self.approved]
         cpu = []
-        if self._compute_nearly_spent():           # do not run past the compute limits: one at a time
+        if self.c.costs.compute_nearly_spent():           # do not run past the compute limits: one at a time
             start = [] if sum(ctx.running_by_type.values()) else waits[:1]
         else:
             models = closest_first([k for k in waits if waiting[k].workflow_type in MODEL_STAGES],

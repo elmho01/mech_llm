@@ -1,16 +1,16 @@
 {
-  "_about": "Scoring settings for scoring.py. Load with scoring.load_config('scoring_config.json'), then cfg.score(designs) and cfg.hypervolume(ranking). Nothing in the pipeline reads this file yet; it is read once when loaded, so editing it during a run changes nothing. Keys starting with an underscore are ignored.",
+  "_about": "Scoring settings for scoring.py. Load with scoring.load_config('scoring_config.json'), then cfg.score(designs) and cfg.hypervolume(ranking). A campaign reads the objectives and bounds from it (controller_llm.objectives_from_config) once at its start, so editing it during a run changes nothing. Keys starting with an underscore are ignored.",
 
   "_metric_names": "Use the names in KEYMAP at the top of scoring.py: mass, displacement, stiffness, safety_factor. An unknown metric or key fails with an error when the file is loaded. To score a new metric, add it to KEYMAP first.",
 
-  "_objectives_note": "WHAT IS SCORED. metric, sense (min = smaller is better, max = larger is better) and weight. The metric and sense decide which values are compared in the Pareto fronts and the hypervolume. The weight is used only by the Tchebycheff score, which orders designs inside a front and picks parents; it never changes the fronts. Weights are any non-negative numbers, normalized to sum to 1 (3,3,3 equals 1,1,1); 0 ignores that objective in the Tchebycheff score only. A design missing any objective metric is left unscored, and every objective takes part in Pareto dominance whatever its weight, so to add stiffness copy a line below with metric stiffness, sense max, and give it a reference value (see _reference_note).",
+  "_objectives_note": "WHAT IS SCORED. metric, sense (min = smaller is better, max = larger is better) and weight. The metric and sense decide which values are compared in the Pareto fronts and the hypervolume. The weight is used only by the Tchebycheff score, which orders designs inside a front; it never changes the fronts. Weights are any non-negative numbers, normalized to sum to 1 (3,3,3 equals 1,1,1); 0 ignores that objective in the Tchebycheff score only. A design missing any objective metric is left unscored, and every objective takes part in Pareto dominance whatever its weight, so to add stiffness copy a line below with metric stiffness, sense max, and give it a reference value (see _reference_note).",
   "objectives": [
     {"metric": "mass", "sense": "min", "weight": 1.0},
     {"metric": "displacement", "sense": "min", "weight": 1.0},
     {"metric": "safety_factor", "sense": "max", "weight": 1.0}
   ],
 
-  "_limits_note": "THE BRIEF'S LIMITS. kind max = the value must be at most this, kind min = at least this. They decide feasible or not: feasible designs rank above infeasible ones, and infeasible designs are ordered by total violation (excess divided by the limit). They are also the default hypervolume reference. These values are the hand-made example of step8_test.py, not a real brief; replace them with the brief's limits for each run. Step 10 will later carry the limits in the job spec.",
+  "_limits_note": "THE BRIEF'S LIMITS. kind max = the value must be at most this, kind min = at least this. They decide feasible or not: feasible designs rank above infeasible ones, and infeasible designs are ordered by total violation (excess divided by the limit). They are also the default hypervolume reference. A campaign does not use the limits in this file: it takes them from the job's requirements (controller_llm.limits_from_job). They apply only when scoring.py is used on its own.",
   "limits": [
     {"metric": "displacement", "kind": "max", "value": 0.10},
     {"metric": "mass", "kind": "max", "value": 200.0},

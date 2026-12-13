@@ -1,0 +1,2 @@
+Nothing left to delete: the test files, benchmarks and one-off files of the cleanup are already removed from the repo folder.
+Not in the patch, so run `git add -u` (or git rm) to record the deletions in git.

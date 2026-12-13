@@ -26,9 +26,13 @@ Files go to <workdir>/<design_id>/: job.json, result.json, and one tryN/ folder 
 tryN/<design_id>/ (attemptK.py/.step, record.json) and tryN/setup/ (setup_record.json, view.png,
 solver files; a setup redone on the same design is setup_2, setup_3, ...).
 """
-import json, pathlib, time, traceback
+import json
+import pathlib
+import time
+import traceback
 
 import ledger
+import run_paths
 from repair_loop import run_design
 from schemas import Cost, JobSpec, ResultRecord, result_from_records
 from setup_agent import run_setup
@@ -94,9 +98,8 @@ def latest_design(d, design_id):
     return None, None
 
 
-def run_job(job: JobSpec, workdir="runs/jobs", cancel=None, profile=None, setup_attempts=3,
-            job_attempts=2, start_at="design", view=None, parent_context=None, sim_timeout_s=300,
-            simulate=run_simulation, list_faces=None) -> ResultRecord:
+def run_job(job: JobSpec, workdir=None, cancel=None, profile=None, setup_attempts=3,
+            job_attempts=2, start_at="design", view=None, parent_context=None, sim_timeout_s=300) -> ResultRecord:
     """Run one design from its job spec to a result record.
 
     job: a validated JobSpec. attempt_budget is the number of Builder attempts per design;
@@ -108,12 +111,17 @@ def run_job(job: JobSpec, workdir="runs/jobs", cancel=None, profile=None, setup_
     start_at: "design", or "setup" to reuse the newest saved design of this job (give the same
         workdir, and run from the same folder, since saved paths are relative). A cancelled
         record's resume_at says which to use.
+    workdir: default a new timestamped folder, runs/jobs/<MMDD_HHMMSS>. A start_at="setup" run has no
+        folder to find in a new one, so it must be given the workdir of the first run.
     view: draw the part and face choices to setup/view.png. Default follows MECH_LLM_VIEWS=1.
         The path is carried into the record as view_path.
     parent_context: text appended to the Builder prompt, to vary an earlier design.
-    simulate, list_faces: replaceable for tests.
     """
     t_start = time.perf_counter()
+    if workdir is None:
+        if start_at != "design":
+            raise ValueError(f"start_at={start_at!r} reuses a saved design, so give the workdir of the first run")
+        workdir = run_paths.new_dir("jobs")
     d = pathlib.Path(workdir) / job.design_id
     d.mkdir(parents=True, exist_ok=True)
     (d / "job.json").write_text(job.model_dump_json(indent=2))
@@ -143,7 +151,7 @@ def run_job(job: JobSpec, workdir="runs/jobs", cancel=None, profile=None, setup_
         state["stage"] = "simulate"
         t0 = time.perf_counter()
         try:
-            return simulate(*args, **kw)
+            return run_simulation(*args, **kw)
         finally:
             secs["simulate"] += time.perf_counter() - t0
 
@@ -183,10 +191,9 @@ def run_job(job: JobSpec, workdir="runs/jobs", cancel=None, profile=None, setup_
             script = design["script_path"]
             sim_before, t0 = secs["simulate"], time.perf_counter()
             try:
-                extra = {} if list_faces is None else {"list_faces": list_faces}
                 out = run_setup(job, script.removesuffix(".py") + ".step", design["result"]["volume_mm3"],
                                 workdir=fresh(folder / "setup"), max_attempts=setup_attempts, profile=profile,
-                                view=view, timeout_s=sim_timeout_s, simulate=guarded, **extra)
+                                view=view, timeout_s=sim_timeout_s, simulate=guarded)
             finally:
                 secs["setup"] += time.perf_counter() - t0 - (secs["simulate"] - sim_before)
             if state["cancelled"]:

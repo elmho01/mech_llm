@@ -4,6 +4,11 @@ import numpy as np
 # CHANGED: we now receive elements-across and a size floor, not two sizes.
 step, msh = sys.argv[1], sys.argv[2]
 n_across, size_floor = float(sys.argv[3]), float(sys.argv[4])
+node_budget = float(sys.argv[5]) if len(sys.argv) > 5 else 0.0     # 0: no budget, as before
+
+# Second-order tets: about this many nodes per (volume / size^3). One mesh to calibrate it: a 34.6e6 mm3 desk at
+# 7.5 mm made 637,000 nodes (7.8). A rough rule: est_nodes in the output shows how far off it is.
+NODES_PER_UNIT = 7.8
 
 gmsh.initialize()
 gmsh.option.setNumber("General.Terminal", 0)
@@ -16,13 +21,18 @@ gmsh.model.occ.synchronize()
 # returns an edge's length in mm.
 edges = [(gmsh.model.occ.getMass(1, tag), tag) for _, tag in gmsh.model.getEntities(1)]
 shortest, shortest_tag = min(edges)
+volume = sum(gmsh.model.occ.getMass(3, tag) for _, tag in gmsh.model.getEntities(3))     # mm3 of the whole part
 bb = gmsh.model.getBoundingBox(1, shortest_tag)       # xmin, ymin, zmin, xmax, ymax, zmax
 shortest_at = [round((bb[i] + bb[i + 3]) / 2, 1) for i in range(3)]
 
 # NEW: element size = shortest edge / elements across, but never below the
 # floor. The floor stops a tiny fillet or chamfer from forcing an
 # enormous mesh. The minimum size keeps the same 4:1 ratio you had before.
-size_max = max(shortest / n_across, size_floor)
+# NEW: the size also depends on the part's volume. A small step or ledge (a 5 mm foot pad on a 1.2 m desk) makes
+# shortest / n_across tiny, and with it millions of nodes. The budget is the size at which the whole part comes
+# to about node_budget nodes; the mesh is never finer than that, however small the smallest edge.
+budget_size = (NODES_PER_UNIT * volume / node_budget) ** (1 / 3) if node_budget > 0 and volume > 0 else 0.0
+size_max = max(shortest / n_across, size_floor, budget_size)
 size_min = size_max / 4
 
 gmsh.option.setNumber("Mesh.MeshSizeMax", size_max)
@@ -55,4 +65,6 @@ print(json.dumps({
     "shortest_edge_mm": float(shortest),    # NEW: so we can see what drove the size
     "shortest_edge_at_mm": shortest_at,     # where that edge is (its middle)
     "size_max_mm": float(size_max),         # NEW: the size actually used
+    "size_budget_mm": round(budget_size, 3),    # the least size the node budget allows (0: no budget)
+    "est_nodes": int(NODES_PER_UNIT * volume / size_max ** 3),    # what the size should give, for tuning
 }))

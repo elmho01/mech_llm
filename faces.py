@@ -1,6 +1,6 @@
-# faces.py
-import subprocess, sys, json, pathlib, textwrap
+"""Lists the faces of a STEP file (id, area, centre, normal) in a subprocess."""
 from runner import run_harness
+
 
 def describe_faces(step_path, timeout_s=60):
     r = run_harness("faces", [step_path], timeout_s)

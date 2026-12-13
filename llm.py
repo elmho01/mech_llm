@@ -3,11 +3,24 @@
 Backend and model come from llm_config.json, by role. Choose the placement with
 MECH_LLM_PROFILE=hybrid | all_cloud | all_local (or profile=...).
 The cloud backend reads ANTHROPIC_API_KEY from the environment.
+
+Backend types: "anthropic" (cloud), "ollama" (Ollama's own /api/chat, which reports how long the model
+computed: that is the call's GPU time), and "openai" (any OpenAI-compatible server, including Ollama's /v1,
+which does not report it: the call's wall time is charged as GPU time instead). The ledger row's gpu_basis
+says which one a row used.
 """
-import functools, json, os, pathlib, re, time
+import functools
+import json
+import os
+import pathlib
+import re
+import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 
 import ledger
+import meter
 
 CONFIG_PATH = pathlib.Path(os.environ.get("MECH_LLM_CONFIG",
                                           pathlib.Path(__file__).parent / "llm_config.json"))
@@ -44,14 +57,7 @@ class Reply:
     finish_reason: str
     seconds: float = 0.0
     usd: float = 0.0
-
-    @property
-    def prompt_tokens(self):
-        return self.input_tokens
-
-    @property
-    def completion_tokens(self):
-        return self.output_tokens
+    gpu_s: float | None = None   # the model's compute time, when the backend reports it (ollama)
 
     def json(self):
         """Parse the reply as one JSON object, ignoring any <think> block or code fence."""
@@ -126,6 +132,42 @@ def _send_openai(s, messages, temperature, seed, schema):
                  cache_write_tokens=0, cache_read_tokens=0, finish_reason=c.finish_reason)
 
 
+def _send_ollama(s, messages, temperature, seed, schema):
+    """Ollama's own chat API. Same request as _send_openai, plus the model's compute time: prompt_eval_duration
+    + eval_duration (nanoseconds). Queueing behind other calls and loading the model are not in it."""
+    b = config()["backends"][s["backend"]]
+    body = {"model": s["model"], "messages": messages, "stream": False}
+    options = {}
+    if temperature is not None:
+        options["temperature"] = temperature
+    if seed is not None:
+        options["seed"] = seed
+    if s.get("max_tokens"):
+        options["num_predict"] = s["max_tokens"]
+    if options:
+        body["options"] = options
+    if schema is not None:
+        body["format"] = schema
+    request = urllib.request.Request(b["base_url"].rstrip("/") + "/api/chat", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=s.get("timeout_s") or b["timeout_s"]) as r:
+            d = json.load(r)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"ollama {e.code}: {e.read().decode(errors='replace')[:500]}") from e
+    compute_ns = (d.get("prompt_eval_duration") or 0) + (d.get("eval_duration") or 0)
+    # a thinking model's reasoning is left out, whether Ollama returns it apart (message.thinking) or inline,
+    # so the text is the answer alone, as before (extract_code takes the first code block it finds)
+    text = re.sub(r"^\s*<think>.*?</think>\s*", "", (d.get("message") or {}).get("content") or "", flags=re.S)
+    return Reply(text=text, backend=s["backend"], model=s["model"],
+                 input_tokens=d.get("prompt_eval_count") or 0, output_tokens=d.get("eval_count") or 0,
+                 cache_write_tokens=0, cache_read_tokens=0, finish_reason=d.get("done_reason") or "stop",
+                 gpu_s=compute_ns / 1e9)
+
+
+SENDERS = {"anthropic": _send_anthropic, "ollama": _send_ollama, "openai": _send_openai}
+
+
 def complete(role, messages, *, profile=None, backend=None, model=None,
              temperature=None, seed=None, schema=None, timeout_s=None):
     """Send chat messages ({"role", "content"}) for one pipeline role.
@@ -141,33 +183,41 @@ def complete(role, messages, *, profile=None, backend=None, model=None,
     if schema is not None and not isinstance(schema, dict):
         schema = schema.model_json_schema()
     local = s["placement"] == "local"
-    kind = config()["backends"][s["backend"]]["type"]
-    send = _send_anthropic if kind == "anthropic" else _send_openai
+    send = SENDERS[config()["backends"][s["backend"]]["type"]]
     base = dict(role=role, profile=s["profile"], backend=s["backend"], placement=s["placement"],
                 temperature=temperature if local else None, seed=seed if local else None)
     t0 = time.perf_counter()
+    # while a local call runs, its elapsed time counts as GPU time on the stage's live meter (an upper bound;
+    # the measured time below replaces it)
+    elapsed = {"gpu_s": lambda: time.perf_counter() - t0} if local else {}
     try:
-        reply = send(s, messages, temperature, seed, schema)
+        with meter.live(**elapsed):
+            reply = send(s, messages, temperature, seed, schema)
     except Exception as e:
         dt = time.perf_counter() - t0
         ledger.write("llm", **base, model=s["model"], ok=False, error=repr(e)[:500],
                      seconds=round(dt, 3), input_tokens=0, output_tokens=0,
                      cache_write_tokens=0, cache_read_tokens=0,
-                     gpu_s=round(dt, 3) if local else 0.0, usd=0.0)
+                     gpu_s=round(dt, 3) if local else 0.0, gpu_basis="wall" if local else None, usd=0.0)
         raise
     reply.seconds = time.perf_counter() - t0
     if not local:   # priced by the configured ID; the reply may carry a longer one
         reply.usd = price(s["model"], reply.input_tokens, reply.output_tokens,
                           reply.cache_write_tokens, reply.cache_read_tokens)
+    # GPU time of a local call: the model's compute time when the backend reports it; else the call's wall
+    # time, which also holds queueing and model load and counts overlapping calls separately
+    gpu_s, gpu_basis = 0.0, None
+    if local:
+        measured = reply.gpu_s is not None
+        gpu_s = reply.gpu_s if measured else reply.seconds
+        gpu_basis = "model_compute" if measured else "wall"
     refused = reply.finish_reason == "refusal"
     ledger.write("llm", **base, model=s["model"], ok=not refused, finish_reason=reply.finish_reason,
                  seconds=round(reply.seconds, 3),
                  input_tokens=reply.input_tokens, output_tokens=reply.output_tokens,
                  cache_write_tokens=reply.cache_write_tokens,
                  cache_read_tokens=reply.cache_read_tokens,
-                 # wall time of the call: includes queueing and model load, and
-                 # counts overlapping calls separately
-                 gpu_s=round(reply.seconds, 3) if local else 0.0, usd=round(reply.usd, 8))
+                 gpu_s=round(gpu_s, 3), gpu_basis=gpu_basis, usd=round(reply.usd, 8))
     if refused:
         raise RuntimeError(f"{s['model']} refused the request")
     return reply

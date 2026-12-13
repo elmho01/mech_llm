@@ -6,7 +6,9 @@
   local model  Ollama and its runner. It counts whoever asked it, the campaign or not
   other        the rest of the machine
 
-It only reads /proc and nvidia-smi. One sample a second; the last 5 minutes are kept in memory.
+It only reads /proc and nvidia-smi. One sample a second; the last 5 minutes are kept in memory. The card's power
+draw (whole card, watts) is kept too: live_view.py shows it next to the gpu_watts the local-model cost estimate
+assumes (llm_config.json local_power).
 """
 from __future__ import annotations
 
@@ -76,12 +78,18 @@ def _smi(query):
 
 
 def gpu_use(campaign, model):
-    """The card now: {"busy": %, "total_gb": n, "memory": [campaign, model, other] in GB}, or None."""
+    """The card now: {"busy": %, "total_gb": n, "watts": draw or None, "memory": [campaign, model, other] in GB},
+    or None."""
     try:
-        total, used, busy = map(float, _smi("--query-gpu=memory.total,memory.used,utilization.gpu")[0])
+        card = _smi("--query-gpu=memory.total,memory.used,utilization.gpu,power.draw")[0]
+        total, used, busy = map(float, card[:3])
         apps = _smi("--query-compute-apps=pid,used_memory")
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         return None
+    try:
+        watts = float(card[3])
+    except (ValueError, IndexError):                         # "[N/A]" on cards that do not report it
+        watts = None
     ours = theirs = 0.0
     for row in apps:
         try:
@@ -92,7 +100,7 @@ def gpu_use(campaign, model):
             ours += mb
         elif pid in model:
             theirs += mb
-    return {"busy": busy, "total_gb": total / 1024,
+    return {"busy": busy, "total_gb": total / 1024, "watts": watts,
             "memory": [ours / 1024, theirs / 1024, max(0.0, used - ours - theirs) / 1024]}
 
 
@@ -145,7 +153,8 @@ class Monitor:
             self.history.append({"cpu": [round(mine, 2), round(theirs, 2),
                                          round(max(0.0, cores(0) - mine - theirs), 2)],
                                  "gpu": [round(x, 2) for x in gpu["memory"]] if gpu else None,
-                                 "busy": gpu["busy"] if gpu else None})
+                                 "busy": gpu["busy"] if gpu else None,
+                                 "watts": gpu["watts"] if gpu else None})
             self.now = {"running": bool(ours), "gpu_total_gb": round(gpu["total_gb"], 1) if gpu else None,
                         "campaign_ram_gb": round(sum(procs[p][3] for p in ours) / 1024, 2),
                         "model_ram_gb": round(sum(procs[p][3] for p in model) / 1024, 2),

@@ -1,4 +1,4 @@
-"""Records for the Step 7 stage workflows: the run settings of one launch and the record a stage returns.
+"""Records for the stage workflows: the run settings of one launch and the record a stage returns.
 
 A stage record is what the controller reads after a `design`, `setup` or `solve` launch. The full record is a
 JSON file (record_path); AuCaM's report carries only the design_id, stage, status, reason and that path.
@@ -11,12 +11,11 @@ from schemas import Cost, Strict
 
 
 class RunSettings(Strict):
-    """How one launch is carried out (Tier 3 in aucam_steps_and_parameters.md). Static and rules-only modes
-    take these from value_table.json; the LLM controller (step 9) chooses them per launch, inside the bounds
+    """How one launch is carried out (Tier 3 of the run settings). Static and rules-only modes
+    take these from value_table.json; the LLM controller chooses them per launch, inside the bounds
     of controller_llm.DEFAULT_BOUNDS.
 
-    One stage workflow is one attempt, so the attempt counts default to 1. The equivalence test with
-    run_job sets them to the job's attempt_budget and 3.
+    One stage workflow is one attempt, so the attempt counts default to 1.
     """
     design_attempts: int = Field(1, ge=1)         # Builder attempts in one design launch
     design_temperature: float = Field(0.4, ge=0)
@@ -30,6 +29,7 @@ class RunSettings(Strict):
     max_nodes: int | None = Field(None, ge=1)  # None: no node limit
     profile: str | None = None                    # hybrid, all_cloud, all_local; None: the default
     solver_threads: int = Field(1, ge=1)          # CPU threads for CalculiX in a solve launch; also its CPU claim
+    cad_review_rounds: int = Field(0, ge=0)       # design: picture review of the new design and at most this many rebuilds (0: off; cad_review.py)
     solve_device: Literal["gpu", "cpu"] = "gpu"   # cpu: CalculiX. Set when a launch starts, by the LLM scheduler
 
 
@@ -62,5 +62,5 @@ class StageRecord(Strict):
     mesh: dict = {}                               # solve: node count, shortest edge and where, quality, fidelity
     choice: dict | None = None                    # setup, solve: {support_faces, load_faces}
     warnings: list[str] = []                      # solver warnings and the setup agent's doubts, as text
-    signals: dict[str, bool] = {}                 # geometry_fault, hint_delivered (setup), fixable_by_setup (solve)
+    signals: dict[str, bool] = {}                 # geometry_fault (setup, solve), fixable_by_setup (solve)
     result: dict | None = None                    # a ResultRecord as a dict: set when this stage fails, is cancelled or is a solve

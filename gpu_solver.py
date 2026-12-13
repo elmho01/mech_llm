@@ -17,9 +17,9 @@ and the controller LLM sees the same reading (usage_report()). The mesh size is 
 meshing, so each solve then reserves its own amount here and waits if the card is full after all.
 A loaded model holds its memory whether it is generating or not.
 
-In --mode llm with controller.llm_control (value table) the controller LLM starts each launch, a
-solve up to CPU_MAX_NODES runs at once without reserving memory, and a GPU failure is reported to
-the LLM instead of being handed to CalculiX.
+With gpu_solve_handling "llm" in the mode file (--mode llm), a solve up to
+CPU_MAX_NODES runs at once without reserving memory, and a GPU failure is reported to the
+controller LLM instead of being handed to CalculiX (exec_campaign sets MECH_LLM_LLM_CONTROL).
 
 `python gpu_solver.py` prints the current reading.
 """
@@ -28,6 +28,7 @@ import contextlib, fcntl, json, os, pathlib, subprocess, time, urllib.request, u
 import numpy as np
 
 from results import metrics_from_fields
+from runner import run_measured
 
 HARNESS = pathlib.Path(__file__).parent / "harnesses" / "gpu_harness.py"
 LOCK_PATH = "/tmp/mech_llm_gpu_solve.lock"
@@ -184,39 +185,50 @@ def gpu_memory(mb):
 
 
 def _solve_once(inp, out, mb, timeout_s, n_cpus):
-    """(error or None, stdout, seconds on the GPU, seconds waiting for room). mb=None: do not wait
-    or reserve."""
+    """(error or None, stdout, seconds of the subprocess, seconds waiting for room). mb=None: do not wait
+    or reserve. The subprocess's measured CPU time (mostly matrix assembly) is booked by run_measured."""
     env = dict(os.environ, OMP_NUM_THREADS=str(n_cpus))
     asked = time.time()
     stdout, error = "", None
     with contextlib.nullcontext() if mb is None else gpu_memory(mb) as key:
         t0 = time.time()
         out.unlink(missing_ok=True)
-        p = None
-        try:
-            p = subprocess.Popen([gpu_python(), str(HARNESS), str(inp), str(out), str(n_cpus)], env=env,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+        def started(pid):
             if key:
                 with _reservations() as held:
-                    held[key]["pid"] = p.pid
-            stdout, stderr = p.communicate(timeout=timeout_s)
+                    held[key]["pid"] = pid
+
+        try:
+            p = run_measured([gpu_python(), str(HARNESS), str(inp), str(out), str(n_cpus)], role="torch_fem",
+                             env=env, timeout_s=timeout_s, on_start=started, gpu_live=True)
+            stdout = p.stdout
             if p.returncode != 0 or not out.is_file():
-                error = stderr.strip()[-600:] or f"exit code {p.returncode}"
+                error = p.stderr.strip()[-600:] or f"exit code {p.returncode}"
         except subprocess.TimeoutExpired:
             error = f"timeout after {timeout_s}s"
         except OSError as e:
             error = f"cannot start {gpu_python()}: {e}"
-        finally:
-            if p is not None and p.poll() is None:
-                p.kill()
-                p.communicate()
         seconds = time.time() - t0
     return error, stdout, seconds, t0 - asked
 
 
+def _gpu_seconds(error, stdout, seconds):
+    """GPU time of one attempt: the time the harness measured inside torch-fem's linear solver, else (a failed
+    attempt, or a torch-fem without the function the harness times) the subprocess's whole wall time."""
+    if not error:
+        try:
+            measured = json.loads(stdout.strip().splitlines()[-1]).get("gpu_solve_s")
+        except (ValueError, IndexError, AttributeError):
+            measured = None
+        if measured is not None:
+            return float(measured)
+    return seconds
+
+
 def run_gpu(inp_path, timeout_s=300, n_cpus=4):
-    """Like solver.run_ccx, but the results go to one .npz file. solve_s counts the time the solve
-    held the GPU, including the start of the subprocess; wait_s is the time waiting for room.
+    """Like solver.run_ccx, but the results go to one .npz file. solve_s is the subprocess's wall time;
+    gpu_s the time it used the card (_gpu_seconds); wait_s the time waiting for room.
     A solve that runs out of GPU memory beside others is tried once more, alone. When the LLM
     decides (llm_control), a solve up to CPU_MAX_NODES has no wait and no second try."""
     inp = pathlib.Path(inp_path).resolve()
@@ -224,10 +236,12 @@ def run_gpu(inp_path, timeout_s=300, n_cpus=4):
 
     mb = None if llm_control() and not large_mesh(inp) else need_mb(inp)
     error, stdout, solve_s, wait_s = _solve_once(inp, out, mb, timeout_s, n_cpus)
+    gpu_s = _gpu_seconds(error, stdout, solve_s)
     if mb is not None and error and "out of memory" in error.lower():
         error, stdout, more_s, more_wait = _solve_once(inp, out, float("inf"), timeout_s, n_cpus)
         solve_s, wait_s = solve_s + more_s, wait_s + more_wait
-    times = {"solve_s": round(solve_s, 2), "wait_s": round(wait_s, 2)}
+        gpu_s += _gpu_seconds(error, stdout, more_s)
+    times = {"solve_s": round(solve_s, 2), "wait_s": round(wait_s, 2), "gpu_s": round(gpu_s, 3)}
 
     if error:
         return {"ok": False, "stage": "solve", "error": error, **times}

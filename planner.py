@@ -1,4 +1,4 @@
-"""Step 10: the planner agent. It turns a request into criteria, then into one job spec per design.
+"""The planner agent. It turns a request into criteria, then into one job spec per design.
 
     criteria, jobs = prepare("I need a bracket that ...", n=4)       # None if the user aborts
     run_campaign_sync(jobs, mode="llm", spending=..., variant_planner=variant_planner(criteria))
@@ -39,8 +39,11 @@ The only test available is ONE linear static analysis: some faces of the part ar
 vector acts on other faces. Results: deflection, stress, safety factor against yield, and mass.
 
 A request may be short and vague, for example only the kind of part and the weight it must hold. Do not refuse it:
-fill in everything else from the part's function and mark it "assumed". A weight the part supports is one static
-force straight down (1 lb = 4.448 N, 1 kg = 9.81 N).
+fill in everything else from the part's function and mark it "assumed". Where this kind of object has real examples,
+base every assumed value on them: the size, mass, load, material and mounting that a real one has (an earbud case is
+a palm-sized shell of a few tens of grams; a chair seat is about 450 mm high). Where it has none, choose values that
+make sense in the real world for what the part does. A weight the part supports is one static force
+straight down (1 lb = 4.448 N, 1 kg = 9.81 N).
 
 Copy every value the request gives without changing it and mark it "stated". Putting the request's words into the
 JSON format keeps a value "stated": "3000 N straight down" becomes the load [0, 0, -3000], "2 kN" becomes 2000 and
@@ -91,6 +94,18 @@ any of them. You write instructions for two other models. Each sees the criteria
   the force acts on. "setup_prompt" tells it which features of this design are the mounting and load interfaces and
   which similar-looking features (other holes, other flat faces) are not. Do not give face numbers: they do not
   exist yet.
+
+The part has to make sense as a real object. If the request names a kind of object that has real examples (an earbud
+case, a chair, a wall bracket), resemble them: start every "prompt" by naming the object and saying what a real one
+looks like (overall shape, proportions, characteristic features), ask for that overall form built from the simple
+geometry above (stepped boxes and cylinders stand in for curved forms), and keep every design recognisable as that
+kind of object: the designs differ in how it is built, not in what it is. If the request describes a part with no
+familiar real example (a custom fixture, an abstract load-carrying part), do not invent a look-alike; just make the
+form plausible for its function, with sensible proportions, a clear load path, and nothing there for no reason.
+Either way, do not ask for shapes no real maker would produce: needle-thin
+pins or spikes, knife-edge slivers, walls or ribs far thinner than the rest of the part, pieces that taper to a
+point, pieces held on by a thin edge or a point, or tilted pieces whose ends poke through the floor or past the
+envelope.
 
 Make the designs differ in structural approach, not only in dimensions.
 Each design has: intent (at most 200 characters), prompt (at most 1500), setup_prompt (at most 600),
@@ -246,7 +261,8 @@ def plan(criteria, n=DEFAULT_DESIGNS, notes=(), *, profile=None, seed=None):
     """n PlanItems for the criteria. notes: what the user asked to change when shown an earlier plan."""
     if n < 1:
         raise ValueError("n must be at least 1")
-    user = ["Criteria:", criteria_text(criteria), "", f"Write exactly {n} designs."]
+    user = ["The user's request:", criteria.brief.request, "", "Criteria:", criteria_text(criteria), "",
+            f"Write exactly {n} designs."]
     if notes:
         user += ["", "The user asked for these changes:"] + [f"- {x}" for x in notes]
     return _ask_model("planner", PLAN_SYSTEM, "\n".join(user), PlanReply, lambda obj: _check_plan(obj, n, []),
@@ -257,7 +273,8 @@ def another(criteria, history, advice=None, *, profile=None, seed=None, timeout_
     """One more design. history: one dict per earlier design (design, intent, state, and its results against the
     limits or how it failed). advice: the controller's note on what to try."""
     used = [h.get("intent", "") for h in history]
-    user = ["Criteria:", criteria_text(criteria), "", "Designs so far:", json.dumps(history), "",
+    user = ["The user's request:", criteria.brief.request, "", "Criteria:", criteria_text(criteria), "",
+            "Designs so far:", json.dumps(history), "",
             "Write exactly 1 new design whose idea differs from all of these. Learn from their results."]
     if advice:
         user += ["", f"Advice from the campaign controller: {advice}"]

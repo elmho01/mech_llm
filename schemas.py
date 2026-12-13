@@ -84,8 +84,7 @@ class BriefFields(Strict):
 
 
 class Brief(BriefFields):
-    """A locked campaign brief. `request` is added by code. `frame` comes from the planner (Step 10) or, for
-    hand-written jobs, from the test case."""
+    """A locked campaign brief. `request` is added by code. `frame` comes from the planner."""
     request: str = ""
     frame: str = ""    # coordinate frame, e.g. "Wall is the plane x=0 ..."
 
@@ -142,11 +141,12 @@ class JobSpec(PlanItem):
     fidelity: Literal["coarse", "medium", "fine"] = "coarse"
     attempt_budget: int = Field(default=2, ge=1)
     seed: int | None = None
+    request: str = ""      # the user's original request, in their words; the picture reviewer (cad_check.py) reads it
 
     @classmethod
     def from_plan(cls, brief: Brief, item: PlanItem, round: int, **settings):
         return cls(**item.model_dump(), round=round,
-                   requirements=Requirements.from_brief(brief), **settings)
+                   requirements=Requirements.from_brief(brief), request=brief.request, **settings)
 
     def builder_prompt(self):
         r = self.requirements

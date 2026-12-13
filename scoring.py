@@ -1,4 +1,4 @@
-"""Step 8: scoring in code (pure Python, standard library only).
+"""Scoring in code (pure Python, standard library only).
 
 What it does
   1. Metrics against limits: one violation per limit, per design (check_limits).
@@ -21,9 +21,8 @@ Conventions
 Which settings are scored, their weights and the limits can be kept in one JSON
 file (scoring_config.json, load_config).
 
-Nothing here reads files (apart from that optional config) or calls a model, and nothing here touches the Step 7
-stage code. Step 9 builds its "metrics against limits" snapshot from
-check_limits(); Step 10 decides how limits are written into the job spec.
+Nothing here reads files (apart from that optional config) or calls a model. The controller builds its "metrics
+against limits" snapshot from check_limits().
 """
 from __future__ import annotations
 
@@ -85,20 +84,11 @@ class Design:
 
 
 def default_limits(max_displacement: float, max_mass: float, min_safety_factor: float) -> list[Limit]:
-    """The three limits of the test briefs."""
+    """The three limits of a brief."""
     return [
         Limit("displacement", "max", max_displacement),
         Limit("mass", "max", max_mass),
         Limit("safety_factor", "min", min_safety_factor),
-    ]
-
-
-def default_objectives(w_mass: float = 1.0, w_displacement: float = 1.0, w_safety: float = 1.0) -> list[Objective]:
-    """Mass and displacement down, safety factor up. A starting choice, not the author's."""
-    return [
-        Objective("mass", "min", w_mass),
-        Objective("displacement", "min", w_displacement),
-        Objective("safety_factor", "max", w_safety),
     ]
 
 
@@ -444,19 +434,6 @@ def score_designs(designs: Iterable[Design], objectives: Sequence[Objective], li
         objectives=objectives,
         limits=limits,
     )
-
-
-def select_parents(ranking: Ranking, k: int, feasible_only: bool = False) -> list[str]:
-    """Parents for the next round. Feasible designs by Tchebycheff score (the weights
-    express the preference), then, unless feasible_only, infeasible ones by violation
-    so a round with few or no feasible designs still has parents. Unscored designs
-    are never chosen."""
-    feas = sorted((e for e in ranking.entries if e.feasible),
-                  key=lambda e: (math.inf if e.tchebycheff is None else e.tchebycheff, e.design_id))
-    chosen = list(feas)
-    if not feasible_only:
-        chosen += [e for e in ranking.entries if e.scored and not e.feasible]
-    return [e.design_id for e in chosen[:k]]
 
 
 def front_hypervolume(ranking: Ranking, reference: Optional[Mapping[str, float]] = None,

@@ -11,11 +11,11 @@ left in its folder (the folder given to run_campaign as workdir):
   events.txt                      the order of designs, what you typed, how the campaign ended
 
 Use:
-  python step9_test.py run ...                  writes <run folder>/flowchart.svg at the end of every run
+  python run_campaign.py ...                    writes <run folder>/flowchart.svg at the end of every run
   python run_flowchart.py [RUN_FOLDER]          writes it for a finished run (the newest one when no folder is given)
   in a notebook cell:
       from run_flowchart import show
-      show()                                    # newest run under runs/, or show("runs/step9/jobs/<stamp>/<case>")
+      show()                                    # newest run under runs/, or show("runs/campaigns/<stamp>")
 
 Hover over a box (when the SVG is open in a browser) for its full text.
 

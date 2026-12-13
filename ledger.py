@@ -1,12 +1,28 @@
-"""Cost ledger: one JSON line per LLM call or tool run.
+"""Cost ledger: one JSON line per LLM call, tool step or process.
 
 Tag rows without passing arguments around:
     with ledger.tags(run_id="pilot1", round=2, design_id="ab12"):
         ...
 Tags follow asyncio tasks and asyncio.to_thread, but not a plain ThreadPoolExecutor.
+
+Row kinds and what they are charged:
+  llm    one model call: tokens; gpu_s for a local model (Ollama's compute time, or the call's wall time when
+         the backend does not report it: see gpu_basis); usd for a cloud model
+  tool   one tool step (cad, faces, mesh, view, solve): its wall time, and gpu_s for a GPU solve
+  proc   one finished process (runner.run_measured) or a stage's own Python thread: cpu_core_s, its measured
+         CPU time (user + system, every thread). All CPU spend is in these rows.
+Every row written on a stage's thread is also booked on that stage's live meter (meter.py).
 """
-import contextlib, contextvars, datetime, json, os, pathlib, threading
+import contextlib
+import contextvars
+import datetime
+import json
+import os
+import pathlib
+import threading
 from collections import defaultdict
+
+import meter
 
 _TAGS = contextvars.ContextVar("ledger_tags", default={})
 _LOCK = threading.Lock()
@@ -34,16 +50,21 @@ def write(kind, **fields):
         path().parent.mkdir(parents=True, exist_ok=True)
         with open(path(), "a") as f:
             f.write(line)
+    meter.book_row(row)
     return row
 
 
-def record_tool(stage, seconds, cores=1, ok=True, gpu=False):
-    """CPU work. cpu_core_s is wall time x cores claimed, an upper estimate. gpu=True: the tool also
-    held the GPU for that time."""
-    seconds = float(seconds or 0.0)
-    extra = {"gpu_s": round(seconds, 3)} if gpu else {}
-    return write("tool", role=stage, seconds=round(seconds, 3),
-                 cpu_core_s=round(seconds * cores, 3), ok=ok, **extra)
+def record_tool(stage, seconds, ok=True, gpu_s=None):
+    """One tool step: its wall time, and its GPU time when it used the card. Its CPU time is not here:
+    each subprocess books its own measured CPU time as a "proc" row (record_process)."""
+    extra = {"gpu_s": round(float(gpu_s), 3)} if gpu_s else {}
+    return write("tool", role=stage, seconds=round(float(seconds or 0.0), 3), ok=ok, **extra)
+
+
+def record_process(role, cpu_s, seconds, ok=True):
+    """Measured CPU time (user + system, all threads) of one finished process, or of a stage's own thread."""
+    return write("proc", role=role, model="process", seconds=round(float(seconds), 3),
+                 cpu_core_s=round(float(cpu_s), 3), ok=ok)
 
 
 def rows(**match):

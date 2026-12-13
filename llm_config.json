@@ -2,8 +2,9 @@
   "default_profile": "hybrid",
   "backends": {
     "anthropic": {"type": "anthropic", "placement": "cloud", "timeout_s": 600},
-    "ollama": {"type": "openai", "placement": "local", "timeout_s": 600,
-               "base_url": "http://localhost:11434/v1", "api_key": "ollama"}
+    "ollama": {"type": "ollama", "placement": "local", "timeout_s": 600,
+               "base_url": "http://localhost:11434", "api_key": "ollama",
+               "_note": "type ollama: Ollama's own /api/chat, which reports the model's compute time (charged as GPU time). To go back to the OpenAI-compatible endpoint (wall time charged as GPU time), set type to openai and base_url to http://localhost:11434/v1"}
   },
   "profiles": {
     "hybrid": {
@@ -11,6 +12,7 @@
       "planner":    {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 16000},
       "controller": {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 4000, "effort": "low"},
       "judge":      {"backend": "anthropic", "model": "claude-sonnet-5-5", "max_tokens": 16000, "effort": "medium"},
+      "cad_check":  {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 3000, "effort": "medium"},
       "builder":    {"backend": "ollama", "model": "cad_llm"},
       "setup":      {"backend": "ollama", "model": "cad_llm"}
     },
@@ -19,6 +21,7 @@
       "planner":    {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 16000},
       "controller": {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 4000, "effort": "low"},
       "judge":      {"backend": "anthropic", "model": "claude-sonnet-5-5", "max_tokens": 16000, "effort": "medium"},
+      "cad_check":  {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 3000, "effort": "medium"},
       "builder":    {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 16000},
       "setup":      {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 8000}
     },
@@ -27,9 +30,17 @@
       "planner":    {"backend": "ollama", "model": "cad_llm"},
       "controller": {"backend": "ollama", "model": "cad_llm"},
       "judge":      {"backend": "ollama", "model": "cad_llm"},
+      "cad_check":  {"backend": "ollama", "model": "cad_llm"},
       "builder":    {"backend": "ollama", "model": "cad_llm"},
       "setup":      {"backend": "ollama", "model": "cad_llm"}
     }
+  },
+  "local_power": {
+    "_note": "What the dashboard (live_view.py, via local_cost.py) uses to put a dollar figure on the local model. An estimate for comparison only: nothing is limited on it. Energy = the model's GPU time (ledger gpu_s) x (gpu_watts + host_watts). gpu_watts: the card's draw while the model generates; 350 is the RTX 3090's board power, an upper figure, so compare it with the live GPU power on the dashboard and lower it to what you see. host_watts: the rest of the PC (CPU, board, fans) while the model runs. usd_per_kwh: your electricity price (New Jersey residential is about 0.20 to 0.25 in 2026; use your bill). compare_models: cloud models whose list price for the same input and output tokens is shown next to the power cost; each needs an entry in prices_usd_per_mtok.",
+    "gpu_watts": 350,
+    "host_watts": 100,
+    "usd_per_kwh": 0.23,
+    "compare_models": ["claude-haiku-5-5", "claude-sonnet-5-5"]
   },
   "prices_usd_per_mtok": {
     "_checked": "2026-12-05, platform.claude.com/docs/en/about-claude/pricing",

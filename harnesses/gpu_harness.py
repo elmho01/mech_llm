@@ -4,8 +4,11 @@ is built on the CPU and solved by conjugate gradients on the GPU. Run by gpu_sol
 the python that has torch and torch-fem.
 
 Arguments: job.inp, output .npz, number of CPU threads.
+
+The last printed line reports the solve's GPU time (gpu_solve_s): the time spent inside torch-fem's linear
+solver (moving the system to the card and the CG iterations), not the assembly on the CPU or starting torch.
 """
-import json, sys
+import json, sys, time
 
 import numpy as np
 
@@ -86,6 +89,30 @@ def nodal_stress(ip_stress, conn, ipoints, n_nodes):
     return total / np.bincount(nodes, minlength=n_nodes)[:, None]
 
 
+def time_linear_solves(torch):
+    """Wrap torch-fem's sparse_solve (torch-fem 0.15: every linear solve of Solid.solve goes through it, looked up
+    by name in torchfem.sparse) so each call's time is added to the returned list. The GPU is synchronised
+    before and after, so the time is the card's work, not only the launch of it. Returns None when this
+    torch-fem has no sparse_solve; gpu_solver then charges the subprocess's wall time instead."""
+    import torchfem.sparse as sparse
+    original = getattr(sparse, "sparse_solve", None)
+    if original is None:
+        return None
+    spent = []
+
+    def timed(*args, **kwargs):
+        torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        try:
+            return original(*args, **kwargs)
+        finally:
+            torch.cuda.synchronize()
+            spent.append(time.perf_counter() - t0)
+
+    sparse.sparse_solve = timed
+    return spent
+
+
 def main():
     inp, out, threads = sys.argv[1], sys.argv[2], int(sys.argv[3])
 
@@ -97,6 +124,7 @@ def main():
 
     if not torch.cuda.is_available():
         raise RuntimeError("no CUDA GPU")
+    solves = time_linear_solves(torch)
     d = read_deck(inp)
     model = Solid(torch.from_numpy(d["xyz"]), torch.from_numpy(d["conn"]),
                   IsotropicElasticity3D(d["E"], d["nu"]))
@@ -114,7 +142,9 @@ def main():
              node_ids=d["ids"], node_stress=nodal_stress(six, d["conn"], ipoints, len(d["ids"])))
 
     # The LAST printed line is the report that run_gpu() reads back.
-    print(json.dumps({"peak_gpu_mb": round(torch.cuda.max_memory_allocated() / 2**20)}))
+    # gpu_solve_s None (no timed solve): gpu_solver falls back to the wall time
+    print(json.dumps({"peak_gpu_mb": round(torch.cuda.max_memory_allocated() / 2**20),
+                      "gpu_solve_s": round(sum(solves), 3) if solves else None}))
 
 
 if __name__ == "__main__":
