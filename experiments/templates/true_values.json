@@ -1,0 +1,126 @@
+{
+ "_how_to_fill": [
+  "Copy this file to ../answers/true_values.json and fill in every value from the full wording of each test.",
+  "envelope_mm: the three size limits in mm, any order. load_n: size of the force in N.",
+  "material: one of steel_generic, aluminum_6061, stainless_304, titanium_6al4v, copper_c11000, brass_c36000, wood_oak, wood_maple, wood_douglas_fir, wood_pine.",
+  "priority: mass or stiffness.",
+  "replies: what the user would say if asked, in plain words. envelope: the sizes with which is height, width and depth. load: the size, direction and where it acts. interfaces: how it is held, with hole sizes and positions.",
+  "test8 and test9 need no values."
+ ],
+ "test1": {
+  "envelope_mm": [
+   0,
+   0,
+   0
+  ],
+  "load_n": 0,
+  "material": "",
+  "max_disp_mm": 0,
+  "max_mass_g": 0,
+  "min_safety_factor": 0,
+  "priority": "",
+  "replies": {
+   "envelope": "",
+   "load": "",
+   "interfaces": ""
+  }
+ },
+ "test2": {
+  "envelope_mm": [
+   0,
+   0,
+   0
+  ],
+  "load_n": 0,
+  "material": "",
+  "max_disp_mm": 0,
+  "max_mass_g": 0,
+  "min_safety_factor": 0,
+  "priority": "",
+  "replies": {
+   "envelope": "",
+   "load": "",
+   "interfaces": ""
+  }
+ },
+ "test3": {
+  "envelope_mm": [
+   0,
+   0,
+   0
+  ],
+  "load_n": 0,
+  "material": "",
+  "max_disp_mm": 0,
+  "max_mass_g": 0,
+  "min_safety_factor": 0,
+  "priority": "",
+  "replies": {
+   "envelope": "",
+   "load": "",
+   "interfaces": ""
+  }
+ },
+ "test4": {
+  "envelope_mm": [
+   0,
+   0,
+   0
+  ],
+  "load_n": 0,
+  "material": "",
+  "max_disp_mm": 0,
+  "max_mass_g": 0,
+  "min_safety_factor": 0,
+  "priority": "",
+  "replies": {
+   "envelope": "",
+   "load": "",
+   "interfaces": ""
+  }
+ },
+ "test5": {
+  "envelope_mm": [
+   0,
+   0,
+   0
+  ],
+  "load_n": 0,
+  "material": "",
+  "max_disp_mm": 0,
+  "max_mass_g": 0,
+  "min_safety_factor": 0,
+  "priority": "",
+  "replies": {
+   "envelope": "",
+   "load": "",
+   "interfaces": ""
+  }
+ },
+ "test6": {
+  "envelope_mm": [
+   0,
+   0,
+   0
+  ],
+  "load_n": 0,
+  "material": "",
+  "max_disp_mm": 0,
+  "max_mass_g": 0,
+  "min_safety_factor": 0,
+  "priority": ""
+ },
+ "test7": {
+  "envelope_mm": [
+   0,
+   0,
+   0
+  ],
+  "load_n": 0,
+  "material": "",
+  "max_disp_mm": 0,
+  "max_mass_g": 0,
+  "min_safety_factor": 0,
+  "priority": ""
+ }
+}

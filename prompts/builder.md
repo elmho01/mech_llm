@@ -64,6 +64,18 @@ Here is your previous design:
 {why}
 Make the part lighter while it still does its job: less material, fewer or slimmer members, pockets or slots where the load allows. Return the complete corrected script in a single python code block, following the original rules.
 
+=== rerun_out_of_bounds ===
+Here is your previous design:
+```python
+{script}
+```
+{why}
+Change the geometry so that every piece stays inside the envelope and nothing is inside a keep-out box, while the part still does its job. Return the complete corrected script in a single python code block, following the original rules.
+
+=== rerun_earlier_instructions ===
+This design was also written to the instructions below. Keep following them. Any script they mention is left out: work from the one further down.
+{instructions}
+
 === rerun_reply_cut_off ===
 Your previous reply was cut off before the script was complete. Write a shorter, simpler script. Return the complete script in a single python code block, following the original rules.
 
@@ -83,6 +95,14 @@ Here is your previous design:
 It built a valid solid, but a reviewer who looked at pictures of it found problems:
 {problems}
 {advice}Change the geometry to fix them. Return the complete corrected script in a single python code block, following the original rules.
+
+=== rebuild_earlier_instructions ===
+This design was also written to the instructions below. Keep following them while you fix what the reviewer found. Any script they mention is left out: work from the one further down.
+{instructions}
+
+=== rebuild_over_mass ===
+Your last attempt at this fix was rejected. {why}
+Fix the problems without adding that much material: keep walls, pockets and openings unless a finding requires otherwise.
 
 === reviewer_advice_line ===
 The reviewer's advice: {hint}

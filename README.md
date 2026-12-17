@@ -2,7 +2,7 @@
 
 Start with [OVERVIEW.md](OVERVIEW.md): the flow, which file does what, and where the costs are.
 
-Describe a mechanical part in plain language. A cloud model turns the request into criteria and a few design ideas, a local model writes a CadQuery script for each, and the code builds and checks the geometry, picks the support and load faces, meshes the part and runs a linear static analysis. AuCaM schedules the work as a campaign of `design`, `setup` and `solve` stages, and a controller decides what follows each stage.
+Describe a mechanical part in plain language. A cloud model turns the request into criteria and a few design ideas, a local model writes a CadQuery script for each, and the code builds and checks the geometry, picks the support and load faces, meshes the part and runs a linear static analysis. AuCaM schedules the work as a campaign of `design`, `setup` and `solve` stages, runs every model call as a workflow of its own, and keeps the budget; a controller decides what follows each stage.
 
 ```
 request ─► planner ─► criteria + N designs
@@ -10,7 +10,7 @@ request ─► planner ─► criteria + N designs
           per design:  design ─► setup ─► solve
                           │        │        │
                        Builder   setup    mesh (Gmsh), input deck,
-                       + CAD     agent    solve (torch-fem GPU or CalculiX),
+                       + CAD     agent    solve (torch-fem, on the CPU),
                        gate      picks    metrics
                                  faces
                           │
@@ -29,8 +29,6 @@ Run every command from the repository root. Output paths such as `runs/` are rel
 python3 -m venv cad-env
 source cad-env/bin/activate
 pip install cadquery gmsh numpy openai anthropic httpx matplotlib pydantic
-
-sudo apt install calculix-ccx             # provides the `ccx` command
 ```
 
 You also need the `aucam` package (AuCaM and `radical.asyncflow`) in the same environment.
@@ -43,14 +41,14 @@ You also need the `aucam` package (AuCaM and `radical.asyncflow`) in the same en
   ```
 
 - **Cloud models.** The planner and the controller call Anthropic: set `ANTHROPIC_API_KEY`. Which role uses which model is in `settings/llm_config.json`. Choose the placement with `--profile` or `MECH_LLM_PROFILE` (`hybrid`, `all_cloud` or `all_local`).
-- **GPU solves (optional).** A solve runs on the GPU with torch-fem when the card has room, otherwise on the CPU with CalculiX (`gpu_policy.py`). Install torch-fem in a separate environment:
+- **Solver (required).** Solves run with torch-fem, in its own environment:
 
   ```bash
   python3 -m venv ~/tfem-env
   ~/tfem-env/bin/pip install torch torch-fem numpy
   ```
 
-  `python gpu_solver.py` prints the GPU reading the scheduler uses. `MECH_LLM_GPU_SOLVE=0` sends every solve to CalculiX; `MECH_LLM_GPU_PYTHON` points to the GPU environment's python if it is somewhere else.
+  Every solve runs on the CPU with 4 threads (multigrid-preconditioned conjugate gradient), which was faster than the GPU's Jacobi solve on the meshes measured. `settings/checks.json` `gpu.solve_on_gpu` (or `MECH_LLM_GPU_SOLVE=1`) lets solves use the card again when it has room; `python -m stages.gpu_solver` prints the GPU reading the scheduler then uses. `MECH_LLM_GPU_PYTHON` points to the solver environment's python if it is somewhere else.
 
 On a minimal Linux install, `import gmsh` can fail on a missing system library such as `libXft.so.2` (package `libxft2`).
 
@@ -71,24 +69,37 @@ python run_campaign.py --prompt                    # type or paste the request w
 
 The planner shows the criteria it settled on (a `*` marks values it assumed). Press Enter to launch, `q` to abort, or type a change and it plans again. Then the campaign runs, and the results, the cost and a flowchart are printed and saved.
 
+The live view does the same from the browser (see "Watching and running from the browser").
+
 | Option | Meaning |
 |---|---|
 | `--mode NAME` | Who controls the campaign: `static`, `rules`, `mixed` or `llm` (default `llm`), one column each in `settings/modes.csv` |
 | `-n N` | Designs to start with (default 4) |
 | `--yes` | Launch without asking for approval |
-| `--active` | Ask about every value the planner assumed |
+| `--active` | Any mode: the model asks the few questions that matter most, all answered in one reply. The replies set the criteria and are added to the request the planner reads |
+| `--answers PATH` | With `--active`: reuse the answers saved in this file, or ask and save them there |
 | `--goal N` | Stop early when N designs meet every limit (counted across rounds) |
 | `--rounds N` | The most rounds to run (default 3, `settings/value_table.json` `rounds.max_rounds`); 1 turns rounds off. `static` always runs one |
+| `--cad-review N` | Rebuilds the CAD picture review may ask for, 0 to 3 (0: no review; default 3). No effect in `static`; in `llm` the model may change it per design |
+| `--round-check N` | `llm` only: ask the model whether to end the round after every N failed designs (default 0: never) |
 | `--spending JSON` | Cap for all rounds together, for example `'{"usd": 0.05, "cpu_hours": 1, "gpu_hours": 1}'` (the default in `llm` and `mixed`, and in `rules` when it runs rounds) |
 | `--profile P` | Model placement: `hybrid`, `all_cloud`, `all_local` |
 | `--table PATH` | A value table other than `settings/value_table.json` |
 | `--workdir DIR` | Where the run is written (default `runs/campaigns/<timestamp>`) |
+| `--ui` | Set by the live view when it starts a campaign: questions are answered there, not in a terminal |
+| `--intake-only` | Only read the request into criteria, save them to `intake.json`, and stop |
+| `--plan-only` | Plan the designs, save `plan.json`, and stop |
+| `--from-plan PATH` | Start from the criteria and designs of a saved `plan.json`, with no planner call |
 
 In `llm` and `mixed` you can type a message to the cloud model while the campaign runs and press Enter.
 
 ### Ending a campaign or round
 
-Type `stop` (or `q`) and press Enter while a campaign runs, in any mode, or at the plan and design prompts between rounds, to end the run. A campaign or round also ends on the goal, the failure limit, a used-up budget or the model's decision. In each case nothing new starts, and stages still running get 60 s (`value_table.json` `rounds.stop_grace_s`). One that finishes in that time is kept. The others are then stopped, simulations included: their processes are killed and their local model calls cut off. A cloud call already sent is left to answer. Ctrl+C stops everything at once.
+Type `stop` (or `q`) and press Enter while a campaign runs, in any mode, or at the plan and design prompts between rounds, to end the run. A campaign or round also ends on the goal, the failure limit, a used-up budget or the model's decision. AuCaM itself ends a campaign whose spending passes a limit, with the same 60 s for what is running. In each case nothing new starts. When the goal is met, stages still running are stopped at once. Otherwise they get 60 s (`value_table.json` `rounds.stop_grace_s`), and one that finishes in that time is kept; the others are then stopped, simulations included. Stopping kills their processes and cuts off their local model calls. A cloud call already sent is left to answer. Ctrl+C stops everything at once.
+
+Type `pause` (or press Pause in the live view) to hold the campaign: stages already running finish, their follow-ups are queued, and nothing new starts until you type `resume`. It applies to later rounds too. A failure that lands while paused is still decided, which can cost a model call.
+
+The live view's last tile of each design says who ended it (LLM, rules, code, you or AuCaM) and why; the run folder has the same in `<design>/ended.json`.
 
 ### Rounds
 
@@ -115,11 +126,11 @@ Defaults can only change between rounds, so not in a single-round run, and not o
 | Mode | Who decides what follows a stage |
 |---|---|
 | `static` | Nobody: fixed settings, no rerun, no cancel |
-| `rules` | Code: reruns with a hint inside a cap, and stops on a repeated failure |
+| `rules` | Code: reruns with a hint inside a cap, and stops on a repeated failure. The cloud model still writes the designs' briefs, reviews the CAD pictures and works between rounds |
 | `llm` | The cloud model with full control: every decision, the first-launch settings, which launch starts when, GPU failures; no rerun, refine or fix caps |
 | `mixed` | The cloud model, at every failure and every solve, inside the value table's caps; code starts the launches and handles GPU failures; the rules answer when the model cannot |
 
-`static` and `rules` are the baselines. `llm` and `mixed` need a spending budget, because they end when enough designs meet every limit or compute runs out.
+`static` and `rules` are the baselines. Neither has a cloud controller; `static` also has no CAD picture review, so it differs from `rules` by more than who decides. In every mode a design that leaves the envelope or has material inside a keep-out box fails (`out_of_bounds`) and is not simulated. `llm` and `mixed` need a spending budget, because they end when enough designs meet every limit or compute runs out.
 
 The modes are the columns of `settings/modes.csv`, and each row is one rule: who decides after a failure and after a solve, which caps apply, who starts the launches, which controller prompt is used. `mixed` is the model inside the value table's caps, with code starting the launches; `llm` is the model with full control (it also starts every launch, and the caps are lifted). `settings/modes.md` explains each rule. A new mode is a new column: `--mode my_mode`.
 
@@ -137,67 +148,70 @@ The modes are the columns of `settings/modes.csv`, and each row is one rule: who
 | `<design_id>/result.json` | The design's final result |
 | `flowchart.svg` | The run as a picture |
 
-The cost of every model call, tool step and process goes to `runs/ledger.jsonl`. CPU time is measured per process, GPU time is the local model's compute time (Ollama) and the GPU solve's time in torch-fem's linear solver, and each launch reports its spend so far to AuCaM every 2 s while it runs (`meter.py`).
+At the top of `<timestamp>/`: `ledger.csv` (AuCaM's ledger, one row per stage), `budget.json` (AuCaM's limits, totals and what it holds for running work), `console.txt`, `inbox.jsonl` (what was typed in the live view) and `prompt.json` (the question waiting for an answer, while there is one).
 
-Local tokens are tracked, never limited. `live_view.py` shows a run's local tokens, the electricity they used (GPU compute time × the watts and $/kWh in `settings/llm_config.json` `local_power`) and what the same tokens would cost on the cloud API. `python local_cost.py RUN_FOLDER` prints the same numbers.
+### Budget and ledger
 
-### Watching a run
+A session is one AuCaM campaign: planning, every round and the evolution agent between rounds. AuCaM is the only budget tracker and its ledger the only ledger. The limits of `--spending` are that campaign's spending, fixed when it starts, so they cannot be raised between rounds. Every model call runs as its own `local_call` or `cloud_call` workflow (`calls.py`), and each workflow, call or stage, reports its spend so far every 2 s while it runs (`meter.py`). `ledger.py` files what AuCaM charged into one row per stage of a design (and one each for planning, the controller and the evolution agent of a round). A stage's GPU-hour limit for design or setup is shared by its local calls. Stages claim no GPU; the call workflows do. A call AuCaM will not start because the budget has no room for it ends the launch that asked for it as cancelled. A round's share of the budget is kept by `session.py` against AuCaM's totals.
+
+Local tokens are tracked, never limited. `python -m core.local_cost RUN_FOLDER` prints a run's local tokens, the electricity they used (GPU compute time × the watts and $/kWh in `settings/llm_config.json` `local_power`) and what the same tokens would cost on the cloud API.
+
+### Watching and running from the browser
 
 ```bash
-python live_view.py                    # a live board in the browser at http://localhost:8765
-python run_flowchart.py [RUN_FOLDER]   # redraw the flowchart of a finished run
-python visualize.py RUN_FOLDER         # pictures of parts, supports and loads
+python -m ui.live_view                    # http://localhost:8765
+python -m ui.run_flowchart [RUN_FOLDER]   # redraw the flowchart of a finished run
+python -m ui.visualize RUN_FOLDER         # pictures of parts, supports and loads
 ```
+
+One box at the top holds the campaign: its status, the budget bars, the "New campaign" form, its console, the question it is waiting on and what you send it (answers, messages, stop). Below it are the board and the pictures. The ledger is not shown: it is in the run folder (`ledger.csv`) and printed in the terminal. It works next to the terminal: a campaign started in a terminal can be watched and answered from the page. Start `live_view.py` from the repository root, in the campaign's environment (with `ANTHROPIC_API_KEY` set), if you want to launch from it. A campaign it starts goes on if the page or `live_view.py` is closed, and waits at a question until you answer it there.
+
+Launching and sending work only on the default address (this machine). With `--host 0.0.0.0` other machines can watch but not act; to act from another machine, forward the port over SSH (`ssh -L 8765:localhost:8765 you@machine`).
+
+### Starting it from a phone
+
+`start_live_view.sh` starts the live view in the background, so a phone shortcut can run it over SSH:
+
+```bash
+bash ~/Rutgers/hpc/mech_llm/start_live_view.sh
+```
+
+An SSH command does not read your shell settings, so put the key in `~/.config/mech_llm.env` as `export ANTHROPIC_API_KEY=...` (readable by you only: `chmod 600`). What it prints goes to `runs/live_view.log`. To use the page on the phone, forward port 8765 to `localhost:8765` with an SSH app and open `http://localhost:8765`.
+
+## The full record of a run
+
+`<run folder>/trace.jsonl` has one JSON object per line, in order: the settings the run began with, the request, every model call (full messages and raw reply, or the error; pictures as a hash), every question and answer, every stage launch with its hint and settings, the CAD, setup and mesh checks, and the choices code makes on its own (goal checks, which result a design keeps, round end). `events.txt` and `decisions.txt` stay the readable logs; `decisions.txt` also gets the check results of each finished stage. The file holds your request and every prompt, so treat it like the run folder itself.
 
 ## Files
 
+Run `run_campaign.py` from the top folder. The browser page and the viewers run from there too, as `python -m ui.live_view`.
+
 ```
-OVERVIEW.md              the map: the flow, what to read first, where to change things
-prompts/                 what each model is told, one file per model
-settings/                every number, threshold, mode rule and model choice
-prompt_files.py          loads prompts/
-checks.py                loads settings/checks.json
-failure_rules.py         what the rules do after a failed stage
-run_campaign.py          the command: request in, campaign out
-planner.py               request -> criteria -> designs (the planner agent)
-session.py               the rounds of one request: budget per round, your feedback, approvals, what starts the next round
-evolution.py             the evolution agent: reviews a round, writes feedback, proposes changes to the criteria
-defaults.py              the default values that may be changed with your approval, and the checks on a new one
-exec_campaign.py         the AuCaM side: workflows, campaign spec, run_campaign()
-campaign_controller.py   the controller: what to launch first and what follows each stage
-mode_rules.py            reads and checks the mode table (settings/modes.csv)
-controller_calls.py      how the controller calls the cloud model (guards, calls in flight, one log row per answer)
-budget.py                the cost cap: default limits, what a campaign has spent, whether there is room for more
-value_table.py           loads and checks settings/value_table.json
-campaign_log.py          the plain-language log lines
-controller_llm.py        what the cloud controller reads and may do (snapshot, actions, validation)
-controller_prompts.py    joins the controller's prompts from prompts/controller.md and scheduler.md
-gpu_policy.py            scheduling policies: which queued launch starts next, GPU or CPU
-stages.py                the design, setup and solve stages as plain functions
-stage_schemas.py         run settings and the stage record
-schemas.py               job spec, result record and metrics
-scoring.py               limits, Pareto ranking and scores
-repair_loop.py           one design: the Builder writes a script, the CAD gate checks it, repair on failure
-builder_llm.py           loads the Builder's system prompt from prompts/builder.md
-cad_tool.py              build a CadQuery script and gate the shape
-faces.py                 face table of a STEP file
-setup_agent.py           the setup agent: picks support and load faces, code checks the pick
-sim_job.py               one simulation: mesh, input deck, solve, metrics (and the materials)
-mesh_tool.py             meshing and the mesh gate
-inp_writer.py            CalculiX input deck
-solver.py                CalculiX runner
-gpu_solver.py            torch-fem GPU solve
-results.py               result parsing and metrics
-llm.py                   the one LLM client
-ledger.py                cost ledger
-meter.py                 a running launch's spend so far, reported to AuCaM while it runs
-local_cost.py            local tokens priced two ways: electricity, and the API price of the same tokens
-runner.py                runs subprocesses (and the scripts in harnesses/), booking their measured CPU time
-harnesses/               the subprocess scripts (CAD, faces, mesh, input deck, GPU, pictures)
-pipeline.py              run_job(): one job spec to one result record, without AuCaM
-live_view.py, run_flowchart.py, visualize.py, resource_monitor.py   optional viewers
-Modelfile                Ollama model definition
-runs/                    output (git-ignored)
+run_campaign.py            the command: request in, campaign out
+OVERVIEW.md                the map: the flow, what to read first, where to change things
+campaign/                  one campaign: AuCaM, its budget and ledger, the rounds
+  session.py, live_campaign.py, exec_campaign.py, calls.py, budget.py, ledger.py
+controller/                what follows each stage, and what starts next
+  campaign_controller.py, controller_llm.py, controller_calls.py, controller_prompts.py,
+  failure_rules.py, mode_rules.py, gpu_policy.py, campaign_log.py
+agents/                    the model-driven agents
+  planner.py, repair_loop.py, setup_agent.py, cad_review.py, cad_check.py, evolution.py
+stages/                    design, setup and solve
+  launch.py, sim_job.py, mesh_tool.py, tools.py, gpu_solver.py, results.py, pipeline.py,
+  stage_schemas.py
+ui/                        the browser page and the pictures
+  live_view.py, live_control.py, run_flowchart.py, visualize.py
+core/                      shared by all of the above
+  llm.py, runner.py, meter.py, stopper.py, runlog.py, run_paths.py, schemas.py, scoring.py,
+  value_table.py, defaults.py, checks.py, prompt_files.py, local_cost.py
+bench/                     solve-speed measurements, run by hand
+  cpu_bench.py, gpu_bench.py
+harnesses/                 the subprocess scripts (CAD, faces, mesh, input deck, GPU, pictures)
+prompts/                   what each model is told, one file per model
+settings/                  every number, threshold, mode rule and model choice
+experiments/               the tests for the project objectives
+Modelfile                  Ollama model definition
+runs/                      output (git-ignored)
 ```
 
 ## Using the pieces on their own
@@ -212,9 +226,9 @@ result = cq.Workplane("XY").box(100, 10, 10, centered=(False, True, True))
 Then run:
 
 ```python
-from cad_tool import build
-from faces import describe_faces
-from sim_job import run_simulation
+from stages.tools import build
+from stages.tools import describe_faces
+from stages.sim_job import run_simulation
 
 cad = build("beam.py", "beam.step")
 
@@ -236,7 +250,7 @@ Results go to `beam_sim/`. The other entry points:
 | `repair_loop.run_design(brief, ...)` | A valid STEP file from a text brief, or a failed record |
 | `setup_agent.run_setup(job, step_path, cad_volume_mm3, ...)` | The model picks the faces; with `solve=True` it also simulates and repairs |
 | `pipeline.run_job(job, ...)` | One job spec to one result record: design, setup, simulate, retry |
-| `exec_campaign.run_campaign_sync(jobs, mode=...)` | A campaign over a list of job specs (what `run_campaign.py` calls) |
+| `exec_campaign.run_campaign_sync(jobs, mode=...)` | One round over a list of job specs, in an AuCaM campaign of its own |
 
 `run_simulation()` returns a record (also saved as `sim_record.json`) with `status`, `stage`, `error`, `inputs`, `faces`, `mesh`, `inp`, `solver_status`, `metrics`, `warnings` and `cost`. Bad inputs and stage failures come back as a `failed` record with a readable `error`, not as an exception.
 
@@ -261,7 +275,7 @@ Wood values are along the grain, and the analysis treats every material as the s
 
 ## Verification
 
-Cantilever from above (100 × 10 × 10 mm steel, 100 N at the tip), run with Python 3.13, CadQuery 2.8.0, Gmsh 4.15.2 and CalculiX 2.21:
+Cantilever from above (100 × 10 × 10 mm steel, 100 N at the tip), run with Python 3.13, CadQuery 2.8.0, Gmsh 4.15.2 and CalculiX 2.21 (the solver used at the time):
 
 | Fidelity | Elements | Max displacement (mm) | Peak von Mises (MPa) |
 |---|---|---|---|

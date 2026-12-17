@@ -1,0 +1,72 @@
+Test prompts. Copy this file to ../answers/prompts.txt (beside the mech_llm folder) and replace every <...>.
+Keep the "=== name ===" lines. Text above the first one is ignored.
+
+What the system can do: design ONE solid part and check it with ONE static analysis: some faces are held and one
+force acts. It reports deflection, safety factor and mass. It cannot test vibration, impact, fatigue, heat, torque,
+pressure, buckling or several load cases.
+
+test1 to test5: five different parts, each worded three ways. All three must describe the same part.
+  full     states everything: size limit, load and direction, mounting, material, deflection limit, mass limit,
+           safety factor, and whether low mass or stiffness matters more
+  partial  leaves some of those out
+  vague    a short everyday request: the kind of part and roughly what it holds
+test6, test7: testable but hard to meet (stated in full).
+test8, test9: need a test the system cannot run. Keep the material to the list in true_values.json.
+
+=== test1.full ===
+<write here>
+
+=== test1.partial ===
+<write here>
+
+=== test1.vague ===
+<write here>
+
+=== test2.full ===
+<write here>
+
+=== test2.partial ===
+<write here>
+
+=== test2.vague ===
+<write here>
+
+=== test3.full ===
+<write here>
+
+=== test3.partial ===
+<write here>
+
+=== test3.vague ===
+<write here>
+
+=== test4.full ===
+<write here>
+
+=== test4.partial ===
+<write here>
+
+=== test4.vague ===
+<write here>
+
+=== test5.full ===
+<write here>
+
+=== test5.partial ===
+<write here>
+
+=== test5.vague ===
+<write here>
+
+=== test6.demanding ===
+<write here>
+
+=== test7.demanding ===
+<write here>
+
+=== test8.untestable ===
+<write here>
+
+=== test9.untestable ===
+<write here>
+

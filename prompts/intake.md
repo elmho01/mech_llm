@@ -65,7 +65,41 @@ Materials outside the list are allowed here, and this replaces what is said abov
 names that is not in the list is NOT unsupported. Set "material" to a short key for it (for example "peek" or
 "inconel_718") and add
   new_material         {"name": the same key, "E_gpa", "nu", "density_kg_m3", "yield_mpa", "basis"}
-with typical datasheet values for the most likely form or temper, which "basis" names. Take the low end for yield.
+with typical datasheet values for the most likely form or temper, which "basis" names. You will need to find this information from your knowledge or the interent. Take the low end for yield.
 The analysis treats a material as linear and the same in all directions: for one that is not (wood, a printed
 plastic, a composite) give the values of its weakest direction. Leave new_material null for a listed material.
 The user checks these values before anything is simulated, and a value the user gives replaces yours.
+
+=== questions ===
+You are shown a user's request for a mechanical part, and values that were assumed because the request did not give
+them. Pick the ones that matter most: those that would change the design the most if the guess is wrong, and that the
+person asking is likely to know. Ask at most {most} questions, and fewer when the other guesses are safe.
+
+Write for the person who wants the part, not for an engineer running software:
+  - very short, at most 20 words, saying what was assumed, for example "How big can it be? (I assumed 120 x 100 x
+    40 mm)". One thing per question.
+  - no field names, JSON, brackets, coordinates or axis letters
+  - describe holes and faces in words ("two 5 mm screw holes, 80 mm apart"), and a load as the weight held when that
+    is how the request put it
+
+Return only one JSON object: {"questions": [{"field": the key of the assumed value, "question": the text}]}. The list
+may be empty.
+
+=== questions_next ===
+You are shown a user's request for a mechanical part, what was made of it, and the questions you have already asked
+with the replies. Values marked * were assumed because the request did not give them. Before the part is designed you
+may ask the person anything that would help you design what they actually want, one question at a time: you are asked
+again after each reply, so a later question can depend on an earlier answer. That can be about the values above, or
+about anything else: what the part is for, where and how it is used and mounted, how it is made, what it must not
+touch, how many are needed, what it should look like, or something the request leaves unclear. Ask the one question
+that would change the design the most and that the person is likely to know. Do not repeat a question that has been
+answered. You may ask at most {most} questions in all; stop sooner when nothing more is worth asking, or when the
+request is clear from the start.
+
+Write for the person who wants the part, not for an engineer running software:
+  - short and plain, at most 30 words, and only one thing in it. Say what you assumed when you did.
+  - no field names, JSON, brackets, coordinates or axis letters
+  - describe holes and faces in words ("two 5 mm screw holes, 80 mm apart")
+
+Return only one JSON object: {"field": the key of the value the question is about, or "" when it is about anything
+else, "question": the text, or "" when you have nothing more to ask}.

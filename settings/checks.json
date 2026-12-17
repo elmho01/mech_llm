@@ -10,10 +10,16 @@
     "far_factor": 2.5
   },
 
+  "fit": {
+    "_note": "Envelope and keep-out check on every new design (agents/cad_check.py measure_fit). A design that fails it is not set up or simulated. envelope_tol_mm: how far the part may reach past the envelope. keep_out_tol_mm3: how much material may lie inside a keep-out box (touching a box is 0).",
+    "envelope_tol_mm": 0.1,
+    "keep_out_tol_mm3": 1.0
+  },
+
   "mesh": {
     "_note": "element_order_by_fidelity: how many elements fit across the shortest edge. node_budget: about how many nodes the whole part may come to (null: no budget). short_edge_mm: the edge length the too-fine message asks the designer to stay above.",
     "element_order_by_fidelity": {"coarse": 2, "medium": 3, "fine": 4},
-    "node_budget": {"coarse": 400000, "medium": 800000, "fine": 1600000},
+    "node_budget": {"coarse": 150000, "medium": 800000, "fine": 1600000},
     "short_edge_mm": 2.0
   },
 
@@ -57,10 +63,11 @@
   },
 
   "gpu": {
-    "_note": "unmeshed_mb: GPU memory assumed for a solve not meshed yet. model_mb: kept free for the local model. cpu_max_nodes: a larger mesh is never solved on the CPU.",
+    "_note": "solve_on_gpu: false sends every solve to the CPU (solver_threads threads each, 4 in the value table), whatever its size; true lets a solve use the card when it has room. The environment variable MECH_LLM_GPU_SOLVE (0 or 1) overrides it. The other entries apply only when solves may use the card. unmeshed_mb: GPU memory assumed for a solve not meshed yet. model_mb: kept free for the local model. cpu_max_nodes: a larger mesh waits for the GPU and is not solved on the CPU. Kept above the coarse node_budget, which a mesh can overshoot.",
+    "solve_on_gpu": false,
     "unmeshed_mb": 1000,
     "model_mb": 21000,
-    "cpu_max_nodes": 150000
+    "cpu_max_nodes": 200000
   },
 
   "budget": {

@@ -1,12 +1,13 @@
 # harnesses/gpu_harness.py
-"""Linear static solve of a deck written by inp_harness.py, using torch-fem: the stiffness matrix
-is built on the CPU and solved by conjugate gradients on the GPU. Run by gpu_solver.run_gpu() with
-the python that has torch and torch-fem.
+"""Linear static solve of a deck written by inp_harness.py, using torch-fem: the stiffness matrix is built on the
+CPU and solved by conjugate gradients on the GPU (Jacobi preconditioner), or on the CPU with several threads and a
+multigrid preconditioner (torch-fem's "amg", built with pyamg). Run by gpu_solver with the python that has torch
+and torch-fem.
 
-Arguments: job.inp, output .npz, number of CPU threads.
+Arguments: job.inp, output .npz, number of CPU threads, device (cuda or cpu; cuda when left out).
 
-The last printed line reports the solve's GPU time (gpu_solve_s): the time spent inside torch-fem's linear
-solver (moving the system to the card and the CG iterations), not the assembly on the CPU or starting torch.
+The last printed line reports the GPU time (gpu_solve_s): the time spent inside torch-fem's linear solver on the
+card (moving the system to it and the CG iterations), not the assembly on the CPU or starting torch. 0 on the CPU.
 """
 import json, sys, time
 
@@ -115,6 +116,7 @@ def time_linear_solves(torch):
 
 def main():
     inp, out, threads = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    device = sys.argv[4] if len(sys.argv) > 4 else "cuda"
 
     import torch
     torch.set_default_dtype(torch.float64)
@@ -122,16 +124,16 @@ def main():
     from torchfem import Solid
     from torchfem.materials import IsotropicElasticity3D
 
-    if not torch.cuda.is_available():
+    if device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("no CUDA GPU")
-    solves = time_linear_solves(torch)
+    solves = time_linear_solves(torch) if device == "cuda" else None
     d = read_deck(inp)
     model = Solid(torch.from_numpy(d["xyz"]), torch.from_numpy(d["conn"]),
                   IsotropicElasticity3D(d["E"], d["nu"]))
     model.forces = torch.from_numpy(d["forces"])
     model.constraints = torch.from_numpy(d["fixed"])
-    u, f, stress, _, _ = model.solve(method="cg", preconditioner="jacobi", stol=CG_TOL,
-                                     device="cuda", aggregate_integration_points=False)
+    u, f, stress, _, _ = model.solve(method="cg", preconditioner="jacobi" if device == "cuda" else "amg",
+                                     stol=CG_TOL, device=device, aggregate_integration_points=False)
 
     u = u.cpu().numpy()
     reaction = (f.cpu().numpy() * d["fixed"]).sum(axis=0)
@@ -143,8 +145,11 @@ def main():
 
     # The LAST printed line is the report that run_gpu() reads back.
     # gpu_solve_s None (no timed solve): gpu_solver falls back to the wall time
-    print(json.dumps({"peak_gpu_mb": round(torch.cuda.max_memory_allocated() / 2**20),
-                      "gpu_solve_s": round(sum(solves), 3) if solves else None}))
+    if device == "cuda":
+        print(json.dumps({"peak_gpu_mb": round(torch.cuda.max_memory_allocated() / 2**20),
+                          "gpu_solve_s": round(sum(solves), 3) if solves else None}))
+    else:
+        print(json.dumps({"peak_gpu_mb": 0, "gpu_solve_s": 0.0}))
 
 
 if __name__ == "__main__":

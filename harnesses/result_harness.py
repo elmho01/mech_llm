@@ -2,7 +2,7 @@
 """Draws one simulation's results on the deformed part: von Mises stress and deflection. Used by live_view.py.
 
 Argument: a JSON file holding folder (a solve's folder), out_path and title.
-Reads job.inp, job.nodes.npz, sim_record.json, and job.gpu.npz (GPU solve) or job.dat and job.frd (CalculiX).
+Reads job.inp, job.nodes.npz, sim_record.json and job.solve.npz (job.gpu.npz in runs made before 2026-12-13).
 """
 import json, os, pathlib, sys
 
@@ -13,8 +13,8 @@ from matplotlib.colors import ListedColormap, Normalize
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
-sys.path.append(str(pathlib.Path(__file__).resolve().parent.parent))
-from results import parse_dat, parse_frd_stress, von_mises
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+from stages.results import von_mises
 
 TET_FACES = [[0, 1, 2], [0, 3, 1], [1, 3, 2], [2, 3, 0]]       # corners only
 LIGHT = np.array([0.4, -0.6, 0.7]) / np.linalg.norm([0.4, -0.6, 0.7])
@@ -42,18 +42,13 @@ def surface(conn):
     return faces[first[count == 1]]
 
 
-def fields(folder, solver, size):
+def fields(folder, size):
     """Displacement (size x 3) and von Mises stress (size), indexed by node id."""
     u, stress = np.zeros((size, 3)), np.zeros(size)
-    if solver == "CalculiX":
-        rows = parse_dat(folder / "job.dat")[("displacements", "NALL")]
-        u[rows[:, 0].astype(int)] = rows[:, 1:4]
-        ids, six = parse_frd_stress(folder / "job.frd")
-        stress[ids] = von_mises(six)
-    else:
-        with np.load(folder / "job.gpu.npz") as d:
-            u[d["node_ids"]] = d["u"]
-            stress[d["node_ids"]] = von_mises(d["node_stress"])
+    path = folder / "job.solve.npz"
+    with np.load(path if path.is_file() else folder / "job.gpu.npz") as d:
+        u[d["node_ids"]] = d["u"]
+        stress[d["node_ids"]] = von_mises(d["node_stress"])
     return u, stress
 
 
@@ -95,7 +90,7 @@ def main(spec):
     size = int(ids.max()) + 1
     points = np.zeros((size, 3))
     points[ids] = xyz
-    u, stress = fields(folder, record.get("solver"), size)
+    u, stress = fields(folder, size)
     moved = np.linalg.norm(u, axis=1)
 
     tris = surface(conn)

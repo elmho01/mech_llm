@@ -3,6 +3,8 @@
 Argument: a JSON file with step_path, out_dir, views, envelope and keep_out.
         Writes <out_dir>/<view>.png for each view in views (iso, side, top, end) and prints
         {"images": {view: path}, "bbox": {"lo": [x, y, z], "hi": [x, y, z]}}.
+        With "task": "fit" it draws nothing and prints {"bbox": {...}, "keep_out_mm3": [...]}: the exact solid's
+        bounding box and how much of the solid lies inside each keep-out box.
         The three flat views are drawn to scale with mm ticks, the allowed envelope as a green dashed box
         and each keep-out region in red, so a model looking at them has something to measure against.
 
@@ -144,6 +146,22 @@ def iso(fig, tris, lo, hi, env, keeps):
     fig.subplots_adjust(left=0, right=1, bottom=0.08, top=0.9)
 
 
+def fit(spec):
+    """The bounding box of the solid and the volume of it inside each keep-out box (mm3). Touching a box is 0."""
+    import cadquery as cq
+    shape = cq.importers.importStep(spec["step_path"]).val()
+    bb = shape.BoundingBox()
+    inside = []
+    for k in spec.get("keep_out") or []:
+        (x0, x1), (y0, y1), (z0, z1) = (sorted(k[a]) for a in AXES)
+        if min(x1 - x0, y1 - y0, z1 - z0) <= 0:          # a flat box holds no volume
+            inside.append(0.0)
+            continue
+        box = cq.Solid.makeBox(x1 - x0, y1 - y0, z1 - z0, pnt=cq.Vector(x0, y0, z0))
+        inside.append(shape.intersect(box).Volume())
+    return {"bbox": {"lo": [bb.xmin, bb.ymin, bb.zmin], "hi": [bb.xmax, bb.ymax, bb.zmax]}, "keep_out_mm3": inside}
+
+
 def render(spec):
     from matplotlib.figure import Figure
     tris, lo, hi = triangles(spec["step_path"])
@@ -163,4 +181,4 @@ def render(spec):
 
 with open(sys.argv[1]) as f:
     _spec = json.load(f)
-print(json.dumps(render(_spec)))
+print(json.dumps(fit(_spec) if _spec.get("task") == "fit" else render(_spec)))
