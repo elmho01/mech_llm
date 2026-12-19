@@ -429,20 +429,20 @@ def o2b():
     batch = []
     for folder in finished("o2b/*"):
         part, repeat = folder.name.split(".")
-        batch.append({"case": part, "repeat": repeat, "arm": "one batch of 12", **campaign_row(folder, part)})
+        batch.append({"case": part, "repeat": repeat, "arm": "one batch of 8", **campaign_row(folder, part)})
     have = {(r["case"], r["repeat"]) for r in batch}
-    rounds = [{**{k: v for k, v in r.items() if k != "mode"}, "arm": "3 rounds of 4"} for r in o2a_rows()
+    rounds = [{**{k: v for k, v in r.items() if k != "mode"}, "arm": "2 rounds of 4"} for r in o2a_rows()
               if r["mode"] == "rules" and (r["case"], r["repeat"]) in have]
     rows = sorted(rounds + batch, key=lambda r: (r["case"], r["repeat"], r["arm"]))
     table("o2b_runs", rows, show=False)
-    table("o2b_summary", group_summary(rows, "arm", ["3 rounds of 4", "one batch of 12"]))
+    table("o2b_summary", group_summary(rows, "arm", ["2 rounds of 4", "one batch of 8"]))
     if not rows:
         return
     cases = sorted({r["case"] for r in rows})
     figure, axes = plt.subplots(1, 3, figsize=(13, 4))
     for ax, (key, title) in zip(axes, [("valid", "valid designs"), ("best_score", "best score"),
                                        ("usd_total", "cost, $")]):
-        for shift, arm, color in ((-0.2, "3 rounds of 4", "#0072B2"), (0.2, "one batch of 12", "#D55E00")):
+        for shift, arm, color in ((-0.2, "2 rounds of 4", "#0072B2"), (0.2, "one batch of 8", "#D55E00")):
             heights = [mean([r[key] for r in rows if r["case"] == c and r["arm"] == arm]) or 0 for c in cases]
             ax.bar([i + shift for i in range(len(cases))], heights, 0.4, label=arm, color=color)
         ax.set_xticks(range(len(cases)), cases)
