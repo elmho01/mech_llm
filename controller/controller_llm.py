@@ -569,7 +569,7 @@ def build_snapshot(*, kind, focus, rows, limits, objectives, tbounds, goal_k, bu
             continue
         line = {"design": e.design_id, "fidelity": e.fidelity}
         line.update({m: metrics[e.design_id].get(m) for m in shown})
-        line.update(feasible=e.feasible, violation=e.violation, front=e.front, tchebycheff=e.tchebycheff, rank=e.rank)
+        line.update(feasible=e.feasible, violation=e.violation, score=_round(e.score, 4), front=e.front, rank=e.rank)
         scores.append(line)
     designs = [{"design": r["design_id"], "state": r["state"], "fidelity": r.get("fidelity"),
                 "parent": r.get("parent"), "discarded": r.get("discarded", False),
@@ -580,7 +580,7 @@ def build_snapshot(*, kind, focus, rows, limits, objectives, tbounds, goal_k, bu
     snap = {"decision_point": kind, "brief": brief,
             "goal": {"feasible_designs_needed": goal_k, "feasible_now": feasible_now},
             "budget": budget, "resources": resources, "focus": focus, "designs": designs, "scores": scores,
-            "ideal_used": ranking.ideal, "nadir_used": ranking.nadir, "legal": legal, "setting_bounds": bounds}
+            "legal": legal, "setting_bounds": bounds}
     fixes = fix_candidates(rows, limits, ranking, legal)
     if fixes:
         snap["fix_candidates"] = fixes

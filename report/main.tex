@@ -1,0 +1,80 @@
+\documentclass[conference,compsoc]{IEEEtran}
+\usepackage[style=ieee]{biblatex}
+\addbibresource{references.bib}
+
+\usepackage{algpseudocode}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{subcaption}
+\usepackage{hyperref}
+\usepackage{cleveref}
+\crefname{figure}{Fig.}{Figs.}
+\crefname{table}{Table}{Tables}
+\usepackage{tabularx}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{shapes.geometric, arrows.meta, positioning}
+\usepackage{algorithm}
+
+\tikzset{
+    stage/.style={rectangle, rounded corners, draw, minimum width=2cm, minimum height=1cm, align=center},
+    arrow/.style={->, >=Stealth, thick}
+}
+
+\lstdefinestyle{plan}{
+  basicstyle=\ttfamily\scriptsize,
+  breaklines=true,
+  breakatwhitespace=true,
+  breakindent=0pt,
+  columns=fullflexible,
+  keepspaces=true,
+  frame=single,
+  rulecolor=\color{black!40},
+  xleftmargin=0pt,
+  aboveskip=4pt,
+  belowskip=4pt
+}
+
+% graphicx is already loaded by another package, so no options here (an option caused "Option clash")
+\usepackage{graphicx}
+\graphicspath{{./graphics/}}
+
+% ---------- Handy macros ----------
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+\newcommand{\TODO}{\textcolor{red}{TODO:}\ }
+\newcommand{\aucam}{AuCaM}
+
+\begin{document}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\title{Title of the Report}
+
+\author{
+  \IEEEauthorblockN{Ahmed Fouad}
+  \IEEEauthorblockA{\textit{Electrical and Computer Engineering}\\
+    \textit{Rutgers University}\\
+    New Brunswick, NJ, USA\\
+    af897@scarletmail.rutgers.edu}
+}
+
+\maketitle
+
+% ─────────────────────────────────────────────────────────────────────────────
+\begin{abstract}
+\todo{Write last, 150--200 words: (1) problem, (2) approach, (3) what was tested, (4) headline results, (5) takeaway.}
+\end{abstract}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\input{sections/introduction}
+\input{sections/related_work}
+\input{sections/system_design}
+\input{sections/experiments}
+\input{sections/results}
+\input{sections/conclusion}
+
+% ─────────────────────────────────────────────────────────────────────────────
+\printbibliography
+
+\end{document}

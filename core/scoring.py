@@ -4,7 +4,10 @@ What it does
   1. Metrics against limits: one violation per limit, per design (check_limits).
   2. Constrained Pareto sort: feasible designs rank above infeasible ones,
      infeasible ones are ordered by total violation (sort_fronts, score_designs).
-  3. Weighted Tchebycheff score within the feasible set (score_designs).
+  3. The margin score of each feasible design (margin_score, score_designs). This is the score that
+     orders designs: weight times (1 - value / limit), summed over the mass and displacement
+     objectives; higher is better. Safety factor is a limit only and adds no term. The weighted
+     Tchebycheff score is still computed and kept on each entry, but it no longer orders anything.
   4. Hypervolume of the feasible front (hypervolume, front_hypervolume).
 
 Conventions
@@ -227,8 +230,9 @@ class Scored:
     report: LimitReport
     fidelity: Optional[str] = None
     front: Optional[int] = None          # 0 is the best front; None when unscored
-    tchebycheff: Optional[float] = None  # feasible designs only; lower is better
+    tchebycheff: Optional[float] = None  # feasible designs only; lower is better; not used for the order
     rank: Optional[int] = None           # 1 is best; None when unscored
+    score: Optional[float] = None        # margin score, feasible designs only; higher is better
 
 
 def constrained_dominates(a: Scored, b: Scored) -> bool:
@@ -343,6 +347,30 @@ def reference_from_limits(objectives: Sequence[Objective], limits: Sequence[Limi
 # Scoring a set of designs
 # ----------------------------------------------------------------------------
 
+def margin_score(metrics: Mapping[str, Any], objectives: Sequence[Objective], limits: Sequence[Limit]) -> Optional[float]:
+    """The margin score of one design, higher is better (0 = every term sits on its limit, 1 = zero).
+
+        score = sum over terms of  w * (1 - value / limit),   weights normalized to sum to 1
+
+    A term is a smaller-is-better objective with a positive weight that has a "max" limit (mass and
+    displacement in a brief). Safety factor has a "min" limit and adds no term: it only decides
+    feasibility. Because it divides by the limit, the score does not depend on the other designs
+    in the set. Returns None when no term applies or a term's metric is missing.
+    """
+    caps = {lim.metric: lim.value for lim in limits if lim.kind == "max" and lim.value > 0}
+    terms = [(o.weight, o.metric) for o in objectives if o.sense == "min" and o.weight > 0 and o.metric in caps]
+    total = sum(w for w, _ in terms)
+    if total <= 0:
+        return None
+    score = 0.0
+    for w, metric in terms:
+        v = _num(metrics.get(metric))
+        if v is None:
+            return None
+        score += (w / total) * (1.0 - v / caps[metric])
+    return score
+
+
 @dataclass
 class Ranking:
     entries: list                      # ranked scored designs first, then unscored in input order
@@ -364,23 +392,28 @@ class Ranking:
 
 def score_designs(designs: Iterable[Design], objectives: Sequence[Objective], limits: Sequence[Limit],
                   bounds: Optional[Mapping[str, tuple]] = None, tol: float = TOL) -> Ranking:
-    """Limits, constrained Pareto fronts, Tchebycheff scores and a ranking.
+    """Limits, constrained Pareto fronts, margin scores, Tchebycheff scores and a ranking.
 
-    Ranking order: front first (feasible fronts, then infeasible ones), then within a
-    feasible front by Tchebycheff score, within an infeasible front by violation,
-    then by design id. Unscored designs follow, in input order, with rank None.
+    Ranking order: every feasible design first, best margin score first (margin_score; higher
+    is better), then every infeasible design by total violation, then by design id. The Pareto
+    fronts are still computed and kept on each entry (`front`, `Ranking.fronts`) but no longer
+    order anything. If no margin term applies (no weighted mass or displacement objective with a
+    limit) the feasible designs fall back to the Tchebycheff score, lower first. Unscored
+    designs follow, in input order, with rank None.
 
-    Tchebycheff reference points come from the feasible designs (ideal = best,
+    The margin score divides by the limits, so it does not change when other designs come and
+    go. Tchebycheff reference points come from the feasible designs (ideal = best,
     nadir = worst of each objective) unless `bounds` gives (best, worst) for a metric
     in natural units, which then replaces the feasible-set value for that metric.
     Weights are normalized to sum to 1. design_id values must be unique.
     """
     objectives = list(objectives)
     limits = list(limits)
+    designs_list = list(designs)
     weights = _normalized_weights(objectives)
 
     items: list[Scored] = []
-    for d in designs:
+    for d in designs_list:
         rep = check_limits(d, limits, tol)
         vec = objective_vector(d, objectives)
         scored = rep.scored and vec is not None
@@ -417,9 +450,17 @@ def score_designs(designs: Iterable[Design], objectives: Sequence[Objective], li
         for it in feas:
             it.tchebycheff = tchebycheff(it.vector_min, weights, ideal_min, nadir_min)
 
+    metrics_of = {d.design_id: d.metrics for d in designs_list}
+    for it in feas:
+        it.score = margin_score(metrics_of[it.design_id], objectives, limits)
+    use_margin = bool(feas) and all(it.score is not None for it in feas)
+
     def sort_key(it: Scored):
-        secondary = it.tchebycheff if it.feasible else it.violation
-        return (it.front, math.inf if secondary is None else secondary, it.design_id)
+        if not it.feasible:
+            return (1, math.inf if it.violation is None else it.violation, it.design_id)
+        if use_margin:
+            return (0, -it.score, it.design_id)
+        return (0, math.inf if it.tchebycheff is None else it.tchebycheff, it.design_id)
 
     ranked = sorted(scored_items, key=sort_key)
     for r, it in enumerate(ranked, start=1):

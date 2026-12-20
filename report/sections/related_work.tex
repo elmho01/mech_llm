@@ -1,0 +1,21 @@
+% !TeX root = ../main.tex
+\section{Related Work}
+\label{sec:related}
+
+% Cite with \cite{key} once the entries exist in references.bib
+
+\subsection{Mechanical Design and Simulation}
+
+Most current text-to-CAD generation models rely on sequence descriptions internally to build the models, instead of generating the model in one shot \cite{cadcoder}. The main issue with solving CAD with AI is that breaking down a geometric description into a sequence description can be difficult, especially when the part is complicated or harder to visualize. A common trend with current frontier models is the lack of spatial awareness: on a 3D mental rotation benchmark, GPT-5.2 scored 50.0\% compared to roughly 79\% for humans, even though the task uses simple cube stacks \cite{hayashi2026}. Most general-purpose frontier models also had increasing invalidity rates as parts became more complex, rising from about 11.1\% to 68\% on GPT-5.2, the strongest model \cite{text2cadbench}. A part that is valid but off in shape or volume may still fail to fit, mate, or perform as required, which an execution check alone would not catch. In terms of feasibility, frontier models scored an average of 55\% in each of functionality, manufacturability, and assemblability \cite{muse}. There is also no solid evidence that existing CAD generation tools can produce the exact same part twice or edit an existing model, both of which iteration depends on.
+
+
+In simulation, the computer does most of the actual work, while the human input is mostly setup: meshing, selecting models, and defining boundary conditions and loads. Setup is largely procedural and scriptable, which makes it a strong candidate for AI assistance. However, choosing boundary conditions that reflect real use, judging mesh quality, and recognizing a converged but physically wrong result still depend on engineering judgment. MetaOpenFOAM \cite{metaopenfoam} automates the flow around a human's physics judgment and uses templates from open-source examples to generate the code, while ALL-FEM \cite{allfem} attempts to automate the physics judgment itself by fine-tuning models on FEA datasets. ALL-FEM solved 71.79\% of 39 benchmark problems. In its failure cases the code still ran and produced output, but the physics was incorrect, for example wrong boundary conditions or plane strain instead of plane stress.
+
+SimuTecra \cite{simutecra} is a commercial tool that offers a similar pipeline to the proposed method. A natural language description is turned into a design brief, which is then passed onto a CAD model generator, which then passes the model to a simulation tool. The results are then interpreted by the ChatGPT then documentented through Notion AI. While the pipeline is similar, the main difference lies in the feedback loop, which only makes corrections at the end of a design thread, not throughout the process. In addition to the lack of feedback, SimuTecra does discuss any error handling strategy, which is a key value of the LLM, nor is there any discussion on cost of a campaign relative to valid results.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{simutecra.png}
+  \caption{SimuTecra's pipeline for CAD and simulation.}
+  \label{fig:simutecra}
+\end{figure}

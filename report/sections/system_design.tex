@@ -1,0 +1,75 @@
+% !TeX root = ../main.tex
+\section{System Design}
+\label{sec:design}
+
+% Put the pipeline figure first: request -> planner -> builder -> setup/mesh/solve -> scoring -> evolution -> next round
+% Save it as report/graphics/pipeline.png (or .pdf) and uncomment:
+%
+% \begin{figure}[h]
+%   \centering
+%   \includegraphics[width=\columnwidth]{pipeline.png}
+%   \caption{System overview.}
+%   \label{fig:pipeline}
+% \end{figure}
+
+\todo{Overview paragraph: walk through the pipeline figure end to end in 4--6 sentences.}
+
+The system begins by prompting users for a natural-language description of the part to be designed. Depending on the vagueness of the description, the planner agent may ask for clarification or fill in missing information. The planner agent then interprets this request and generates a design brief, which is passed to the builder agent. The builder uses a local LLM and CADQuery to generate a 3D model. This 3D model is then check using both hard coded logic and agentic tools, which use the image to verify design intent and overall requirements. After passing the check, the setup agent, running on a local LLM, is used for preparing the CAD model for simulation by picking support and load faces. The solver then meshes the part, performs the simulation then derives the desired metrics from the result. The results are scored and ranked, and the evolution agent uses this information to provide feedback for the next round of design. This process continues until the number of satisfactory designs is achieved or the budget is exhausted.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{mech_llm.png}
+  \caption{Mech\_LLM tool and agent flowchart.}
+  \label{fig:flowchart}
+\end{figure*}
+
+\subsection{Planner and Intake}
+\subsubsection{Intake}
+The first step in the system is to intake a natural-language request from the user. At minimum, the intake method needs to know the kind of part to be designed and the general weight it must hold. The ideal input for the input method includes additional details such as the envelope, load, maximum deflection, maximum mass, minimum safety score, material and top priority. Depending on the level of detail provided, the planner may ask for clarification to fill in the additional details from the user. If the user does not provide enough information, the planner will fill in the missing details based on realisitic assumptions, based on either real world examples of similar parts or values that make sense for the part given based intended use of the material. 
+
+After processing all of the input information, the planner generates a design brief. The design brief is a structured representation of the user's request, including all relevant parameters and constraints. It also includes details that are extrapolated from the original user request that relevant for the planner, such as support degrees of freedom, areas where material should not be present inside a relevant 3D grid. The design brief can be reviewed by the user for accuracy and completeness before being passed to the builder agent. If the user does not approve the design brief, the user simply makes adjustments to the original request and the planner will generate a new design brief. This design brief is then passed to the planner agent.  
+
+
+
+\subsection{Campaign Manager}
+Autonomous Campaign Manager (AuCAM) is an orchestration layer, meant to run scientific campaigns on HPC. Based on a set goal, AuCAM can manage several runs at once, with runs consisting of different processes such as running simulations, LLM calls, etc that return a score. Campaigns often have limitied budget such as compute usage or USD, to make sure that campaigns are not needlessly consuming resources. Through a main controller as the decision maker, AuCAM can start new runs next and manage much budget it gets, ends runs that are good enough, cancels runs that will not be, and stop when the goal or the budget is reached.
+
+\subsection{Campaign Round}
+
+\subsubsection{Planner}
+The design brief is passed to the planner agent, which interprets the brief and generates a set of instructions for both the builder and setup agents. Aside from passing on the information from the design breif, the planner agent also makes decisions about how to approach the design problem. The decisions include how to approach the design aspects of the part with details to reduce part complexity and tells the setup agent which features of this design are the mounting and load interfaces and which similar-looking features (other holes, other flat faces) are not. The planner agent provides for details wall, rib and section sizes that suit the design requirements; for example, a part in a soft or weak material needs thicker sections than one in metal, and a dense one needs less volume to stay under the mass limit.
+
+In addition to material considerations, the planner's system prompt carries an explicit plausibility rule. When the request names an object with real examples (an earbud case, a chair, a wall bracket), every CAD prompt must begin by naming the object and describing what a real one looks like (overall shape, proportions, characteristic features). It then asks for that form to be built from the available primitives, with stepped boxes and cylinders standing in for curved forms. This helps to ensure that the form is plausible for it's functions with sensible proportions. It prohibits shapes a real maker would not produce: needle-thin pins or spikes, knife-edge slivers, walls or ribs far thinner than the rest of the part,pieces that taper to a point or are held on by a thin edge or a point. 
+
+
+\begin{lstlisting}[style=plan, float=t, label={lst:planner-design},
+  caption={One of four designs returned by the planner's second call for the
+  same request (text abbreviated with ``...''). The fields \texttt{design\_id},
+  \texttt{round} and \texttt{seed} are added by code.}]
+{
+  "intent": "Hollow square-tube legs with a perimeter apron just under a thin top plate.",
+  "prompt": "Build one solid in CadQuery, units mm. Make four hollow square legs, 40 x 40 mm outer, centred at x=+-250 and y=+-150, running from z=0 to z=700. Hollow each leg with a box cut of size 40 minus 2*leg_wall_mm, open at both ends. Make the tabletop as a flat plate 600 x 400 mm, thickness top_plate_t_mm, top face at z=700 ... Add a perimeter apron of four square tubes under the plate edges ... Use only boxes, cylinders, union and cut. No fillets or shells. Keep the mass under 8 kg at steel density 7850 kg/m3.",
+  "param_ranges": [
+    {"name": "leg_wall_mm",    "min": 1.5, "max": 3.0},
+    {"name": "top_plate_t_mm", "min": 1.5, "max": 4.0},
+    {"name": "apron_size_mm",  "min": 20.0, "max": 40.0}
+  ],
+  "parent_ids": [],
+  "setup_prompt": "Mounting interface: the four flat bottom faces of the legs at z=0 are held fixed. Load interface: the flat upper face of the tabletop at its highest z, about z=700, where the force in +x is applied. Not mounting or load: the bore openings of the legs, the underside of the apron tubes, the outer side faces of the apron, and the tabletop edge faces. Ignore small faces inside the leg bores.",
+  "design_id": "006526d1", "round": 1, "seed": 12345
+}
+\end{lstlisting}
+
+The planner generates multiple designs for the initial generations per round, in addition a single design for design variants within the rounds. The designs, along with the generated design brief from the intaker agent are written into a job.json file for each design. 
+
+\subsection{\aucam{} Orchestration and Controller}
+\label{sec:design:aucam}
+\todo{How AuCaM tracks budget and runs each model call and simulation as a workflow; what the controller decides (retry, refine, cancel, launch variant); resource use on the CPU and GPU.}
+
+\subsection{Scoring and Evolution Across Rounds}
+\label{sec:design:evolution}
+\todo{How designs are scored and ranked; how the evolution agent turns finished runs into feedback for the next round; when a round ends.}
+
+\subsection{Steering Modes}
+\label{sec:design:modes}
+\todo{Define the three modes (rules, LLM, mixed) and which decisions each mode controls.}
