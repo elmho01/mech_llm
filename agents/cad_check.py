@@ -32,6 +32,7 @@ import html
 import json
 import os
 import pathlib
+import re
 import sys
 import tempfile
 from typing import Literal
@@ -166,13 +167,16 @@ def plan_request(folder):
         return ""
 
 
-def brief_text(job, lo, hi):
+def brief_text(job, lo, hi, context=None):
+    """context: what the Builder was told after its brief on this launch (a redesign's reason, a controller note)."""
     ext = ", ".join(f"{a} {l:.1f} to {h:.1f}" for a, l, h in zip("xyz", lo, hi))
     asked = (["What the user originally asked for, in their words:", job.request, "",
               "The design below is one way of answering that request.", ""] if job.request else [])
-    return "\n".join(asked + ["What the Builder was asked to make (its whole prompt):", "", job.builder_prompt(), "",
-                      f"Measured extent of the part in mm: {ext}", "",
-                      "Review the pictures against this brief."])
+    later = re.sub(r"```.*?```\n?", "", context or "", flags=re.S).strip()     # without the earlier script
+    later = ["Later instructions the Builder was given for this design:", "", later, ""] if later else []
+    return "\n".join(asked + ["What the Builder was asked to make (its whole prompt):", "", job.builder_prompt(), ""]
+                     + later + [f"Measured extent of the part in mm: {ext}", "",
+                                "Review the pictures against this brief."])
 
 
 def image_block(path):
@@ -180,8 +184,8 @@ def image_block(path):
     return {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}
 
 
-def ask(job, images, lo, hi, model):
-    content = [{"type": "text", "text": brief_text(job, lo, hi)}]
+def ask(job, images, lo, hi, model, context=None):
+    content = [{"type": "text", "text": brief_text(job, lo, hi, context)}]
     for view, path in images.items():
         content += [{"type": "text", "text": f"Picture: {view}"}, image_block(path)]
     messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": content}]
@@ -189,7 +193,7 @@ def ask(job, images, lo, hi, model):
     return Review.model_validate(reply.json()), reply
 
 
-def check(label, step, job, out, args, expected=(), script=None, quiet=False):
+def check(label, step, job, out, args, expected=(), script=None, quiet=False, context=None):
     """Pictures, code check and model review of one STEP file. Returns a dict and writes review.json.
     quiet: print nothing."""
     d = out / label
@@ -207,7 +211,7 @@ def check(label, step, job, out, args, expected=(), script=None, quiet=False):
         item.update(images=images, extent={"lo": box["lo"], "hi": box["hi"]}, code=fit)
         if not args.dry_run:
             try:
-                review, reply = ask(job, images, box["lo"], box["hi"], args.model)
+                review, reply = ask(job, images, box["lo"], box["hi"], args.model, context)
             except Exception as e:
                 item["error"] = "model: " + repr(e)[:500]
             else:

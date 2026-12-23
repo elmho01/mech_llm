@@ -98,10 +98,16 @@ class MaterialIn(Strict):
                 "yield_mpa": self.yield_mpa}
 
 
+def load_point_text(point):
+    """"x = 80, y = 30" for [80, 30, None]."""
+    return ", ".join(f"{a} = {v:g}" for a, v in zip("xyz", point) if v is not None)
+
+
 class Brief(BriefFields):
     """A locked campaign brief. `request` is added by code. `frame` comes from the planner."""
     request: str = ""
     frame: str = ""    # coordinate frame, e.g. "Wall is the plane x=0 ..."
+    load_point: list[float | None] = []    # [x, y, z] where the force acts, null: not compared; []: spread
 
     def assumed(self):
         return [k for k in BriefFields.model_fields if getattr(self, k).source == "assumed"]
@@ -115,6 +121,7 @@ class Requirements(Strict):
     interfaces: str
     keep_out: list[Box]
     load: list[float]
+    load_point: list[float | None] = []
     material: str
     max_disp_mm: float
     max_mass_g: float
@@ -124,7 +131,7 @@ class Requirements(Strict):
     @classmethod
     def from_brief(cls, brief: Brief):
         values = {k: getattr(brief, k).value for k in BriefFields.model_fields}
-        return cls(frame=brief.frame, **values).model_copy(deep=True)
+        return cls(frame=brief.frame, load_point=brief.load_point, **values).model_copy(deep=True)
 
 
 class ParamRange(Strict):
@@ -178,6 +185,8 @@ class JobSpec(PlanItem):
                  f"- Maximum mass: {r.max_mass_g:g} g",
                  f"- Minimum safety factor: {r.min_safety_factor:g}",
                  f"- Priority weights: mass {r.priorities.mass:g}, stiffness {r.priorities.stiffness:g}"]
+        if r.load_point:
+            lines.append(f"- The force acts at {load_point_text(r.load_point)} (mm). The part may extend past this spot.")
         for k in r.keep_out:
             lines.append(f"- Keep empty: x {k.x}, y {k.y}, z {k.z}")
         if self.param_ranges:

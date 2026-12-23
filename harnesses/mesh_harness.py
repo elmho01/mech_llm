@@ -25,6 +25,13 @@ volume = sum(gmsh.model.occ.getMass(3, tag) for _, tag in gmsh.model.getEntities
 bb = gmsh.model.getBoundingBox(1, shortest_tag)       # xmin, ymin, zmin, xmax, ymax, zmax
 shortest_at = [round((bb[i] + bb[i + 3]) / 2, 1) for i in range(3)]
 
+if msh == "--measure":      # the part's numbers only, no mesh: for whoever picks the mesh settings
+    box = gmsh.model.getBoundingBox(-1, -1)
+    gmsh.finalize()
+    print(json.dumps({"shortest_edge_mm": float(shortest), "shortest_edge_at_mm": shortest_at,
+                      "volume_mm3": float(volume), "bbox_mm": [round(box[i + 3] - box[i], 2) for i in range(3)]}))
+    sys.exit(0)
+
 # NEW: element size = shortest edge / elements across, but never below the
 # floor. The floor stops a tiny fillet or chamfer from forcing an
 # enormous mesh. The minimum size keeps the same 4:1 ratio you had before.

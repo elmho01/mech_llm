@@ -134,7 +134,7 @@ def _extra_stage_args(stage, ctx):
     if stage == "design":
         return (), {}
     if stage == "setup":
-        return (ctx["try_dir"],), {}
+        return (ctx["try_dir"],), ({"choice": ctx["choice"]} if ctx.get("choice") else {})
     return (ctx["try_dir"], ctx["choice"]), {"setup_dir": ctx["setup_dir"], "view_path": ctx["view_path"],
                                               "setup_warnings": ctx["setup_warnings"]}
 
@@ -145,7 +145,10 @@ def _start_text(stage, ctx, settings):
     waited = time.time() - ctx.get("requested_at", time.time())
     detail = ""
     if stage == "solve":
-        detail = f" ({settings.fidelity} fidelity, {settings.solver_threads} solver thread(s))"
+        level = "" if settings.setup_prepares else f"{settings.fidelity} fidelity, "
+        detail = f" ({level}{settings.solver_threads} solver thread(s))"
+    elif stage == "setup" and ctx.get("choice"):
+        detail = " (same faces, another mesh)"
     return (f"AuCaM: started {ctx['design_id']} on {stage_word(stage)}" + (f" (try {n})" if n > 1 else "") + detail
             + (f", after {waited:.0f}s in the queue" if waited >= 1 else ""))
 

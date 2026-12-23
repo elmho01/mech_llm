@@ -9,8 +9,8 @@ script and the findings, and the new design is looked at in the same way, at mos
 passes the code check is always kept over one that does not; among equals, the one with the fewest major findings
 (the earliest on a tie). A kept design that still fails the code check is failed by the design stage (launch.py).
 
-context: the text the design was launched with (a fix of another design, a retry, a controller note). Every rebuild
-is told it too, without the script in it, so a rebuild does not forget why the design was made.
+context: the text the design was launched with (a fix of another design, a retry, a controller note). The reviewer
+and every rebuild are told it too, without the script in it, so neither undoes what the launch asked for.
 over_limit: says when a rebuilt design is over the mass limit. Such a rebuild is never looked at or kept; it uses up
 one of the `rounds`, and the next one is told the weight.
 
@@ -100,7 +100,7 @@ def review_design(job, rec, folder, rounds=0, profile=None, model=None, attempts
             progress(f"CAD review {n + 1}")
             t0 = time.time()
             item = cad_check.check(f"look{n}", script.with_suffix(".step"), job, folder / "cad_review", args,
-                                   script=script, quiet=True)
+                                   script=script, quiet=True, context=context)
             looks.append(item)
             runlog.write("cad_look", look=n, needs_fix=None if "error" in item else cad_check.needs_fix(item),
                          result=item)

@@ -265,6 +265,8 @@ def stage_tile(run_dir, did, index, rec, limits, started, review_s=0.0):
     title = f"{NAMES.get(stage, stage)} {rec.get('launch_no', 1)}"
     if stage == "solve" and rec.get("fidelity"):
         title += f" ({rec['fidelity']})"
+    elif stage == "solve" and (rec.get("mesh") or {}).get("n_nodes"):
+        title += f" ({rec['mesh']['n_nodes']:,} nodes)"
     metrics = (rec.get("result") or {}).get("metrics") or {}
     if status == "cancelled":
         colour, sub = "gray", "cancelled"
@@ -399,9 +401,17 @@ def solves(design_dir):
             at = path.stat().st_mtime
         except (KeyError, TypeError, ValueError, OSError):
             continue
-        out.append({"folder": path.parent, "at": at, "metrics": metrics,
-                    "fidelity": (rec.get("inputs") or {}).get("fidelity") or ""})
+        level = (rec.get("inputs") or {}).get("fidelity") or ""
+        nodes = (rec.get("mesh") or {}).get("n_nodes")
+        if not level and nodes:             # no fidelity levels (setup_prepares): the mesh is named by its size
+            level = f"{nodes:,} nodes"
+        out.append({"folder": path.parent, "at": at, "metrics": metrics, "fidelity": level})
     return sorted(out, key=lambda s: s["at"])
+
+
+def mesh_name(level):
+    """"coarse mesh", or "212,000 nodes" for a mesh that is named by its size."""
+    return level if level.endswith("nodes") else f"{level} mesh"
 
 
 def numbers(m):
@@ -410,7 +420,7 @@ def numbers(m):
 
 def drawn(run_dir, painter, did, solve, first=False):
     """(relative path of the simulation's picture or None, why not)."""
-    note = painter.want(solve["folder"], f"{did}, {solve['fidelity']} mesh: {numbers(solve['metrics'])}",
+    note = painter.want(solve["folder"], f"{did}, {mesh_name(solve['fidelity'])}: {numbers(solve['metrics'])}",
                         first) if painter else "no picture"
     return (None, note) if note else (picture(run_dir, solve["folder"] / "result.png"), None)
 
@@ -461,7 +471,7 @@ def final_pictures(run_dir, painter, found, limits, discarded):
         did, s = entry.design_id, picks[entry.design_id]
         image, note = drawn(run_dir, painter, did, s, first=True)
         out.append({"key": f"{did}/final", "image": image, "note": note, "color": "teal",
-                    "title": f"#{rank} {did} ({s['fidelity']} mesh)", "sub": numbers(s["metrics"])})
+                    "title": f"#{rank} {did} ({mesh_name(s['fidelity'])})", "sub": numbers(s["metrics"])})
     return out
 
 

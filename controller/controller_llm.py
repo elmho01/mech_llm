@@ -47,7 +47,8 @@ FIX_MAX_VIOLATION = _CHECKS["fix_max_violation"]            # a solved design th
 FIDELITY_RANK = {"coarse": 0, "medium": 1, "fine": 2}
 NEAR_METRICS = ("displacement", "safety_factor")     # the limits refine_near_limit (settings/modes.csv) watches
 REFINE_MARGIN = 0.10                                  # when the value table has no rules.refine_margin
-INT_SETTINGS = ("design_attempts", "setup_attempts", "seed", "timeout_s", "solver_threads", "cad_review_rounds")
+INT_SETTINGS = ("design_attempts", "setup_attempts", "seed", "timeout_s", "solver_threads", "cad_review_rounds",
+                "node_budget")
 UNITS = {"mass": "g", "displacement": "mm", "stiffness": "N/mm", "safety_factor": ""}
 
 # Starting values, not tuned. value_table.json "bounds" and "controller" and "goal" override them key by key.
@@ -157,6 +158,51 @@ class StartIn(BaseModel):
     why: str = ""
 
 
+# setup_prepares (settings/modes.csv): the settings also hold the mesh numbers. Separate forms, so that the other
+# modes are sent the same response schema as before. ActionInPrepared only checks actions: the reply that holds them
+# is sent with no schema (campaign_controller._reply_form)
+class SettingsInPrepared(SettingsIn):
+    elements_across: Optional[float] = None
+    node_budget: Optional[int] = None
+    size_floor_mm: Optional[float] = None
+
+
+class ActionInPrepared(ActionIn):
+    settings: Optional[SettingsInPrepared] = None
+
+
+class DefaultsInPrepared(DefaultsIn):
+    design: Optional[SettingsInPrepared] = None
+    setup: Optional[SettingsInPrepared] = None
+    solve: Optional[SettingsInPrepared] = None
+
+
+class StartInPrepared(StartIn):
+    defaults: DefaultsInPrepared
+
+
+def _without_null(node):
+    """A JSON schema with each "X or null" written as X."""
+    if isinstance(node, list):
+        return [_without_null(x) for x in node]
+    if not isinstance(node, dict):
+        return node
+    options = node.get("anyOf")
+    if options and len(options) == 2 and {"type": "null"} in options:
+        rest = {k: v for k, v in node.items() if k not in ("anyOf", "default")}
+        node = {**rest, **next(x for x in options if x != {"type": "null"})}
+    return {k: _without_null(v) for k, v in node.items()}
+
+
+def prepared_schema(form):
+    """The response schema of a prepared form. An optional field may only be left out, not also be null: the API
+    limits how many "or null" fields a schema has and refused the form (400 Schema is too complex). fidelity, which
+    these modes do not have, is left out."""
+    schema = form.model_json_schema()
+    schema["$defs"]["SettingsInPrepared"]["properties"].pop("fidelity")
+    return _without_null(schema)
+
+
 # ---------------- launch_scheduler llm: the model starts the launches ----------------
 class ScheduleIn(BaseModel):
     """Which waiting launches start now."""
@@ -218,7 +264,7 @@ def reply_message(text):
     return m.strip()[:MAX_MESSAGE] if isinstance(m, str) and m.strip() else None
 
 
-def parse_start(text, bounds):
+def parse_start(text, bounds, prepared=False):
     """(defaults {stage: settings dict}, note). A stage whose settings do not validate is left out of the defaults
     and named in the note; unparsable text gives ({}, error)."""
     try:
@@ -233,7 +279,7 @@ def parse_start(text, bounds):
         if not d.get(stage):
             continue
         try:
-            s = SettingsIn.model_validate(d[stage]).model_dump(exclude_none=True)
+            s = (SettingsInPrepared if prepared else SettingsIn).model_validate(d[stage]).model_dump(exclude_none=True)
         except ValidationError as e:
             notes.append(f"{stage}: {_one_line(e)}")
             continue
@@ -389,7 +435,7 @@ def validate_actions(raw, view):
     valid, rejected, seen, variants, taken = [], [], set(), 0, set()
     for i, item in enumerate(raw):
         try:
-            a = ActionIn.model_validate(item)
+            a = (ActionInPrepared if view.get("prepared") else ActionIn).model_validate(item)
         except ValidationError as e:
             rejected.append({"index": i, "action": str(item)[:200], "reasons": [_one_line(e)]})
             continue
@@ -566,15 +612,20 @@ def build_snapshot(*, kind, focus, rows, limits, objectives, tbounds, goal_k, bu
     for e in ranking.entries:
         if not e.scored:
             continue
-        line = {"design": e.design_id, "fidelity": e.fidelity}
+        row = next(r for r in rows if r["design_id"] == e.design_id)
+        line = {"design": e.design_id, **({"nodes": row["nodes"]} if "nodes" in row else {"fidelity": e.fidelity})}
         line.update({m: metrics[e.design_id].get(m) for m in shown})
         line.update(feasible=e.feasible, violation=e.violation, score=_round(e.score, 4), front=e.front, rank=e.rank)
         scores.append(line)
-    designs = [{"design": r["design_id"], "state": r["state"], "fidelity": r.get("fidelity"),
+    designs = [{"design": r["design_id"], "state": r["state"],
+                **({"nodes": r["nodes"]} if "nodes" in r else {"fidelity": r.get("fidelity")}),
                 "parent": r.get("parent"), "discarded": r.get("discarded", False),
                 **({"failed_resolve": r["failed_resolve"]} if r.get("failed_resolve") else {}),
-                **({"needs_finer_solve": {"limits": r["near_limit"], "fidelity": next_fidelity(r["fidelity"])}}
-                   if r.get("near_limit") and not r["state"].startswith("running") else {})} for r in rows]
+                **({"needs_finer_solve": {"limits": r["near_limit"], **(
+                        {"nodes_at_least": r["nodes_to_confirm"]} if "nodes" in r else
+                        {"fidelity": next_fidelity(r["fidelity"])})}}
+                   if r.get("near_limit") and not r.get("no_more_re_solves")
+                   and not r["state"].startswith("running") else {})} for r in rows]
     feasible_now = goal_count(rows, limits, objectives, tbounds)
     snap = {"decision_point": kind, "brief": brief,
             "goal": {"feasible_designs_needed": goal_k, "feasible_now": feasible_now},

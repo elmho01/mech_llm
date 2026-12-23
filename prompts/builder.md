@@ -23,6 +23,9 @@ Rules:
 - Keep every piece inside the stated envelope. After you tilt or rotate a piece (a leg, an arm), check where its
   corners end up: none may go below the lowest allowed value or outside the envelope. Rotating a box about its foot
   swings its lower corner below the foot.
+- If the part has a hole for a screw or bolt, add clearance around it for the head, nut and washer: on the side the
+  fastener goes in from, keep a circle of twice the hole diameter, centred on the hole, free of material from that face
+  outward.
 
 CadQuery API notes:
 - Vectors are always one tuple argument: .translate((x, y, z)), never .translate(x, y, z).

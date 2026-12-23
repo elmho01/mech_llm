@@ -220,12 +220,11 @@ def check_lines(design_id, rec):
                        f"{'flagged' if review.get('code_flagged') else 'not flagged'}")
             out += [f"    {x}" for x in list(review.get("issues") or []) + list(review.get("notes") or [])]
         return out
+    mesh = rec.mesh or {}
+    mesh_line = [f"    mesh: {mesh.get('n_nodes')} nodes, worst element quality {mesh.get('sicn_min')}, "
+                 f"{mesh.get('n_inverted')} inverted, volume error {mesh.get('volume_err')}"] if mesh else []
     if rec.stage == "setup":
         verdict = "face choice accepted" if rec.status == "success" else f"face choice failed ({rec.reason})"
-        return [f"{head} {verdict}"] + [f"    {w}" for w in rec.warnings]
-    mesh = rec.mesh or {}
+        return [f"{head} {verdict}"] + mesh_line + [f"    {w}" for w in rec.warnings]
     out = [f"{head} {'passed' if rec.status == 'success' else f'failed ({rec.reason})'}"]
-    if mesh:
-        out.append(f"    mesh: {mesh.get('n_nodes')} nodes, worst element quality {mesh.get('sicn_min')}, "
-                   f"{mesh.get('n_inverted')} inverted, volume error {mesh.get('volume_err')}")
-    return out + [f"    {w}" for w in rec.warnings]
+    return out + mesh_line + [f"    {w}" for w in rec.warnings]

@@ -43,6 +43,12 @@ Return only one JSON object. The keys marked * hold {"value": ..., "source": "st
   interfaces *         string: every mounting and load feature, with sizes and positions
   keep_out *           list of {"x": [min, max], "y": [min, max], "z": [min, max]}, may be empty
   load *               [fx, fy, fz] total force in N
+  load_point           a list, not tagged: [x, y, z] in mm, the spot where the force acts, when it acts at one spot
+                       (a weight hung or set at one position). Give null for the coordinate along the force unless
+                       the request gives it: a downward load needs no height. Give [] when the force is spread over
+                       a surface or over several places. The same holds in "interfaces": a load on a surface gets no
+                       coordinate along the force unless the request gives one. A load hole or pin still gets its
+                       full position.
   material *           one of: {materials}
   max_disp_mm *        number
   max_mass_g *         number

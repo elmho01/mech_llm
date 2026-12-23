@@ -52,7 +52,8 @@ waiting threads (the broker), the stage functions, and the books (the ledger).
 | `campaign_log.py` | The plain-language lines (`decisions.txt`, `events.txt`). |
 
 ### stages/ — one stage attempt
-`launch.py` (`design_stage`, `setup_stage`, `solve_stage`), `pipeline.py`, `sim_job.py` (mesh → inp → solve),
+`launch.py` (`design_stage`, `setup_stage`, `solve_stage`), `pipeline.py`, `sim_job.py` (mesh → inp → solve, or
+mesh → inp in setup and the solve on its own where the mode says `setup_prepares`),
 `solver.py` (the CPU solve subprocess; `harnesses/solver_harness.py` runs in it), `mesh_tool.py`, `tools.py`,
 `stage_schemas.py` (`RunSettings`, `StageRecord`).
 
@@ -72,7 +73,8 @@ approves), `checks.py`, `scoring.py`.
    `CampaignSpec` (`build_spec`) and runs `CampaignManager.run` on this thread.
 3. Every poll AuCaM calls `StageController.decide`: it hands back launch requests (the first design stages, the
    queued reruns, the model calls waiting in the broker) and decisions (CANCEL for a discarded design, PAUSE/RESUME).
-4. AuCaM starts a launch when what it claims is free (design and setup: 1 CPU and 1 GPU; solve: its threads) and
+4. AuCaM starts a launch when what it claims is free (design and setup: 1 CPU and 1 GPU, a setup that only meshes
+   again no GPU; solve: its threads) and
    runs the workflow block (`design_block` …) → `_run_stage`, which runs the stage function on a thread and
    `_watch`es it.
 5. A stage function makes its model calls through the broker: each is a `local_call` / `cloud_call` workflow

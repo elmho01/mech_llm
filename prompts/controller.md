@@ -5,6 +5,7 @@ Sections are in the order they are sent, one per paragraph or bullet. controller
 only when the mode says cad_review llm; action_end_round and read_round only while rounds are on. round_check is a system
 prompt of its own, for the one question "end this round?". variant_slot_rule and
 read_repeat_stopped are left out in llm mode. start_reply_hint goes in the first-launch message.
+*_prepared sections replace the plain (or *_free) one in modes with setup_prepares (settings/modes.csv).
 
 {max_actions}, {max_why}, {max_advice}, {max_message} come from settings/checks.json (block "controller");
 {refine_margin_pct} from rules.refine_margin, {fix_cap} from settings/value_table.json (controller.fix_cap), {cad_review_rounds} from its settings block.
@@ -128,3 +129,24 @@ Be economical: prefer a few well-chosen actions to many. Use "advice" for what t
 
 === start_reply_hint ===
 Return {"defaults": {"design": {...}, "setup": {...}, "solve": {...}}, "why": "..."}. Include only the settings you want to change from table_defaults.
+
+=== run_launches_prepared ===
+- A design goes through three launches: design (a local model writes a CadQuery script), setup (a local model picks the support and load faces, a cloud model checks them and picks the mesh, then the part is meshed and the input deck written), solve (linear solve and metrics only).
+
+=== run_gpu_free_prepared ===
+Design and setup call a local model on the GPU; at most resources.local_model_limit design and setup launches run at once. A setup also meshes the part and asks a cloud model about it. A solve only assembles and solves, on the CPU with 4 threads (a multigrid linear solve). The number of threads is fixed: a solver_threads value you give is ignored. The campaign has 16 CPU threads (resources.cpu_cores), so about four solves run at once and the rest wait. Measured linear solve times on 4 threads, assembly not included: about 17 s at 130,000 nodes, 30 s at 230,000, 65 s at 500,000 and 140 s at 970,000. You also decide when each queued launch starts (you are asked separately).
+
+=== action_refine_prepared ===
+- refine: design_id, optional settings (elements_across, node_budget, size_floor_mm, timeout_s). Mesh the same design and the same faces again, then solve. Set the numbers so that the new mesh has at least the nodes in "needs_finer_solve": node_budget is about how many nodes the whole part may have, and the element size is the largest of shortest edge / elements_across, size_floor_mm and the size node_budget allows, so lower size_floor_mm or raise elements_across when those limit the size. Numbers you leave out stay as in the last mesh. Only for a design whose deflection or safety factor is within {refine_margin_pct}% of its limit, passing or not, and that misses no other limit: a finer mesh could change that verdict.
+
+=== refine_near_limit_rule_prepared ===
+- A result whose deflection or safety factor is within {refine_margin_pct}% of its limit, passing or not, is not settled: the mesh alone could change the verdict. It is listed under "designs" with "needs_finer_solve" (the limits it is close to, and the nodes the next mesh should reach). Refine that design with priority "high", in place of keeping it and before other work on it. It is settled once a mesh and a clearly finer one agree on every limit; until then it does not count toward the goal. Do not refine a result that misses the mass limit or misses deflection or safety factor by more than that: it fails anyway.
+
+=== read_estimates_prepared ===
+- Estimates from earlier runs, not measured for this campaign: assembly and the solve together take under a minute up to about 200,000 nodes, about 80 s at 500,000 and about 3 minutes at 970,000, longer when other solves run beside it. A very large mesh takes about 14 GB of RAM per million nodes and can pass the solve's time limits. A design call takes tens of seconds on the local model. "nodes" under "designs" and "scores" says how fine a result's mesh is.
+
+=== run_ranking_prepared ===
+- Every design is ranked by the result of its finest mesh. Designs that meet every limit come first, highest "score" first. The score is the margin to the mass and displacement limits, weighted by the request's priorities: sum of weight x (1 - value / limit), so lighter and stiffer is higher and it does not depend on the other designs. Safety factor only decides whether a design meets its limit. Designs that miss a limit follow, least violation first. The node count of the mesh is shown next to each score. Numbers from one mesh are provisional where they are close to a limit: a finer mesh can change them.
+
+=== failed_resolve_rule_prepared ===
+- Under "designs", "failed_resolve" shows a design's re-solves that failed since its last good solve (how often, and the last one's mesh numbers and error): check it before you refine.

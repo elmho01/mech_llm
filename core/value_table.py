@@ -32,6 +32,19 @@ def local_model_limit(table):
     return max(1, int(table["capacity"].get("gpus", 2) / table["claims"]["design"].get("gpus", 1) + 1e-9))
 
 
+def for_mode(table, rules):
+    """The table a mode runs with: value_table.json's setup_prepares block over the rest when the mode prepares the
+    simulation in setup (rules.setup_prepares). Returns a new table, or the one given."""
+    block = table.get("setup_prepares")
+    if not rules.setup_prepares or not block:
+        return table
+    out = copy.deepcopy(table)
+    out["settings"].update(C.clean(block.get("settings")))
+    out["limits"].update(copy.deepcopy(C.clean(block.get("limits"))))
+    RunSettings.model_validate(out["settings"])
+    return out
+
+
 def load_table(table=None):
     """The value table: None for value_table.json, a path, or a dict (copied). Checks the run settings. The
     blocks bounds, controller and goal are optional: a table without them gets the defaults of controller_llm,

@@ -65,6 +65,7 @@ class ModeRules:
     round_end: tuple                       # what ends a round of a session ("llm", "budget_share"); empty: one round
     open_suggestions: bool                 # new materials and changes to default values may be proposed, for approval
     free_questions: bool                   # --active: the model may ask any question, not only about assumed values
+    setup_prepares: bool                   # setup checks the faces with a cloud model, meshes and writes the deck
     path: str = ""
 
     @property
@@ -139,7 +140,7 @@ def check(r):
         if getattr(r, key) not in allowed:
             out.append(f"{key} is {getattr(r, key)!r}, not one of {allowed}")
     for key in ("cloud_controller", "operator_messages", "planner_variants", "caps", "stop_repeats",
-                "rerun_from_solve", "open_suggestions", "free_questions"):
+                "rerun_from_solve", "open_suggestions", "free_questions", "setup_prepares"):
         if not isinstance(getattr(r, key), bool):
             out.append(f"{key} must be true or false")
     for pat in r.routine_failures_to_rules:
@@ -172,6 +173,9 @@ def check(r):
             out.append("after_failure stop makes no reruns: rerun_temperature_step must be none")
     if r.refine_near_limit == "llm" and not r.cloud_controller:
         out.append("refine_near_limit llm needs cloud_controller true")
+    if r.setup_prepares and not (r.cloud_controller and r.refine_near_limit in ("off", "llm")):
+        out.append("setup_prepares needs cloud_controller true and refine_near_limit off or llm (code cannot pick "
+                   "a finer fidelity: there are none)")
     if r.free_questions and not r.cloud_controller:
         out.append("free_questions needs cloud_controller true")
     if r.no_answer_on_failure == "rules" and not r.cloud_controller:

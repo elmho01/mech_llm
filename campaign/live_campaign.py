@@ -102,6 +102,7 @@ class LiveCampaign:
         controller = StageController(jobs, mode=self.rules, table=table, workdir=workdir, name=name,
                                      spending=spending, echo=echo, variant_planner=variant_planner,
                                      round_info=round_info, first_hints=first_hints)
+        table = controller.table            # with what the mode puts over it (value_table.for_mode)
         controller.costs.ledger = self.book
         if paused is not None:
             controller.paused = paused

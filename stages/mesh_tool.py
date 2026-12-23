@@ -46,18 +46,31 @@ def _mesh_problems(info, max_nodes, sicn_floor):
     return problems
 
 
+def measure(step_path, timeout_s=60):
+    """{"ok", "shortest_edge_mm", "shortest_edge_at_mm", "volume_mm3", "bbox_mm"} of a part, without meshing it."""
+    r = run_harness("mesh", [step_path, "--measure", 0, 0], timeout_s)
+    return {"ok": True, **r["data"]} if r["ok"] else {"ok": False, "error": r["error"]}
+
+
 def mesh(step_path, msh_path, fidelity="coarse", size_floor=0.5, timeout_s=60,
-         cad_volume_mm3=None, vol_tol=0.01, sicn_floor=0.05, max_nodes=MAX_NODES):
+         cad_volume_mm3=None, vol_tol=0.01, sicn_floor=0.05, max_nodes=MAX_NODES,
+         elements_across=None, node_budget=None):
     """Mesh the part. size_floor is the smallest element size ever allowed, in mm; NODE_BUDGET raises it for a part
     whose volume would otherwise need more nodes than the fidelity allows.
 
-    With cad_volume_mm3 the mesh volume must match the CAD volume within vol_tol."""
+    With cad_volume_mm3 the mesh volume must match the CAD volume within vol_tol.
+
+    elements_across and node_budget, when given, are used instead of the fidelity's numbers, and are then reported
+    with size_floor in the result."""
+    n_across = FIDELITY[fidelity] if elements_across is None else elements_across
+    budget = (NODE_BUDGET.get(fidelity) or 0) if node_budget is None else node_budget
+    chosen = ({} if elements_across is None and node_budget is None else
+              {"elements_across": n_across, "node_budget": budget, "size_floor_mm": size_floor})
     t0 = time.time()
-    r = run_harness("mesh", [step_path, msh_path, FIDELITY[fidelity], size_floor, NODE_BUDGET.get(fidelity) or 0],
-                    timeout_s)
+    r = run_harness("mesh", [step_path, msh_path, n_across, size_floor, budget], timeout_s)
     mesh_s = round(time.time() - t0, 2)
     if not r["ok"]:
-        return {"ok": False, "stage": "mesh", "error": r["error"], "mesh_s": mesh_s}
+        return {"ok": False, "stage": "mesh", "error": r["error"], "mesh_s": mesh_s, **chosen}
 
     info = r["data"]
     problems = _mesh_problems(info, max_nodes, sicn_floor)
@@ -67,4 +80,4 @@ def mesh(step_path, msh_path, fidelity="coarse", size_floor=0.5, timeout_s=60,
         if vol_err > vol_tol:
             problems.append(f"mesh volume differs from CAD by {vol_err:.1%}")
     return {"ok": not problems, "stage": "mesh", "problems": problems, "mesh_s": mesh_s,
-            "fidelity": fidelity, **info}
+            "fidelity": fidelity, **chosen, **info}

@@ -84,7 +84,9 @@ class LLMStartPolicy(FIFOSchedulingPolicy):
 
     # ---- the model's answer, made in the background ----
     async def refresh(self, ctx, queued, obs):
-        waiting = {k: r for k, r in ((launch_key(r), r) for r in queued) if k not in self.approved}
+        # queued also holds the model calls (calls.py): they are no stage launch and have no design
+        launches = ((launch_key(r), r) for r in queued if r.workflow_type in STAGES)
+        waiting = {k: r for k, r in launches if k not in self.approved}
         snap = None
         try:
             if waiting and self._worth_asking(waiting, ctx):
@@ -114,7 +116,8 @@ class LLMStartPolicy(FIFOSchedulingPolicy):
         """The model call, on a worker thread. It runs as an AuCaM workflow (calls.py)."""
         with calls.through(self.c.broker, abandoned=lambda: self.c.ended, row=(self.c.round_no, "controller", "", 0)):
             return llm.complete(
-                "controller", [{"role": "system", "content": P.SCHEDULE_PROMPT},
+                "controller", [{"role": "system", "content": P.SCHEDULE_PROMPT_PREPARED
+                                if self.c.rules.setup_prepares else P.SCHEDULE_PROMPT},
                                {"role": "user", "content": C.snapshot_text("schedule", snap)}],
                 profile=self.c.settings.profile, schema=C.ScheduleIn, timeout_s=self.c.cfg["decide_timeout_s"])
 
@@ -148,7 +151,9 @@ class LLMStartPolicy(FIFOSchedulingPolicy):
                    "closest_result": closest_result(self.c, r.context["design_id"])}
             if r.workflow_type == "solve":
                 s, st = r.context["settings"], self.c.designs.get(r.context["design_id"])
-                row.update(fidelity=s["fidelity"], solver_threads=s["solver_threads"], timeout_s=s["timeout_s"],
+                if not s.get("setup_prepares"):
+                    row["fidelity"] = s["fidelity"]
+                row.update(solver_threads=s["solver_threads"], timeout_s=s["timeout_s"],
                            last_mesh_of_this_design=st.best_solve.mesh if st and st.best_solve else None)
             rows.append(row)
         running = [{"design_id": d, "stage": st.inflight} for d, st in self.c.designs.items()

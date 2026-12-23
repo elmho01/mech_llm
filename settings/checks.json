@@ -10,6 +10,20 @@
     "far_factor": 2.5
   },
 
+  "setup_check": {
+    "_note": "Modes with setup_prepares (settings/modes.csv): the setup_check model checks the face choice and picks the mesh, inside these ranges. face_repicks and remeshes: how often it may ask for other faces or another mesh in one setup. stress_radius_hole_factor: the ignored distance from a support hole, as a multiple of its radius; stress_radius_flat_mm: the range when no support is a hole. defaults: used when the model gives no number. confirm_node_ratio and unconfirmed_refine_cap: a result near a limit is confirmed when two solves agree on every limit and the finer has that many times the nodes; after that many re-solves without this it stays unconfirmed.",
+    "face_repicks": 1,
+    "remeshes": 2,
+    "elements_across": [2.0, 4.0],
+    "node_budget": [150000, 1600000],
+    "size_floor_mm": [0.25, 2.0],
+    "stress_radius_hole_factor": [1.0, 2.0],
+    "stress_radius_flat_mm": [2.0, 4.0],
+    "defaults": {"elements_across": 2.0, "node_budget": 150000, "size_floor_mm": 0.5},
+    "confirm_node_ratio": 1.5,
+    "unconfirmed_refine_cap": 2
+  },
+
   "fit": {
     "_note": "Envelope and keep-out check on every new design (agents/cad_check.py measure_fit). A design that fails it is not set up or simulated. envelope_tol_mm: how far the part may reach past the envelope. keep_out_tol_mm3: how much material may lie inside a keep-out box (touching a box is 0).",
     "envelope_tol_mm": 0.1,
@@ -24,7 +38,8 @@
   },
 
   "simulation": {
-    "_note": "Stress near the supports is ignored for the safety factor within singular_factor x the largest support hole radius, or singular_default_mm when no support is a hole.",
+    "_note": "Stress near the supports is ignored for the safety factor within singular_factor x the largest support hole radius, or singular_default_mm when no support is a hole. When the request puts the load at one position, a flat load face carries the force only within load_patch_radius_mm of it.",
+    "load_patch_radius_mm": 5.0,
     "singular_factor": 1.5,
     "singular_default_mm": 3.0
   },

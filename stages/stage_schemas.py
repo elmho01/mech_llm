@@ -30,6 +30,13 @@ class RunSettings(Strict):
     profile: str | None = None                    # hybrid, all_cloud, all_local; None: the default
     solver_threads: int = Field(1, ge=1)          # CPU threads of a solve launch; also its CPU claim
     cad_review_rounds: int = Field(0, ge=0)       # design: picture review of the new design and at most this many rebuilds (0: off; cad_review.py)
+    # setup_prepares (settings/modes.csv): setup also checks the face choice with the setup_check model, meshes and
+    # writes the input deck, and solve only solves. The three mesh numbers are None where that model picks them;
+    # their ranges are in settings/checks.json (setup_check). fidelity is not used then.
+    setup_prepares: bool = False
+    elements_across: float | None = Field(None, gt=0)    # elements across the shortest edge of the part
+    node_budget: int | None = Field(None, ge=1)          # about how many nodes the whole part may come to
+    size_floor_mm: float | None = Field(None, gt=0)      # smallest element size
 
 
 class StageRecord(Strict):

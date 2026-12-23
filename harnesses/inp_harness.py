@@ -31,22 +31,45 @@ def face_nodes(faces):
     return sorted(ids)
 
 support_nodes = face_nodes(spec["support_faces"])
-load_nodes = face_nodes(spec["load_faces"])
+
+# --- A load with a position: only the triangles of the load faces that come within reach of it carry
+# the force. A null coordinate of the position is not compared (usually the one along the force).
+point, reach = spec.get("load_point"), spec.get("load_patch_radius_mm")
+
+def near(tri):
+    axes = [i for i, v in enumerate(point) if v is not None]
+    a, b, c = (xyz[int(i)][axes] for i in tri[:3])
+    edge = max(np.linalg.norm(p - q) for p, q in ((a, b), (b, c), (c, a)))
+    n = max(1, int(np.ceil(edge / (reach / 2))))        # sample the triangle at most reach/2 apart
+    u, v = np.meshgrid(np.arange(n + 1), np.arange(n + 1))
+    keep = u + v <= n
+    u, v = u[keep][:, None] / n, v[keep][:, None] / n
+    target = np.array([point[i] for i in axes])
+    return np.linalg.norm(a + u * (b - a) + v * (c - a) - target, axis=1).min() <= reach
 
 # --- Share of the load for each node, from the quadratic surface triangles
 # (type 9) on the load faces: corners get 0, each mid-edge node gets area/3.
-weight, total_area = {}, 0.0
+weight, total_area, loaded, moment = {}, 0.0, set(), np.zeros(3)
 for fc in spec["load_faces"]:
     types, _, tri_nodes = gmsh.model.mesh.getElements(2, fc)
     for t, nn in zip(types, tri_nodes):
         if t != 9:
             raise RuntimeError(f"unexpected surface element type {t}")
         for tri in np.array(nn).reshape(-1, 6):
+            if point and not near(tri):
+                continue
             a, b, c = (xyz[int(i)] for i in tri[:3])     # the 3 corners
             area = 0.5 * np.linalg.norm(np.cross(b - a, c - a))
             total_area += area
+            moment += area * (a + b + c) / 3
+            loaded.update(int(i) for i in tri)
             for i in tri[3:]:                            # the 3 mid-edge nodes
                 weight[int(i)] = weight.get(int(i), 0.0) + area / 3
+
+load_nodes = sorted(loaded)
+if not load_nodes:
+    where = ", ".join(f"{a} = {v:g}" for a, v in zip("xyz", point or []) if v is not None)
+    raise RuntimeError(f"the load faces do not come within {reach:g} mm of the load position ({where})")
 
 # --- Nodal forces. A force put on a blocked direction of a support node goes straight
 # into the support and upsets the equilibrium check, so where the load faces touch the
@@ -61,6 +84,8 @@ for d, comp in enumerate(spec["load_force_n"], start=1):
         raise RuntimeError("every loaded node is also a support node")
     moved = max(moved, 1 - total / total_area)
     cloads += [(i, d, comp * w / total) for i, w in use.items()]
+if moved < 1e-9:                # rounding in the two area sums, not load that was moved
+    moved = 0.0
 
 # Node positions and support nodes, used later to find stress next to supports.
 nodes_path = inp.rsplit(".", 1)[0] + ".nodes.npz"
@@ -120,4 +145,5 @@ print(json.dumps({"n_nodes": len(xyz), "n_tets": len(tet_ids),
                   "n_support_nodes": len(support_nodes),
                   "n_load_nodes": len(load_nodes),
                   "load_area_mm2": total_area,
+                  "load_center_mm": [round(float(v), 2) for v in moment / total_area],
                   "load_moved_fraction": moved, "nodes_path": nodes_path}))

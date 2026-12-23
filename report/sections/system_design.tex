@@ -135,19 +135,6 @@ h = \max\left( \frac{\ell_{\min}}{n},\; h_{\mathrm{floor}},\; \left(\frac{7.8\,V
 \end{equation}
 The edge term resolves small features, the floor prevents tiny edges from forcing very small elements, and the budget term limits the mesh size of large parts. The budget term was added because sizing from the shortest edge alone ignored the size of the part; in one test with four designs all of them timed out, and the only one that finished meshing had 637,000 nodes. Elements may shrink to $h/4$ around curved surfaces. A mesh is rejected if it contains inverted or very poor elements or if its volume differs from the CAD volume by more than 1\%. Runs start at coarse fidelity unless the controller selects otherwise, and in the steering modes a result within 10\% of the deflection or safety factor limit can be solved again with a finer mesh. No formal mesh convergence study is performed.
 
-\subsubsection{Design Ranking}
-Designs are ranked by a fixed formula, with each design represented by its highest-fidelity result. A design is feasible if it meets the deflection, mass, and safety factor limits. Feasible designs are ordered by the margin score $S$ in \cref{eq:score}, where higher is better, $v_k$ is the measured value, $L_k$ is the limit, and the weights $w_k$ follow the priorities in the request and sum to one over mass $m$ and deflection $\delta$.
-\begin{equation}
-S = \sum_{k \in \{m,\delta\}} w_k \left( 1 - \frac{v_k}{L_k} \right)
-\label{eq:score}
-\end{equation}
-Infeasible designs follow, ordered by the total violation $T$ in \cref{eq:violation}, where lower is better and the excess $e_k$ is $\max(0, v_k - L_k)$ for an upper limit and $\max(0, L_k - v_k)$ for a lower limit.
-\begin{equation}
-T = \sum_{k} \frac{e_k}{\lvert L_k \rvert}
-\label{eq:violation}
-\end{equation}
-The safety factor therefore affects feasibility but earns no score, and designs without a usable result are listed last without a rank.
-
 
 \subsubsection{Multithreading}
 \Cref{tab:threads} reports solve benchmarks for seven mesh sizes, from 38,535 to 984,865 nodes. Moving from one to four threads reduced wall time by 28 to 44\% (a speedup of 1.39 to 1.78), with the largest meshes gaining the most. Increasing to eight threads saved only a further 2 to 10\% of wall time. Going from eight to sixteen threads changed wall time by no more than 6\% in either direction, and sixteen threads was slower at three of the seven sizes. Peak RAM depends on the number of nodes and not on the number of threads, growing from about 1.5 to 14.7~GB. The effective serial fraction $s$ can be estimated from Amdahl's law using the measured speedup $S_p$ on $p$ threads, as in \cref{eq:serial}.
@@ -189,9 +176,25 @@ Nodes & Threads & Wall time (s) & Speedup \\
 \end{tabular}
 \end{table}
 
-\subsection{Scoring and Evolution Across Rounds}
+\subsubsection{Design Ranking}
+Designs are ranked by a fixed formula, with each design represented by its highest-fidelity result. A design is feasible if it meets the deflection, mass, and safety factor limits. Feasible designs are ordered by the margin score $S$ in \cref{eq:score}, where higher is better, $v_k$ is the measured value, $L_k$ is the limit, and the weights $w_k$ follow the priorities in the request and sum to one over mass $m$ and deflection $\delta$.
+\begin{equation}
+S = \sum_{k \in \{m,\delta\}} w_k \left( 1 - \frac{v_k}{L_k} \right)
+\label{eq:score}
+\end{equation}
+Infeasible designs follow, ordered by the total violation $T$ in \cref{eq:violation}, where lower is better and the excess $e_k$ is $\max(0, v_k - L_k)$ for an upper limit and $\max(0, L_k - v_k)$ for a lower limit.
+\begin{equation}
+T = \sum_{k} \frac{e_k}{\lvert L_k \rvert}
+\label{eq:violation}
+\end{equation}
+The safety factor therefore affects feasibility but earns no score, and designs without a usable result are listed last without a rank.
+
+\subsection{Feedback Loop}
 \label{sec:design:evolution}
-\todo{How designs are scored and ranked; how the evolution agent turns finished runs into feedback for the next round; when a round ends.}
+
+The evolution agent is a cloud model that reviews a finished round and tells the next round what to do differently. It runs only between rounds, when the goal of three passing designs has not been met and rounds remain. It returns a diagnosis and written feedback for the planner, and it may select one earlier design for a new design to build on, along with the changes to make to it. The planner then writes the remaining designs for the next round based on the previous rounds feedback. The agent may also propose a change when the requirements or run settings, and not the designs, appear to block success, but no change is applied without the user's approval. The user can also comment on the plan to have it redone. 
+
+The diagnosis is written by the model in the same call that produces the feedback, and it is not calculated or checked by any fixed procedure. It is based on a text summary of every design from every round, including its intent, the design it came from, its results against each limit, any warnings, and, for failed designs, the stage and reason of the failure. The summary also includes why the round ended, notes from the controller, the user's request and requirements, earlier feedback, the user's messages, and previously approved or rejected changes.
 
 \subsection{Steering Modes}
 \label{sec:design:modes}

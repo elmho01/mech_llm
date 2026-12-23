@@ -4,8 +4,10 @@ run_simulation() never raises for a bad input or a failed stage: it returns a re
 stage that failed and the reason, so the agent that made the inputs can read what was wrong."""
 import contextvars
 import json
+import os
 import pathlib
 import re
+import shutil
 import sys
 
 from core import runlog
@@ -131,6 +133,7 @@ for _name, _props in saved_materials().items():
 _CHECKS = checks.load("simulation")
 SINGULAR_FACTOR = _CHECKS["singular_factor"]
 SINGULAR_DEFAULT_MM = _CHECKS["singular_default_mm"]
+LOAD_PATCH_RADIUS_MM = _CHECKS["load_patch_radius_mm"]
 
 
 def hole_diameter_mm(face):
@@ -171,13 +174,15 @@ class _Failed(Exception):
         self.stage, self.error = stage, error
 
 
-def _new_record(step, support_faces, load_faces, load_force_n, support_dofs, material, fidelity, singular_radius_mm):
+def _new_record(step, support_faces, load_faces, load_force_n, support_dofs, material, fidelity, singular_radius_mm,
+                load_point=None):
     """The result record, filled in as the stages run. The inputs are echoed so every run can be reproduced."""
     return {
         "status": "failed", "stage": None, "error": None,
         "inputs": {"step_path": str(step), "support_faces": list(support_faces or []),
                    "load_faces": list(load_faces or []),
                    "load_force_n": list(load_force_n or []),
+                   "load_point": list(load_point or []),
                    "support_dofs": list(support_dofs), "material": material,
                    "fidelity": fidelity, "singular_radius_mm": singular_radius_mm,
                    "singular_radius_basis": "given" if singular_radius_mm is not None else None},
@@ -238,24 +243,34 @@ def _settle_singular_radius(record, faces, support_faces, singular_radius_mm, si
     return singular_radius_mm
 
 
-def _mesh_stage(record, step, workdir, fidelity, cad_volume_mm3, timeout_s, max_nodes):
+def _mesh_stage(record, step, workdir, fidelity, cad_volume_mm3, timeout_s, max_nodes, **options):
     r = mesh(step, workdir / "mesh.msh", fidelity=fidelity, cad_volume_mm3=cad_volume_mm3, timeout_s=timeout_s,
-             max_nodes=max_nodes)
+             max_nodes=max_nodes, **options)
     record["mesh"] = r
     record["cost"]["mesh_s"] = r.get("mesh_s")
     if not r["ok"]:
         raise _Failed("mesh", r.get("error") or "; ".join(r["problems"]))
 
 
-def _inp_stage(record, workdir, support_faces, load_faces, load_force_n, mat, support_dofs, timeout_s):
+def _patch_point(load_point, faces, load_faces):
+    """The load position, if the force is to act only on the part of the load faces around it: a position was given
+    and every load face is flat. A hole or other curved face carries the load over its whole surface."""
+    chosen = set(load_faces)
+    if load_point and all(f["type"] == "Plane" for f in faces if f["face"] in chosen):
+        return list(load_point)
+    return None
+
+
+def _inp_stage(record, workdir, support_faces, load_faces, load_force_n, mat, support_dofs, timeout_s,
+               max_moved=0.25, load_point=None):
     """Write the CalculiX input file. Returns what the writer reported (the nodes file among it)."""
     w = write_inp(workdir / "mesh.msh", workdir / "job.inp", support_faces, load_faces, load_force_n, mat,
-                  support_dofs, timeout_s)
+                  support_dofs, timeout_s, load_point=load_point, load_patch_radius_mm=LOAD_PATCH_RADIUS_MM)
     record["inp"] = w
     if not w["ok"]:
         raise _Failed("inp", w["error"])
     moved = w["load_moved_fraction"]
-    if moved > 0.25:
+    if max_moved is not None and moved > max_moved:
         raise _Failed("inp", f"{moved:.0%} of the load area touches the supports; "
                              "choose load faces away from the supports")
     if moved > 0:
@@ -307,23 +322,92 @@ def run_simulation(
     singular_factor=SINGULAR_FACTOR,
     max_nodes=MAX_NODES,        # a mesh with more nodes is not solved (None: no limit)
     solver_threads=1,           # CPU threads the solver may use (AuCaM charges the cores claimed times the run time)
+    load_point=None,            # [x, y, z] where the force acts (null: not compared); None: spread over the load faces
 ):
     """Mesh, solve and measure one part. Returns the record (also saved as <workdir>/sim_record.json)."""
     step = pathlib.Path(step_path)
     workdir = pathlib.Path(workdir) if workdir else step.parent / f"{step.stem}_sim"
     workdir.mkdir(parents=True, exist_ok=True)
     record = _new_record(step, support_faces, load_faces, load_force_n, support_dofs, material, fidelity,
-                         singular_radius_mm)
+                         singular_radius_mm, load_point)
     try:
         mat = _check_inputs(material, support_faces, load_faces, load_force_n, support_dofs, fidelity)
         faces = _check_faces(step, support_faces, load_faces, record)
         singular_radius_mm = _settle_singular_radius(record, faces, support_faces, singular_radius_mm,
                                                      singular_factor, max_nodes)
         _mesh_stage(record, step, workdir, fidelity, cad_volume_mm3, timeout_s, max_nodes)
-        w = _inp_stage(record, workdir, support_faces, load_faces, load_force_n, mat, support_dofs, timeout_s)
+        w = _inp_stage(record, workdir, support_faces, load_faces, load_force_n, mat, support_dofs, timeout_s,
+                       load_point=_patch_point(load_point, faces, load_faces))
         s = _solve_stage(record, workdir, timeout_s, solver_threads)
         _metrics_stage(record, s, w, mat, cad_volume_mm3, load_force_n, singular_radius_mm)
     except _Failed as e:
         return _fail(record, workdir, e.stage, e.error)
     record.update(status="success", stage="results")      # every stage passed
+    return _finish(record, workdir)
+
+
+# ---------------- a simulation prepared before it is solved (setup_prepares in settings/modes.csv) ----------------
+PREPARED = "prepared.json"                                              # in the setup folder
+DECK_FILES = ("mesh.msh", "job.inp", "job.nodes.npz", "job.spec.json")  # what a solve needs of the preparation
+
+
+def build_deck(step_path, cad_volume_mm3, support_faces, load_faces, load_force_n, material, support_dofs, workdir,
+               *, timeout_s, max_nodes, singular_radius_mm, elements_across, node_budget, size_floor_mm,
+               load_point=None):
+    """Mesh the part and write its input deck without solving, for a setup that is checked first. Nothing is
+    rejected for element quality or for load moved off the supports: the caller judges those. Returns (record,
+    material): a simulation record whose stage and error say what failed (stage None: the deck was written), and
+    the material's properties."""
+    step, workdir = pathlib.Path(step_path), pathlib.Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    record = _new_record(step, support_faces, load_faces, load_force_n, support_dofs, material, None,
+                         singular_radius_mm, load_point)
+    mat = None
+    try:
+        mat = _check_inputs(material, support_faces, load_faces, load_force_n, support_dofs, "coarse")
+        faces = _check_faces(step, support_faces, load_faces, record)
+        _settle_singular_radius(record, faces, support_faces, singular_radius_mm, SINGULAR_FACTOR, max_nodes)
+        _mesh_stage(record, step, workdir, "coarse", cad_volume_mm3, timeout_s, max_nodes, sicn_floor=0.0,
+                    elements_across=elements_across, node_budget=node_budget, size_floor=size_floor_mm)
+        _inp_stage(record, workdir, support_faces, load_faces, load_force_n, mat, support_dofs, timeout_s,
+                   max_moved=None, load_point=_patch_point(load_point, faces, load_faces))
+    except _Failed as e:
+        record.update(stage=e.stage, error=e.error)
+    finally:
+        if record["mesh"]:
+            record["mesh"].pop("fidelity", None)       # the numbers above decided the mesh, not a fidelity level
+    return record, mat
+
+
+def save_prepared(setup_dir, deck_dir, record, mat, cad_volume_mm3):
+    """Say which deck of setup_dir the solve takes."""
+    (pathlib.Path(setup_dir) / PREPARED).write_text(json.dumps(
+        {"folder": pathlib.Path(deck_dir).name, "cad_volume_mm3": cad_volume_mm3, "material": mat,
+         "record": record}, indent=2))
+
+
+def _link(src, dst):
+    try:
+        os.link(src, dst)               # no second copy of a large deck
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def solve_prepared(setup_dir, workdir, timeout_s=120, solver_threads=1):
+    """Solve what a setup prepared in setup_dir. The deck is linked into workdir, so that each solve has its own
+    folder with everything in it, like run_simulation's. Returns the record (also <workdir>/sim_record.json)."""
+    setup_dir, workdir = pathlib.Path(setup_dir), pathlib.Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    data = json.loads((setup_dir / PREPARED).read_text())
+    record = data["record"]
+    for name in DECK_FILES:
+        _link(setup_dir / data["folder"] / name, workdir / name)
+    w = record["inp"] = {**record["inp"], "nodes_path": str(workdir / "job.nodes.npz")}
+    try:
+        s = _solve_stage(record, workdir, timeout_s, solver_threads)
+        _metrics_stage(record, s, w, data["material"], data["cad_volume_mm3"], record["inputs"]["load_force_n"],
+                       record["inputs"]["singular_radius_mm"])
+    except _Failed as e:
+        return _fail(record, workdir, e.stage, e.error)
+    record.update(status="success", stage="results")
     return _finish(record, workdir)

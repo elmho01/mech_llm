@@ -26,7 +26,8 @@ from core import checks
 from core import llm
 from core import prompt_files
 from core import runlog
-from core.schemas import Brief, BriefFields, JobSpec, MaterialIn, PlanItem, Requirements, Strict, Tagged
+from core.schemas import (Brief, BriefFields, JobSpec, MaterialIn, PlanItem, Requirements, Strict, Tagged,
+                          load_point_text)
 from stages.sim_job import BUILT_IN, MATERIALS, add_material, describe_material, save_material, saved_materials
 
 _CHECKS = checks.load("planner")
@@ -64,6 +65,7 @@ NOTHING = ("", "none", "n/a", "na", "nothing", "no", "null")
 class CriteriaReply(BriefFields):
     """What the intake call returns: the tagged brief fields plus what the planner now also decides."""
     frame: str
+    load_point: list[Optional[float]]
     support_dofs: Tagged[list[int]]
     unsupported: list[str]
     not_tested: list[str] = []
@@ -125,7 +127,7 @@ class Criteria:
         return self.brief.assumed() + extra
 
     def as_dict(self):
-        out = {"frame": self.brief.frame}
+        out = {"frame": self.brief.frame, "load_point": self.brief.load_point}
         for k in LABELS:
             out[k] = {"value": self.value(k), "source": self.tagged(k).source}
         if self.not_tested:
@@ -206,8 +208,15 @@ def understand(request, answers=(), previous=None, *, new_materials=False, profi
             raise ValueError("support_dofs must be a non-empty subset of 1, 2, 3 without repeats")
         if not reply.frame.strip():
             raise ValueError("frame is empty")
+        point, box = reply.load_point, reply.envelope.value
+        if all(v is None for v in point):
+            point = []
+        elif len(point) != 3:
+            raise ValueError("load_point must be [x, y, z] or []")
+        if any(v is not None and not lo - 0.5 <= v <= hi + 0.5 for v, (lo, hi) in zip(point, (box.x, box.y, box.z))):
+            raise ValueError("load_point is outside the envelope")
         brief = Brief(**reply.model_dump(include=set(BriefFields.model_fields)), request=request.strip(),
-                      frame=reply.frame.strip())
+                      frame=reply.frame.strip(), load_point=point)
         return Criteria(brief, Tagged[list[int]](value=sorted(dofs), source=reply.support_dofs.source),
                         tuple(x.strip() for x in reply.not_tested if x.strip()))
 
@@ -303,6 +312,8 @@ def describe(criteria):
         if k == "support_dofs":
             label, v = "fixed directions", ", ".join(AXES[d - 1] for d in v)
         lines.append(f"  {label}{mark[k]}: {v if isinstance(v, str) else json.dumps(v)}")
+        if k == "load" and criteria.brief.load_point:
+            lines.append(f"  load position (mm): {load_point_text(criteria.brief.load_point)}")
         if k == "material" and v not in BUILT_IN and v in MATERIALS:
             lines.append(f"    not a built-in material, check these values: {describe_material(v)}")
     if criteria.not_tested:

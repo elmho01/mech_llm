@@ -15,6 +15,11 @@
     "solver_threads": 4,
     "cad_review_rounds": 3
   },
+  "setup_prepares": {
+    "_note": "Used over the blocks above in modes with setup_prepares (settings/modes.csv), where setup also asks a cloud model about the faces and the mesh, meshes and writes the input deck. Its launches are longer: 0.15 h is 540 s.",
+    "settings": {"setup_attempts": 2},
+    "limits": {"setup": {"cpu_hours": 0.15, "gpu_hours": 0.15}}
+  },
   "rerun": {
     "design_temperature_step": 0.0,
     "setup_temperature_step": 0.2

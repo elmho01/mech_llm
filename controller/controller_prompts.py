@@ -97,30 +97,47 @@ READ_ROUND = _c("read_round")
 # the whole system prompt of the round check (rounds.round_check_every), which asks only whether to end the round
 ROUND_CHECK = _c("round_check")
 
+# modes with setup_prepares: setup meshes, so re-solves are new meshes and there are no fidelity levels
+RUN_LAUNCHES_PREPARED = _c("run_launches_prepared")
+RUN_GPU_FREE_PREPARED = _c("run_gpu_free_prepared")
+ACTION_REFINE_PREPARED = _c("action_refine_prepared")
+REFINE_NEAR_LIMIT_RULE_PREPARED = _c("refine_near_limit_rule_prepared")
+READ_ESTIMATES_PREPARED = _c("read_estimates_prepared")
+RUN_RANKING_PREPARED = _c("run_ranking_prepared")
+FAILED_RESOLVE_RULE_PREPARED = _c("failed_resolve_rule_prepared")
+
 # ---------------- the system prompt: closing ----------------
 PRIORITY_SPEED = _c("priority_speed")
 BE_ECONOMICAL = _c("be_economical")
 
 
-def system_prompt(free=False, end_round=False, cad_review=False, refine_near_limit=False):
+def system_prompt(free=False, end_round=False, cad_review=False, refine_near_limit=False, prepared=False):
     """The system prompt of the controller. free (prompt "free" in settings/modes.csv): the model also starts the
     launches. end_round: the model may end the round. cad_review (cad_review "llm"): the model sets the picture
     review rounds, so the setting is described to it. refine_near_limit (refine_near_limit "llm"): the model is
-    the one to ask for the finer solve."""
-    runs = RUN_LAUNCHES + " " + (RUN_GPU_FREE if free else RUN_GPU)
+    the one to ask for the finer solve. prepared (setup_prepares): setup meshes the part."""
+    launches, gpu = RUN_LAUNCHES, RUN_GPU_FREE if free else RUN_GPU
+    if prepared:
+        launches, gpu = RUN_LAUNCHES_PREPARED, RUN_GPU_FREE_PREPARED if free else RUN_GPU
+    runs = launches + " " + gpu
     rerun = ACTION_RERUN.replace("{from_stages}", FROM_STAGES_FREE if free else FROM_STAGES)
     variant_rule = "- " + ("" if free else VARIANT_SLOT_RULE + " ") + VARIANT_PARENT_RULE
     read_rerun = READ_RERUN + ("" if free else " " + READ_REPEAT_STOPPED)
     return "\n\n".join([
         ROLE,
-        "\n".join([HEAD_RUNS, runs, RUN_GOAL, RUN_DECISION_POINTS, RUN_RANKING]),
+        "\n".join([HEAD_RUNS, runs, RUN_GOAL, RUN_DECISION_POINTS,
+                   RUN_RANKING_PREPARED if prepared else RUN_RANKING]),
         OPERATOR_MESSAGES,
-        "\n".join([REPLY_FORMAT, ACTION_KEEP, rerun, ACTION_REFINE, ACTION_VARIANT, ACTION_CANCEL, ACTION_STOP,
+        "\n".join([REPLY_FORMAT, ACTION_KEEP, rerun, ACTION_REFINE_PREPARED if prepared else ACTION_REFINE,
+                   ACTION_VARIANT, ACTION_CANCEL, ACTION_STOP,
                    *([ACTION_END_ROUND] if end_round else []),
-                   variant_rule, PREFER_FIX_RULE_FREE if free else PREFER_FIX_RULE, FAILED_RESOLVE_RULE,
-                   *([REFINE_NEAR_LIMIT_RULE] if refine_near_limit else []),
+                   variant_rule, PREFER_FIX_RULE_FREE if free else PREFER_FIX_RULE,
+                   FAILED_RESOLVE_RULE_PREPARED if prepared else FAILED_RESOLVE_RULE,
+                   *([REFINE_NEAR_LIMIT_RULE_PREPARED if prepared else REFINE_NEAR_LIMIT_RULE]
+                     if refine_near_limit else []),
                    OPTIONAL_SETTINGS]),
-        "\n".join([HEAD_READING, READ_SUCCESS, READ_FACES, read_rerun, READ_ENVELOPE, READ_SPEND, READ_ESTIMATES]
+        "\n".join([HEAD_READING, READ_SUCCESS, READ_FACES, read_rerun, READ_ENVELOPE, READ_SPEND,
+                   READ_ESTIMATES_PREPARED if prepared else READ_ESTIMATES]
                   + ([READ_CAD_REVIEW] if cad_review else []) + ([READ_ROUND] if end_round else [])),
         PRIORITY_SPEED,
         BE_ECONOMICAL,
@@ -135,6 +152,7 @@ SCHEDULE_FOR_A_CLOSE_ONE = _s("for_a_close_one")
 FACTS_HEADING = _s("facts_heading")
 FACT_LOCAL_MODEL = _s("local_model")
 FACT_SOLVE_STEPS = _s("solve_steps")
+FACT_SOLVE_STEPS_PREPARED = _s("solve_steps_prepared")
 FACT_GPU_OUT_OF_MEMORY = _s("gpu_out_of_memory")
 FACT_GPU_SLOWS_MODEL = _s("gpu_slows_model")
 FACT_CPU_SOLVE = _s("cpu_solve")
@@ -149,6 +167,7 @@ SCHEDULE_PROMPT = "\n\n".join([
                FACT_CPU_SOLVE, FACT_NO_QUEUE, FACT_LAUNCH_LIMITS]),
     SCHEDULE_REPLY,
 ])
+SCHEDULE_PROMPT_PREPARED = SCHEDULE_PROMPT.replace(FACT_SOLVE_STEPS, FACT_SOLVE_STEPS_PREPARED)
 
 # evolution.seed_hint: an earlier round's script whose results cannot be quoted (not simulated, or the criteria changed)
 SEED_INTRO = _b("seed_intro")

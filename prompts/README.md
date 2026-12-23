@@ -7,7 +7,7 @@ One file per model. Edit the text under a `=== name ===` line; the change applie
 | `intake.md` | cloud | your request -> criteria |
 | `planner.md` | cloud | criteria -> designs |
 | `builder.md` | local | the CadQuery script, and every redo of it |
-| `setup.md` | local | which faces are held and loaded |
+| `setup.md` | local; cloud for the checks (llm) | which faces are held and loaded; with `setup_prepares`, whether that and the mesh are right |
 | `cad_check.md` | cloud | does the pictured part look right |
 | `controller.md` | cloud | what to retry, refine or drop (mixed, llm) |
 | `scheduler.md` | cloud | which waiting launches start (llm) |

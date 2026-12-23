@@ -14,6 +14,7 @@
       "controller": {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 4000, "effort": "low"},
       "judge":      {"backend": "anthropic", "model": "claude-sonnet-5-5", "max_tokens": 16000, "effort": "medium"},
       "cad_check":  {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 3000, "effort": "medium"},
+      "setup_check": {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 3000, "effort": "medium"},
       "builder":    {"backend": "ollama", "model": "cad_llm"},
       "setup":      {"backend": "ollama", "model": "cad_llm"}
     },
@@ -24,6 +25,7 @@
       "controller": {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 4000, "effort": "low"},
       "judge":      {"backend": "anthropic", "model": "claude-sonnet-5-5", "max_tokens": 16000, "effort": "medium"},
       "cad_check":  {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 3000, "effort": "medium"},
+      "setup_check": {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 3000, "effort": "medium"},
       "builder":    {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 16000},
       "setup":      {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 8000}
     },
@@ -34,6 +36,7 @@
       "controller": {"backend": "ollama", "model": "cad_llm"},
       "judge":      {"backend": "ollama", "model": "cad_llm"},
       "cad_check":  {"backend": "ollama", "model": "cad_llm"},
+      "setup_check": {"backend": "ollama", "model": "cad_llm"},
       "builder":    {"backend": "ollama", "model": "cad_llm"},
       "setup":      {"backend": "ollama", "model": "cad_llm"}
     }

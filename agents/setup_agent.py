@@ -11,15 +11,19 @@ import json
 import math
 import os
 import pathlib
+from typing import Literal
 
+from agents.cad_check import image_block
 from core import llm
 from core import runlog
+from core import stopper
 from ui import visualize
 from stages.tools import describe_faces
 from core import checks
 from core import prompt_files
-from core.schemas import Strict
-from stages.sim_job import run_simulation
+from core.schemas import Strict, load_point_text
+from stages.mesh_tool import measure
+from stages.sim_job import LOAD_PATCH_RADIUS_MM, build_deck, hole_diameter_mm, run_simulation, save_prepared
 
 _CHECKS = checks.load("setup_agent")
 SIZE_TOL_MM = _CHECKS["size_tol_mm"]      # a declared hole diameter against a face's extent
@@ -57,6 +61,8 @@ def user_prompt(job, faces):
              f"Interfaces required: {r.interfaces}",
              f"Total load (fx, fy, fz) in N: {tuple(r.load)}",
              f"Support faces will be fixed in: {axes}"]
+    if r.load_point:
+        lines.insert(-1, f"Load position in mm: {load_point_text(r.load_point)}")
     if job.setup_prompt:               # planner-written jobs only, so the prompt of other jobs is unchanged
         lines += ["", f"Design idea of this part: {job.intent}",
                   "Notes from the planner (guidance only: if they disagree with the requirements above, the "
@@ -353,7 +359,8 @@ class _SetupSession:
         sim = self.simulate(self.step, self.cad_volume_mm3, picked["support_faces"], picked["load_faces"],
                             job.requirements.load, job.requirements.material,
                             support_dofs=tuple(job.support_dofs), fidelity=job.fidelity,
-                            workdir=self.workdir / f"attempt{k}", timeout_s=self.timeout_s)
+                            workdir=self.workdir / f"attempt{k}", timeout_s=self.timeout_s,
+                            load_point=job.requirements.load_point)
         if sim["status"] == "success":
             row["outcome"] = "solved"
             return self.finish("success", stage=sim["stage"], sim=sim)
@@ -394,3 +401,378 @@ def run_setup(job, step_path, cad_volume_mm3, workdir=None, max_attempts=3, prof
                             temperature=temperature, seed=seed, solve=solve, use_schema=use_schema,
                             timeout_s=timeout_s, view=view, simulate=simulate)
     return session.run(list_faces, hint)
+
+
+# ---------------- a setup that is checked and prepared (setup_prepares in settings/modes.csv) ----------------
+# The setup agent above picks the faces. The setup_check model then judges the pick and sets the mesh, code meshes
+# and writes the input deck, and the model judges that. Code keeps the numbers inside their ranges, stops the loops
+# and refuses only what cannot be solved at all. Nothing is solved here.
+RANGES = checks.load("setup_check")
+MESH_NUMBERS = ("elements_across", "node_budget", "size_floor_mm")
+POOR_QUALITY, MOVED_LIMIT = 0.05, 0.25      # used only when the model gives no answer about a mesh
+
+
+class FaceCheck(Strict):
+    action: Literal["accept", "repick", "redesign"]
+    elements_across: float | None = None
+    node_budget: int | None = None
+    size_floor_mm: float | None = None
+    stress_radius_mm: float | None = None
+    why: str = ""
+
+
+class MeshCheck(Strict):
+    action: Literal["accept", "remesh", "repick_faces", "redesign"]
+    elements_across: float | None = None
+    node_budget: int | None = None
+    size_floor_mm: float | None = None
+    why: str = ""
+
+
+def radius_range(faces, support_faces):
+    """[low, high] in mm of the distance from the supports inside which stress may be ignored."""
+    chosen = set(support_faces)
+    d = [hole_diameter_mm(f) for f in faces if f["face"] in chosen and f["type"] == "Cylinder"]
+    if not d:
+        return list(RANGES["stress_radius_flat_mm"])
+    return [round(k * max(d) / 2, 3) for k in RANGES["stress_radius_hole_factor"]]
+
+
+def _within(name, value, low, high, warnings):
+    out = min(max(value, low), high)
+    if out != value:
+        warnings.append(f"{name} {value:g} was outside {low:g} to {high:g}: {out:g} used")
+    return out
+
+
+def _sees_pictures(profile):
+    return llm.config()["backends"][llm.role_settings("setup_check", profile)["backend"]]["type"] == "anthropic"
+
+
+class _Ended(Exception):
+    """The checked setup is over without a deck to solve."""
+
+    def __init__(self, reason, error, stage="setup", sim=None):
+        super().__init__(error)
+        self.reason, self.error, self.stage, self.sim = reason, str(error)[:1500], stage, sim
+
+
+class _Repick(Exception):
+    """The check sent the face choice back."""
+
+
+class _CheckedSetup:
+    def __init__(self, job, step, cad_volume_mm3, workdir, *, radius_file, max_attempts, profile, temperature, seed,
+                 use_schema, timeout_s, view, max_nodes, asked, list_faces, hint):
+        self.job, self.step, self.cad_volume_mm3, self.workdir = job, step, cad_volume_mm3, workdir
+        self.radius_file = pathlib.Path(radius_file)
+        self.max_attempts, self.profile, self.temperature, self.seed = max_attempts, profile, temperature, seed
+        self.use_schema, self.timeout_s, self.max_nodes = use_schema, timeout_s, max_nodes
+        self.view = os.environ.get("MECH_LLM_VIEWS") == "1" if view is None else view
+        self.asked = {k: v for k, v in asked.items() if v is not None}      # mesh numbers the controller set
+        self.list_faces, self.hint = list_faces, hint
+        self.out = {"design_id": job.design_id, "status": "failed", "reason": None, "stage": "setup",
+                    "error": None, "choice": None, "attempts": [], "warnings": [], "sim": None,
+                    "step_path": str(step), "load_force_n": list(job.requirements.load), "view_path": None,
+                    "reviews": [], "mesh": {}, "redesign": False}
+        self.faces, self.rejected, self.picks, self.decks = [], [], 0, 0
+        self.pick_warnings = []          # the doubts about the current pick: dropped when the faces are chosen again
+        self.repicks_left, self.remeshes_left = RANGES["face_repicks"], RANGES["remeshes"]
+
+    # ---- the whole setup ----
+    def run(self, choice):
+        try:
+            table = self.list_faces(self.step)
+            if not table["ok"]:
+                raise _Ended("faces", table["error"], "faces")
+            self.faces = table["faces"]
+            if choice is None:
+                self._choose_and_prepare()
+            else:                                   # a re-solve: these faces, another mesh
+                self.out["choice"] = choice
+                self.out["attempts"].append({"attempt": 1, "outcome": "kept", **choice})
+                self._prepare(choice, self._numbers({}), self._radius(choice, None), fixed=True)
+        except _Ended as e:
+            return self._finish("failed", e.reason, e.error, e.stage, e.sim)
+        return self._finish("success")
+
+    def _choose_and_prepare(self):
+        hint = self.hint
+        while True:
+            picked = self._pick(hint)
+            try:
+                review = self._check_faces(picked)
+                if review is not None and review.action == "redesign":
+                    self.out["redesign"] = True
+                    raise _Ended("redesign", "the check says only another part can cure this: " + review.why)
+                if review is not None and review.action == "repick":
+                    raise _Repick(review.why)
+                given = review.model_dump() if review is not None else {}
+                radius = self._radius(picked, given.get("stress_radius_mm"))
+                return self._prepare(picked, self._numbers(given), radius, fixed=False)
+            except _Repick as e:
+                why = str(e)
+                if self.repicks_left <= 0:
+                    raise _Ended("face_review", "the check rejected the faces again: " + why) from None
+                self.repicks_left -= 1
+                self.rejected.append(picked)
+                again = prompt_files.fill(prompt_files.get("setup", "repick_hint"), support=picked["support_faces"],
+                                          load=picked["load_faces"], why=why[:800])
+                hint = f"{self.hint}\n\n{again}" if self.hint else again
+
+    def _pick(self, hint):
+        """The setup agent's face choice, through the same conversation and code checks as run_setup."""
+        self.picks += 1
+        out = run_setup(self.job, self.step, self.cad_volume_mm3, workdir=self.workdir / f"pick{self.picks}",
+                        max_attempts=self.max_attempts, profile=self.profile, temperature=self.temperature,
+                        seed=None if self.seed is None else self.seed + 100 * (self.picks - 1), solve=False,
+                        use_schema=self.use_schema, timeout_s=self.timeout_s, view=False,
+                        list_faces=self.list_faces, hint=hint)
+        for a in out["attempts"]:
+            self.out["attempts"].append({**a, "attempt": len(self.out["attempts"]) + 1})
+        if out["status"] != "success":
+            raise _Ended(out["reason"], out["error"], out["stage"])
+        picked = out["choice"]
+        self.out["choice"] = picked
+        self.out["warnings"] = [w for w in self.out["warnings"] if w not in self.pick_warnings] + out["warnings"]
+        self.pick_warnings = list(out["warnings"])
+        if picked in self.rejected:
+            raise _Ended("face_review", "the setup agent chose faces the check had rejected")
+        return picked
+
+    # ---- the numbers ----
+    def _numbers(self, given):
+        """The three mesh numbers: the controller's where it set them, else the check's, else the defaults, each
+        inside its range."""
+        out = {}
+        for name in MESH_NUMBERS:
+            value = self.asked.get(name, given.get(name))
+            if value is None:
+                value = RANGES["defaults"][name]
+            out[name] = _within(name, value, *RANGES[name], self.out["warnings"])
+        out["node_budget"] = int(out["node_budget"])
+        return out
+
+    def _radius_key(self, picked):
+        return json.dumps([picked["support_faces"], picked["load_faces"]])
+
+    def _radius(self, picked, given):
+        """The stress-exclusion radius of these faces on this design. The first one used is kept (radius_file), so
+        that it is never chosen again after a stress result was seen."""
+        try:
+            kept = json.loads(self.radius_file.read_text()).get(self._radius_key(picked))
+        except (OSError, ValueError):
+            kept = None
+        if kept is not None:
+            if given is not None and abs(given - kept) > 1e-6:
+                self.out["warnings"].append(f"stress radius {kept:g} mm kept from the earlier solve of these faces")
+            return kept
+        if given is None:
+            return None                     # sim_job's own rule
+        return _within("stress_radius_mm", given, *radius_range(self.faces, picked["support_faces"]),
+                       self.out["warnings"])
+
+    def _keep_radius(self, picked, radius):
+        try:
+            data = json.loads(self.radius_file.read_text())
+        except (OSError, ValueError):
+            data = {}
+        data[self._radius_key(picked)] = radius
+        self.radius_file.write_text(json.dumps(data))
+
+    # ---- the model ----
+    def _prompt(self, name, **slots):
+        lo_hi = {"elements": RANGES["elements_across"], "nodes": RANGES["node_budget"],
+                 "floor": RANGES["size_floor_mm"]}
+        for key, (low, high) in lo_hi.items():
+            slots.update({f"{key}_low": f"{low:g}" if key != "nodes" else f"{low:,}",
+                          f"{key}_high": f"{high:g}" if key != "nodes" else f"{high:,}"})
+        slots["patch_radius"] = f"{LOAD_PATCH_RADIUS_MM:g}"
+        return prompt_files.fill(prompt_files.get("setup", name), **slots)
+
+    def _ask(self, tag, system, content, schema):
+        """The model's answer, or None when there is no usable one (noted as a warning)."""
+        try:
+            reply = llm.complete("setup_check", [{"role": "system", "content": system},
+                                                 {"role": "user", "content": content}],
+                                 profile=self.profile, schema=schema if self.use_schema else None,
+                                 timeout_s=self.timeout_s)
+            (self.workdir / f"{tag}.txt").write_text(reply.text)
+            answer = schema.model_validate(reply.json())
+        except stopper.Stopped:
+            raise
+        except Exception as e:
+            self.out["warnings"].append(f"{tag}: no usable answer, code used its own rules "
+                                        f"({type(e).__name__}: {str(e)[:200]})")
+            return None
+        self.out["reviews"].append({"check": tag, **answer.model_dump(exclude_none=True)})
+        return answer
+
+    def _brief(self, picked):
+        lines = [user_prompt(self.job, self.faces), "",
+                 f"Chosen: support faces {picked['support_faces']}, load faces {picked['load_faces']}"]
+        if self.out["warnings"]:
+            lines.append("Code noticed: " + "; ".join(self.out["warnings"]))
+        return lines
+
+    def _check_faces(self, picked):
+        lines = self._brief(picked)
+        m = measure(self.step, self.timeout_s)
+        if m["ok"]:
+            x, y, z = m["bbox_mm"]
+            lines.append(f"Part: {x:g} x {y:g} x {z:g} mm, volume {m['volume_mm3']:,.0f} mm3, shortest edge "
+                         f"{m['shortest_edge_mm']:.3g} mm")
+        if self.asked:
+            lines.append(f"The controller set these mesh numbers, which are used as given: {self.asked}")
+        if self.hint:
+            lines += ["", self.hint]
+        low, high = radius_range(self.faces, picked["support_faces"])
+        system = self._prompt("face_check", radius_low=f"{low:g}", radius_high=f"{high:g}")
+        content = "\n".join(lines)
+        if _sees_pictures(self.profile):
+            picture = self.workdir / f"check{self.picks}.png"
+            drawn = visualize.render(self.step, picture, picked["support_faces"], picked["load_faces"],
+                                     self.job.requirements.load)
+            if drawn["ok"]:
+                content = [{"type": "text", "text": content + "\n\n"
+                            + prompt_files.get("setup", "face_check_picture")}, image_block(picture)]
+            else:
+                self.out["warnings"].append("the check had no picture: " + str(drawn["error"])[-200:])
+        return self._ask(f"face_check{self.picks}", system, content, FaceCheck)
+
+    # ---- mesh and input deck ----
+    def _build(self, picked, numbers, radius):
+        self.decks += 1
+        folder = self.workdir / f"mesh{self.decks}"
+        record, mat = build_deck(self.step, self.cad_volume_mm3, picked["support_faces"], picked["load_faces"],
+                                 self.job.requirements.load, self.job.requirements.material,
+                                 tuple(self.job.support_dofs), folder, timeout_s=self.timeout_s,
+                                 max_nodes=self.max_nodes, singular_radius_mm=radius,
+                                 load_point=self.job.requirements.load_point, **numbers)
+        return folder, record, mat
+
+    def _report(self, picked, numbers, record, fixed):
+        mesh, deck = record.get("mesh") or {}, record.get("inp") or {}
+        lines = self._brief(picked)
+        if fixed and self.hint:
+            lines += ["", self.hint]
+        lines += ["", f"Mesh settings used: {numbers}"]
+        keys = ("n_nodes", "n_tets", "sicn_min", "sicn_mean", "n_inverted", "volume_err", "size_max_mm",
+                "size_budget_mm", "shortest_edge_mm", "shortest_edge_at_mm", "mesh_s")
+        lines.append("Mesh report: " + json.dumps({k: mesh[k] for k in keys if k in mesh}))
+        if "load_center_mm" in deck:
+            lines.append(f"The force acts on {deck['load_area_mm2']:.0f} mm2 of the load faces, centred at "
+                         f"{deck['load_center_mm']}")
+        if "load_moved_fraction" in deck:
+            lines.append(f"Share of the load area moved off nodes shared with a support: "
+                         f"{deck['load_moved_fraction']:.1%}")
+        if record["stage"]:
+            lines.append(f"This mesh cannot be solved. It failed at {record['stage']}: {str(record['error'])[-800:]}")
+        lines.append(f"Other meshes you may still ask for: {self.remeshes_left}.")
+        lines.append("The faces are those of a solved design and cannot change." if fixed else
+                     f"Times the faces may still be chosen again: {self.repicks_left}.")
+        return "\n".join(lines)
+
+    def _prepare(self, picked, numbers, radius, *, fixed):
+        """Mesh and write the deck until the model accepts one or no other mesh is allowed."""
+        good, tried = None, []
+        while True:
+            tried.append(numbers)
+            folder, record, mat = self._build(picked, numbers, radius)
+            built = record["stage"] is None
+            if built:
+                good = (folder, record, mat)
+            review = self._ask(f"mesh_check{self.decks}", self._prompt("mesh_check"),
+                               self._report(picked, numbers, record, fixed), MeshCheck)
+            if review is None:
+                return self._by_rules(picked, folder, record, mat)
+            if review.action == "redesign":
+                self.out["redesign"] = True
+                raise _Ended("redesign", "the check says only another part can cure this: " + review.why)
+            if review.action == "repick_faces":
+                if fixed:
+                    raise _Ended("simulation", "the check asked for other faces, which a re-solve cannot change: "
+                                 + review.why, "inp", record)
+                raise _Repick(review.why)
+            if review.action == "accept":
+                if not built:
+                    raise _Ended("simulation", record["error"], record["stage"], record)
+                return self._take(picked, folder, record, mat)
+            new = {**numbers, **{k: v for k, v in review.model_dump().items() if k in numbers and v is not None}}
+            new = {k: _within(k, v, *RANGES[k], self.out["warnings"]) for k, v in new.items()}
+            new["node_budget"] = int(new["node_budget"])
+            if self.remeshes_left <= 0 or new in tried:
+                if good is None:
+                    raise _Ended("simulation", record["error"], record["stage"], record)
+                self.out["warnings"].append("the check asked for another mesh and none was left: the last mesh that "
+                                            "could be solved is used (" + review.why + ")")
+                return self._take(picked, *good)
+            self.remeshes_left -= 1
+            numbers = new
+
+    def _by_rules(self, picked, folder, record, mat):
+        """No answer about this mesh: the rules of an unchecked setup."""
+        if record["stage"]:
+            raise _Ended("simulation", record["error"], record["stage"], record)
+        quality, moved = record["mesh"]["sicn_min"], record["inp"]["load_moved_fraction"]
+        if quality < POOR_QUALITY:
+            record.update(stage="mesh", error=f"worst element quality {quality:.3f} < {POOR_QUALITY}")
+        elif moved > MOVED_LIMIT:
+            record.update(stage="inp", error=f"{moved:.0%} of the load area touches the supports; "
+                                             "choose load faces away from the supports")
+        if record["stage"]:
+            raise _Ended("simulation", record["error"], record["stage"], record)
+        return self._take(picked, folder, record, mat)
+
+    def _take(self, picked, folder, record, mat):
+        """This deck is the one the solve takes."""
+        quality, moved = record["mesh"]["sicn_min"], record["inp"]["load_moved_fraction"]
+        if quality < POOR_QUALITY:
+            self.out["warnings"].append(f"solved with worst element quality {quality:.3f}")
+        if moved > MOVED_LIMIT:
+            self.out["warnings"].append(f"solved with {moved:.0%} of the load area moved off the supports")
+        save_prepared(self.workdir, folder, record, mat, self.cad_volume_mm3)
+        self._keep_radius(picked, record["inputs"]["singular_radius_mm"])
+        self.out["mesh"] = record["mesh"]
+
+    # ---- the record ----
+    def _finish(self, status, reason=None, error=None, stage="setup", sim=None):
+        out = self.out
+        out.update(status=status, reason=reason, stage=stage, error=error)
+        if status == "failed":
+            if sim is None:
+                sim = {"status": "failed", "stage": stage, "error": error,
+                       "inputs": out["choice"] or {"support_faces": [], "load_faces": []}}
+            else:
+                self.out["mesh"] = sim.get("mesh") or {}
+                sim = {**sim, "status": "failed", "stage": stage, "error": error}
+            out["sim"] = {**sim, "warnings": sim.get("warnings", []) + out["warnings"]}
+        runlog.write("face_setup", status=status, reason=reason, error=error, choice=out["choice"],
+                     attempts=out["attempts"], warnings=out["warnings"], reviews=out["reviews"])
+        record = self.workdir / "setup_record.json"
+        out["view_path"] = str(self.workdir / "view.png") if self.view else None
+        record.write_text(json.dumps(out, indent=2))
+        if self.view:
+            drawn = visualize.render_record(record)
+            if not drawn["ok"]:
+                out.update(view_path=None, view_error=drawn["error"][-500:])
+                record.write_text(json.dumps(out, indent=2))
+        return out
+
+
+def run_checked_setup(job, step_path, cad_volume_mm3, workdir, *, radius_file, choice=None, max_attempts=2,
+                      profile=None, temperature=0.1, seed=None, use_schema=True, timeout_s=300, view=None,
+                      max_nodes=None, mesh_numbers=None, list_faces=describe_faces, hint=None):
+    """Choose faces, have them checked, mesh the part and write its input deck in workdir, ready for
+    sim_job.solve_prepared. choice: keep these faces and only mesh again. mesh_numbers: those of MESH_NUMBERS the
+    controller set. radius_file: where the design's stress-exclusion radius is kept per face choice.
+
+    Returns run_setup's record plus "reviews", "mesh" and "redesign". reason may also be face_review or redesign, or
+    simulation with stage mesh or inp."""
+    step, workdir = pathlib.Path(step_path), pathlib.Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    session = _CheckedSetup(job, step, cad_volume_mm3, workdir, radius_file=radius_file, max_attempts=max_attempts,
+                            profile=profile, temperature=temperature, seed=job.seed if seed is None else seed,
+                            use_schema=use_schema, timeout_s=timeout_s, view=view, max_nodes=max_nodes,
+                            asked=mesh_numbers or {}, list_faces=list_faces, hint=hint)
+    return session.run(choice)

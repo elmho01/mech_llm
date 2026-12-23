@@ -43,7 +43,8 @@ class ModelCalls:
         design_id = call["st"].job.design_id if call["st"] is not None else None
         system = (P.ROUND_CHECK if call["kind"] == "round" else
                   P.system_prompt(self.rules.free_prompt, "llm" in self.round_triggers,
-                                  self.rules.cad_review == "llm", self.rules.refine_near_limit == "llm"))
+                                  self.rules.cad_review == "llm", self.rules.refine_near_limit == "llm",
+                                  self.rules.setup_prepares))
         with runlog.about(round=self.round_no, design_id=design_id, controller_call=call["id"]), \
                 calls.through(self.broker, abandoned=lambda: call["dropped"],
                               row=(self.round_no, "controller", "", 0)):

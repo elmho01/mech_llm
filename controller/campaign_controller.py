@@ -67,6 +67,8 @@ import time
 from dataclasses import dataclass, field
 
 from controller import controller_llm as C
+from core import checks
+from core import llm
 from aucam import CampaignController, CampaignDecision, LaunchPriority, LaunchRequest, PolicyResult
 from campaign.budget import Budget
 from controller.campaign_log import check_lines, narrate, parts, simple_lines, stage_word
@@ -81,9 +83,11 @@ from core import runlog
 from core import stopper
 from stages.stage_schemas import RunSettings, StageRecord
 from stages.launch import RESULT_STAGE, design_hint, finalize_result, length_hint, setup_hint
-from core.value_table import STAGES, cpu_threads, load_table, local_model_limit
+from core.value_table import STAGES, cpu_threads, for_mode, load_table, local_model_limit
 
 MODES = mode_names()            # the columns of settings/modes.csv
+SETUP_CHECK = checks.load("setup_check")                            # for modes with setup_prepares
+MESH_NUMBERS = ("elements_across", "node_budget", "size_floor_mm")
 
 
 STOP_WORDS = ("stop", "q")       # typed in the terminal: end the campaign, no model call
@@ -139,6 +143,7 @@ class DesignState:
     launch_hint: str | None = None       # what its first CAD launch was told; a retry is told it again
     node_floor: int | None = None        # a refine failed on the mesh node limit at this max_nodes: more is needed
     failed_resolve: dict | None = None   # refines that failed since the last good solve: how often, and the last one
+    remeshing: bool = False              # setup_prepares: the setup in flight only meshes solved faces again
 
 
 def _priority(name):
@@ -190,13 +195,17 @@ class StageController(ModelCalls, CampaignController):
             raise ValueError("two jobs have the same design_id")
         self.mode, self.campaign_name = self.rules.name, name
         self.echo, self.t0 = echo, time.time()
-        self.table = load_table(table)
+        self.table = for_mode(load_table(table), self.rules)
         self.settings = RunSettings.model_validate(self.table["settings"])
+        if self.rules.setup_prepares:
+            self.settings = self.settings.model_copy(update={"setup_prepares": True})
         if self.rules.cad_review == "off":      # no picture review, so no rebuild from it
             self.settings = self.settings.model_copy(update={"cad_review_rounds": 0})
         self.cfg, self.goal, self.bounds = self.table["controller"], self.table["goal"], self.table["bounds"]
         if self.rules.cad_review != "llm":      # a rule in this mode (value table): not offered to the model
             self.bounds = {k: v for k, v in self.bounds.items() if k != "cad_review_rounds"}
+        if self.rules.setup_prepares:           # the mesh numbers the model may set, in place of fidelity
+            self.bounds = {**self.bounds, **{k: list(SETUP_CHECK[k]) for k in MESH_NUMBERS}}
         self.round_no = round_info.number if round_info is not None else 1
         self.costs = Budget(spending, round_no=self.round_no)      # live_campaign gives it the ledger, which it also files in
         self.workdir = pathlib.Path(workdir).resolve()
@@ -298,7 +307,8 @@ class StageController(ModelCalls, CampaignController):
             return self.settings
         return RunSettings.model_validate({**self.settings.model_dump(), **upd})
 
-    def _request(self, st, stage, hint=None, priority=LaunchPriority.NORMAL, overrides=None):
+    def _request(self, st, stage, hint=None, priority=LaunchPriority.NORMAL, overrides=None, reuse=None):
+        """reuse (setup_prepares): a stage record whose faces this setup keeps, to mesh them again."""
         settings = self._settings_for(st, stage, overrides)
         most = cpu_threads(self.table)          # a claim over the capacity would never start
         if settings.solver_threads > most:
@@ -313,10 +323,15 @@ class StageController(ModelCalls, CampaignController):
                "try_dir": st.design.try_dir if stage != "design" and st.design else None}
         if stage == "solve":
             s = st.setup
-            ctx.update(choice=s.choice, setup_dir=s.setup_dir, view_path=s.view_path, setup_warnings=s.warnings)
+            ctx.update(choice=s.choice, setup_dir=s.setup_dir, view_path=s.view_path, setup_warnings=s.warnings,
+                       try_dir=s.try_dir or ctx["try_dir"])
+        elif reuse is not None:
+            ctx.update(choice=reuse.choice, try_dir=reuse.try_dir)
         resources = dict(self.table["claims"][stage])      # design and setup claim the GPU their local model uses
         if stage == "solve":
             resources["cpus"] = settings.solver_threads        # a solve claims the threads it runs with
+        elif reuse is not None and llm.role_settings("setup_check", settings.profile)["placement"] == "cloud":
+            resources.pop("gpus", None)                        # no local model: it only meshes and asks the cloud
         return LaunchRequest.make(stage, priority, context=ctx, requester=f"controller.{self.mode}",
                                   spending_limit=dict(self.table["limits"][stage]),
                                   resources=resources)
@@ -582,6 +597,7 @@ class StageController(ModelCalls, CampaignController):
             self._log(st, rec, Action("stop", why="repeated_design: the rerun made the same script again"))
             return self._finish(st, st.last_failure)
         st.design, st.setup, st.failed_choices, st.failed_resolve = rec, None, [], None
+        st.remeshing = False
         self._log(st, rec, Action("next", "setup", why="design succeeded"))
         self._queue(st, "setup", priority=LaunchPriority.HIGH)
 
@@ -612,7 +628,11 @@ class StageController(ModelCalls, CampaignController):
             return self._finish(st, st.last_failure)
         st.setup = rec
         self._log(st, rec, Action("next", "solve", why="setup succeeded"))
-        self._queue(st, "solve", priority=LaunchPriority.HIGH)
+        over = None
+        if st.remeshing:                        # the solve takes the settings the re-solve was asked with
+            st.remeshing = False
+            over = {"solver_threads": rec.settings.solver_threads, "timeout_s": rec.settings.timeout_s}
+        self._queue(st, "solve", priority=LaunchPriority.HIGH, overrides=over)
 
     def _solve_succeeded(self, st, rec):
         if self.rules.after_solve != "keep":
@@ -631,7 +651,7 @@ class StageController(ModelCalls, CampaignController):
         st.last_failure = ResultRecord.model_validate(rec.result)
         if self.rules.after_failure == "llm":
             return self._llm_failure(st, rec)
-        if st.refining and rec.stage == "solve":
+        if self._in_refine(st, rec):
             return self._refine_failed(st, rec)
         action = self.decide_action(st, rec)
         self._log(st, rec, action)
@@ -647,8 +667,9 @@ class StageController(ModelCalls, CampaignController):
     def _llm_failure(self, st, rec):
         """A failed stage when the model decides failures: a failed refine keeps the best solve, a routine failure
         (routine_failures_to_rules) goes to the rules, anything else to the model."""
-        if st.refining and rec.stage == "solve":
+        if self._in_refine(st, rec):
             return self._refine_failed(st, rec)
+        st.remeshing = False
         if rec.stage == "solve" and rec.choice is not None:
             st.failed_choices.append(rec.choice)
         if self._routine(st, rec):
@@ -659,6 +680,10 @@ class StageController(ModelCalls, CampaignController):
             return self._apply_rules_action(st, rec, action)
         return self._ask(st, rec)
 
+    def _in_refine(self, st, rec):
+        """Is this stage part of a refine: its solve, or (setup_prepares) the meshing before it."""
+        return st.refining and (rec.stage == "solve" or (rec.stage == "setup" and self.rules.setup_prepares))
+
     def _refine_failed(self, st, rec):
         """A re-solve failed: the best earlier solve stands. Remember what failed, for the model."""
         if "mesh too fine" in (rec.error or "") and rec.settings.max_nodes:
@@ -668,7 +693,9 @@ class StageController(ModelCalls, CampaignController):
         error = error.split(". ")[0] if "mesh too fine" in error else error[-300:]
         st.failed_resolve = {"times": (st.failed_resolve or {}).get("times", 0) + 1, "fidelity": rec.fidelity,
                              "max_nodes": rec.settings.max_nodes, "error": error}
-        st.refining = False
+        if self.rules.setup_prepares:
+            st.failed_resolve["mesh"] = {k: getattr(rec.settings, k) for k in MESH_NUMBERS}
+        st.refining = st.remeshing = False
         self._finer_solve_failed(st, rec.fidelity)
         self._log(st, rec, Action("done", why="refine failed: the best earlier solve stands"))
         self._settle(st, rec)
@@ -699,7 +726,12 @@ class StageController(ModelCalls, CampaignController):
             st.setup = None
         if rules_step and self.rules.rerun_temperature_step == "rule_reruns":
             overrides = {**self._rules_step(st, stage), **(overrides or {})}
-        self._queue(st, stage, hint=self._retry_hint(st, stage, hint), priority=priority, overrides=overrides)
+        reuse = None
+        if (stage == "solve" and self.rules.setup_prepares and st.setup is not None
+                and any((overrides or {}).get(k) is not None for k in MESH_NUMBERS)):
+            stage, reuse, st.remeshing = "setup", st.setup, True        # another mesh is made in setup
+        self._queue(st, stage, hint=self._retry_hint(st, stage, hint), priority=priority, overrides=overrides,
+                    reuse=reuse)
 
     def decide_action(self, st, rec) -> Action:
         """After a failed stage when the model does not decide it: after_failure stop or rules, or a routine
@@ -864,6 +896,11 @@ class StageController(ModelCalls, CampaignController):
                          "discarded": st.discarded, "warnings": len(b.warnings) if b is not None else 0,
                          "parent": st.parent, "failed_resolve": st.failed_resolve,
                          "near_limit": list(self._near(st))})
+            if self.rules.setup_prepares:       # node counts say how fine a result is, in place of fidelity
+                rows[-1]["nodes"] = b.mesh.get("n_nodes") if b is not None else None
+                rows[-1]["nodes_to_confirm"] = (round(SETUP_CHECK["confirm_node_ratio"] * rows[-1]["nodes"])
+                                                if rows[-1]["nodes"] else None)
+                rows[-1]["no_more_re_solves"] = b is not None and not self._may_solve_finer(st)
         return rows
 
     def _view(self, st, kind):
@@ -874,8 +911,9 @@ class StageController(ModelCalls, CampaignController):
                             "has_design": d.design is not None, "has_choice": d.setup is not None,
                             "reruns": d.reruns, "refines": d.refines, "local_tokens": d.local_tokens,
                             "fixes": sum(1 for o in self.designs.values() if o.parent == did),
-                            "worth_refining": bool(self._near(d))}
-        return {"kind": kind, "trigger": st.job.design_id if st is not None else None, "ended": self.ended,
+                            "worth_refining": bool(self._near(d)) and self._may_solve_finer(d)}
+        return {"kind": kind, "prepared": self.rules.setup_prepares,
+                "trigger": st.job.design_id if st is not None else None, "ended": self.ended,
                 "gpu_free": self._gpu_free(), "caps_apply": self.rules.caps, "end_round": self._may_end_round(),
                 "rerun_from_solve": self.rules.rerun_from_solve,
                 "n_designs": len(self.designs) + len(self._planning()), "budget_left": self.costs.has_room(),
@@ -935,8 +973,44 @@ class StageController(ModelCalls, CampaignController):
                                     and st.reruns < self.table["rules"]["rerun_cap"])
         return False
 
+    @staticmethod
+    def _same_model(a, b):
+        """Two solves of one design and one face choice: only their meshes differ."""
+        return a.step_path == b.step_path and a.choice == b.choice
+
+    def _verdict(self, rec):
+        metrics = (rec.result or {}).get("metrics") or {}
+        return tuple(c["ok"] for c in C.limit_report(metrics, self.limits)["limits"])
+
+    def _model_solves(self, st):
+        """The successful solves of the best solve's design and faces, the coarsest mesh first."""
+        b = st.best_solve
+        found = [r for r in st.records if r.stage == "solve" and r.status == "success" and self._same_model(r, b)]
+        return sorted(found, key=lambda r: r.mesh.get("n_nodes", 0))
+
+    def _confirmed(self, st):
+        """setup_prepares: the finest mesh and one with far fewer nodes (confirm_node_ratio) agree on every limit."""
+        solves = self._model_solves(st)
+        if len(solves) < 2:
+            return False
+        fine = solves[-1]
+        coarser = [r for r in solves[:-1]
+                   if fine.mesh.get("n_nodes", 0) >= SETUP_CHECK["confirm_node_ratio"] * r.mesh.get("n_nodes", 0)]
+        return bool(coarser) and self._verdict(coarser[-1]) == self._verdict(fine)
+
+    def _may_solve_finer(self, st):
+        """setup_prepares: not after unconfirmed_refine_cap re-solves of this design and faces."""
+        return not self.rules.setup_prepares or len(self._model_solves(st)) <= SETUP_CHECK["unconfirmed_refine_cap"]
+
     def _note_solve(self, st, rec):
         b = st.best_solve
+        if self.rules.setup_prepares:       # the finer mesh of one model wins; another model replaces the last
+            nodes = rec.mesh.get("n_nodes", 0)
+            if b is None or not self._same_model(rec, b) or nodes >= b.mesh.get("n_nodes", 0):
+                if b is not None and (not self._same_model(rec, b) or nodes > b.mesh.get("n_nodes", 0)):
+                    st.finer_failed = False
+                st.best_solve = rec
+            return
         if b is None or C.FIDELITY_RANK.get(rec.fidelity, 0) >= C.FIDELITY_RANK.get(b.fidelity, 0):
             if b is not None and C.FIDELITY_RANK.get(rec.fidelity, 0) > C.FIDELITY_RANK.get(b.fidelity, 0):
                 st.finer_failed = False
@@ -947,8 +1021,9 @@ class StageController(ModelCalls, CampaignController):
         """The margin the design's best solve must clear to be trusted, or None: the rule is off, there is no
         solve, it is already the finest, or a finer solve failed."""
         b = st.best_solve
-        if (self.rules.refine_near_limit == "off" or b is None or st.finer_failed
-                or C.next_fidelity(b.fidelity) is None):
+        if self.rules.refine_near_limit == "off" or b is None or st.finer_failed:
+            return None
+        if self._confirmed(st) if self.rules.setup_prepares else C.next_fidelity(b.fidelity) is None:
             return None
         return self.table["rules"].get("refine_margin", C.REFINE_MARGIN)
 
@@ -970,7 +1045,8 @@ class StageController(ModelCalls, CampaignController):
     def _finer_solve_failed(self, st, fidelity):
         """A solve above the best one's level did not finish: stop waiting for it."""
         b = st.best_solve
-        if b is not None and C.FIDELITY_RANK.get(fidelity, 0) > C.FIDELITY_RANK.get(b.fidelity, 0):
+        if b is not None and (self.rules.setup_prepares
+                              or C.FIDELITY_RANK.get(fidelity, 0) > C.FIDELITY_RANK.get(b.fidelity, 0)):
             st.finer_failed = True
 
     def _mark_unconfirmed(self, st):
@@ -1005,7 +1081,7 @@ class StageController(ModelCalls, CampaignController):
     def _ask(self, st, rec):
         kind = "failure" if rec.status == "failed" else "solve"
         st.awaiting = {"placeholder": True, "dropped": False}      # so that the snapshot shows it as deciding
-        call, why = self._start_call("stage", st, self._snapshot(st, rec, kind), C.ReplyIn, rec=rec)
+        call, why = self._start_call("stage", st, self._snapshot(st, rec, kind), self._reply_form(), rec=rec)
         if call is None:
             return self._fallback(st, rec, why)
         if kind == "failure":
@@ -1031,6 +1107,12 @@ class StageController(ModelCalls, CampaignController):
         self._log_llm(st, rec, call, reply, err, decider, list(applied), list(rejected), action=action)
         st.closer = ("code", "the LLM gave no usable answer")
         return self._settle(st, rec)
+
+    def _reply_form(self):
+        """The response schema of an action reply. setup_prepares: none. With the mesh numbers the form is past what
+        the API accepts (400 Schema is too complex), so the prompt states the format and validate_actions checks
+        each action."""
+        return None if self.rules.setup_prepares else C.ReplyIn
 
     @staticmethod
     def _parse(reply, err):
@@ -1084,7 +1166,7 @@ class StageController(ModelCalls, CampaignController):
             parsed, note, bad = {}, err, True
         else:
             try:
-                parsed, note = C.parse_start(reply.text, self.bounds)
+                parsed, note = C.parse_start(reply.text, self.bounds, self.rules.setup_prepares)
             except Exception as e:                 # a reply that cannot be checked takes the table values, never a re-ask
                 parsed, note = {}, f"{type(e).__name__}: {e}"[:300]
             call["raw"] = parsed
@@ -1094,6 +1176,10 @@ class StageController(ModelCalls, CampaignController):
         if self.rules.model_sets_solver_threads != "always":
             for s in parsed.values():
                 s.pop("solver_threads", None)      # the value table's number stands (settings/modes.md)
+        if self.rules.setup_prepares:           # no fidelity levels, and a solve has no mesh to set
+            for stage, s in parsed.items():
+                for k in ("fidelity",) + (MESH_NUMBERS if stage == "solve" else ()):
+                    s.pop(k, None)
         self.defaults = parsed
         self.ready = True
         self._log_llm(None, None, call, reply, err, f"fallback: {note}" if bad else "llm",
@@ -1169,7 +1255,7 @@ class StageController(ModelCalls, CampaignController):
             return
         if self.user_pending and self.user_call is None and self.started and not self.ended:
             new, self.user_pending = self.user_pending, []
-            call, why = self._start_call("user", None, self._snapshot(None, None, "user", new=new), C.ReplyIn,
+            call, why = self._start_call("user", None, self._snapshot(None, None, "user", new=new), self._reply_form(),
                                          force=True)
             if call is None:
                 self._event(f"LLM: could not take your message ({why})")
@@ -1203,12 +1289,15 @@ class StageController(ModelCalls, CampaignController):
         """first_launch_settings llm: one call for the first-launch settings before anything launches."""
         if self.ready or self.start_call is not None or self.ended:
             return
+        names = (C.SettingsInPrepared if self.rules.setup_prepares else C.SettingsIn).model_fields
         snap = C.build_start_snapshot(
             brief=self.brief, limits=self.limits, budget=self._budget(), resources=self._resources(),
-            defaults={k: v for k, v in self.settings.model_dump().items() if k in C.SettingsIn.model_fields},
+            defaults={k: v for k, v in self.settings.model_dump().items()
+                      if k in names and not (self.rules.setup_prepares and k == "fidelity")},
             bounds=self.bounds, n_designs=len(self.designs), goal_k=self.goal["feasible_designs"],
             round_info=self._round_state() if self.round is not None and self.round.feedback else None)
-        call, why = self._start_call("start", None, snap, C.StartIn)
+        call, why = self._start_call("start", None, snap,
+                                     C.prepared_schema(C.StartInPrepared) if self.rules.setup_prepares else C.StartIn)
         if call is None:
             self.fallbacks += 1
             self.ready = True
@@ -1253,7 +1342,7 @@ class StageController(ModelCalls, CampaignController):
         if not quiet and now - self.last_idle < self.cfg["idle_cooldown_s"]:
             return
         self.last_idle = now
-        call, why = self._start_call("idle", None, self._snapshot(None, None, "idle", idle=groups), C.ReplyIn)
+        call, why = self._start_call("idle", None, self._snapshot(None, None, "idle", idle=groups), self._reply_form())
         if call is None:
             self.fallbacks += 1
             self._log_llm(None, None, None, None, why, f"fallback: {why}", [], [])
@@ -1268,6 +1357,8 @@ class StageController(ModelCalls, CampaignController):
         and the stage record being decided (None for an idle decision)."""
         if a.get("settings") and not self._model_may_set_threads():
             a["settings"].pop("solver_threads", None)
+        if a.get("settings") and self.rules.setup_prepares:
+            a["settings"].pop("fidelity", None)
         kind, over = a["action"], (a.get("settings") or None)
         prio = _priority(a.get("priority"))
         if self.ended and kind not in ("keep", "cancel"):
@@ -1328,9 +1419,26 @@ class StageController(ModelCalls, CampaignController):
             t.terminal, t.result = False, None
         t.refines += 1
         t.refining = True
+        if self.rules.setup_prepares:           # the same faces, meshed again in setup; the solve follows
+            over = self._finer_mesh(t.best_solve, over or {})
+            t.refine_fidelity, t.remeshing = None, True
+            self._queue(t, "setup", hint=hint, priority=prio, overrides=over, reuse=t.best_solve)
+            return None
         t.refine_fidelity = self._settings_for(t, "solve", over).fidelity
         self._queue(t, "solve", hint=hint, priority=prio, overrides=over)
         return None
+
+    def _finer_mesh(self, best, over):
+        """The settings of a re-solve's setup. Mesh numbers the model left out are those of the last mesh; when it
+        gave none at all, code asks for about twice the nodes."""
+        if any(over.get(k) is not None for k in MESH_NUMBERS):
+            last = {k: best.mesh[k] for k in MESH_NUMBERS if best.mesh.get(k) is not None}
+            return {**last, **over}
+        (_, finest), (smallest, _) = SETUP_CHECK["elements_across"], SETUP_CHECK["size_floor_mm"]
+        low, high = SETUP_CHECK["node_budget"]
+        budget = int(min(max(2 * best.mesh.get("n_nodes", low), low), high))
+        self._event(f"{best.design_id}: the re-solve named no mesh numbers: code asks for up to {budget:,} nodes")
+        return {**over, "elements_across": finest, "size_floor_mm": smallest, "node_budget": budget}
 
     def _rerun_hint(self, st, rec, stage):
         """The retry text: the same facts the rules use. The model's note is added by compose_hint."""
@@ -1359,8 +1467,10 @@ class StageController(ModelCalls, CampaignController):
             if script is None:
                 return f"the script of parent {pid!r} is missing"
             metrics = (parent.best_solve.result or {}).get("metrics") or {}
-            hint = C.variant_hint(mode, script, C.limit_report(metrics, self.limits, parent.best_solve.fidelity),
-                                  a.get("advice"))
+            level = parent.best_solve.fidelity
+            if self.rules.setup_prepares:
+                level = f"{parent.best_solve.mesh.get('n_nodes', 0):,}-node"
+            hint = C.variant_hint(mode, script, C.limit_report(metrics, self.limits, level), a.get("advice"))
         else:
             hint = C.variant_hint(mode, None, None, a.get("advice"))
         base = (parent.job if parent is not None else self.template)

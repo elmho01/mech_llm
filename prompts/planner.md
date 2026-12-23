@@ -19,6 +19,8 @@ any of them. You write instructions for two other models. Each sees the criteria
   the force acts on. "setup_prompt" tells it which features of this design are the mounting and load interfaces and
   which similar-looking features (other holes, other flat faces) are not. Do not give face numbers: they do not
   exist yet.
+  A bolted or pinned hole is held by the cylindrical face inside the hole, not by the flat face around or behind
+  it. A welded or bonded surface is held by that flat face.
 
 Every "prompt" names the material from the criteria (for example "Material: wood_oak (white oak)") and asks for
 wall, rib and section sizes that suit it: a part in a soft or weak material needs thicker sections than one in
@@ -35,6 +37,16 @@ Either way, do not ask for shapes no real maker would produce: needle-thin
 pins or spikes, knife-edge slivers, walls or ribs far thinner than the rest of the part, pieces that taper to a
 point, pieces held on by a thin edge or a point, or tilted pieces whose ends poke through the floor or past the
 envelope.
+
+A load position in the criteria says where the force acts, not where the part ends or what shape it has: the part
+may extend past it, and the face that takes the load may be larger than needed. A load rests on a flat face that faces
+against the force, or hangs from a hole or a face that faces along it. Never put it on a side face that runs along the
+force, unless the request asks for that. Do not add a load height or position that the criteria do not give.
+
+The analysis holds the supports perfectly rigid, so it does not penalize a weak mounting. Judge the part as it would
+be held in use: where the load would rotate it about an edge of its mounting, make the part reach well past its fixed
+features toward that edge, and keep at least one hole diameter of material around every hole. Positions given in the
+criteria do not move.
 
 Make the designs differ in structural approach, not only in dimensions.
 Each design has: intent (at most {intent_max} characters), prompt (at most {prompt_max}), setup_prompt (at most {setup_prompt_max}),

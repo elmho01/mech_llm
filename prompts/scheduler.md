@@ -23,6 +23,9 @@ Facts about the machine and the launches:
 === solve_steps ===
 - a solve meshes on one CPU core, then assembles and solves on 4 CPU threads. All launches share cpu_cores threads, so about four solves run at once; another one waits for threads. The linear solve takes about 17 s at 130,000 nodes, 65 s at 500,000 and 140 s at 970,000.
 
+=== solve_steps_prepared ===
+- a setup meshes the part on one CPU core after its model calls. A solve only assembles and solves, on 4 CPU threads. All launches share cpu_cores threads, so about four solves run at once; another one waits for threads. The linear solve takes about 17 s at 130,000 nodes, 65 s at 500,000 and 140 s at 970,000.
+
 === gpu_out_of_memory ===
 - solves do not use the GPU, so they need no GPU memory and cannot run out of it.
 
