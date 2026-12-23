@@ -30,7 +30,6 @@ class RunSettings(Strict):
     profile: str | None = None                    # hybrid, all_cloud, all_local; None: the default
     solver_threads: int = Field(1, ge=1)          # CPU threads of a solve launch; also its CPU claim
     cad_review_rounds: int = Field(0, ge=0)       # design: picture review of the new design and at most this many rebuilds (0: off; cad_review.py)
-    solve_device: Literal["gpu", "cpu"] = "gpu"   # cpu: solve on the CPU. Set when a launch starts, by the scheduler
 
 
 class StageRecord(Strict):

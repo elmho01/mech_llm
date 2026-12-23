@@ -27,6 +27,11 @@ def cpu_threads(table):
     return max(1, int(table["capacity"].get("cpus") or CPU_THREADS))
 
 
+def local_model_limit(table):
+    """How many local-model calls run at once: the GPUs, divided by what one design or setup stage claims."""
+    return max(1, int(table["capacity"].get("gpus", 2) / table["claims"]["design"].get("gpus", 1) + 1e-9))
+
+
 def load_table(table=None):
     """The value table: None for value_table.json, a path, or a dict (copied). Checks the run settings. The
     blocks bounds, controller and goal are optional: a table without them gets the defaults of controller_llm,

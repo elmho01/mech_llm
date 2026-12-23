@@ -2,7 +2,7 @@
 
 Start with [OVERVIEW.md](OVERVIEW.md): the flow, which file does what, and where the costs are.
 
-Describe a mechanical part in plain language. A cloud model turns the request into criteria and a few design ideas, a local model writes a CadQuery script for each, and the code builds and checks the geometry, picks the support and load faces, meshes the part and runs a linear static analysis. AuCaM schedules the work as a campaign of `design`, `setup` and `solve` stages, runs every model call as a workflow of its own, and keeps the budget; a controller decides what follows each stage.
+Describe a mechanical part in plain language. A cloud model turns the request into criteria and a few design ideas, a local model writes a CadQuery script for each, and the code builds and checks the geometry, picks the support and load faces, meshes the part and runs a linear static analysis. AuCaM schedules the work as one campaign per round of `design`, `setup` and `solve` stages, runs every model call of a round as a workflow of its own, and keeps the budget; a controller decides what follows each stage.
 
 ```
 request ─► planner ─► criteria + N designs
@@ -48,7 +48,7 @@ You also need the `aucam` package (AuCaM and `radical.asyncflow`) in the same en
   ~/tfem-env/bin/pip install torch torch-fem numpy
   ```
 
-  Every solve runs on the CPU with 4 threads (multigrid-preconditioned conjugate gradient), which was faster than the GPU's Jacobi solve on the meshes measured. `settings/checks.json` `gpu.solve_on_gpu` (or `MECH_LLM_GPU_SOLVE=1`) lets solves use the card again when it has room; `python -m stages.gpu_solver` prints the GPU reading the scheduler then uses. `MECH_LLM_GPU_PYTHON` points to the solver environment's python if it is somewhere else.
+  Every solve runs on the CPU with `solver_threads` threads (4; multigrid-preconditioned conjugate gradient), as a subprocess (`stages/solver.py`); it was faster than the GPU's Jacobi solve on the meshes measured, so the GPU solve is gone. `MECH_LLM_SOLVER_PYTHON` points to the solver environment's python if it is somewhere else (the old name `MECH_LLM_GPU_PYTHON` still works).
 
 On a minimal Linux install, `import gmsh` can fail on a missing system library such as `libXft.so.2` (package `libxft2`).
 
@@ -97,7 +97,9 @@ In `llm` and `mixed` you can type a message to the cloud model while the campaig
 
 Type `stop` (or `q`) and press Enter while a campaign runs, in any mode, or at the plan and design prompts between rounds, to end the run. A campaign or round also ends on the goal, the failure limit, a used-up budget or the model's decision. AuCaM itself ends a campaign whose spending passes a limit, with the same 60 s for what is running. In each case nothing new starts. When the goal is met, stages still running are stopped at once. Otherwise they get 60 s (`value_table.json` `rounds.stop_grace_s`), and one that finishes in that time is kept; the others are then stopped, simulations included. Stopping kills their processes and cuts off their local model calls. A cloud call already sent is left to answer. Ctrl+C stops everything at once.
 
-Type `pause` (or press Pause in the live view) to hold the campaign: stages already running finish, their follow-ups are queued, and nothing new starts until you type `resume`. It applies to later rounds too. A failure that lands while paused is still decided, which can cost a model call.
+Type `pause` (or press Pause in the live view) to hold the campaign: stages already running finish, their follow-ups are queued, and nothing new starts until you type `resume`. It applies to later rounds too. A failure that lands while paused is still decided, which can cost a model call; the scheduling model is not asked while paused.
+
+Type `discard design <id>` (any mode) to drop one design: the stage it is running is stopped at once, its process is killed and its result is thrown away.
 
 The live view's last tile of each design says who ended it (LLM, rules, code, you or AuCaM) and why; the run folder has the same in `<design>/ended.json`.
 
@@ -127,8 +129,8 @@ Defaults can only change between rounds, so not in a single-round run, and not o
 |---|---|
 | `static` | Nobody: fixed settings, no rerun, no cancel |
 | `rules` | Code: reruns with a hint inside a cap, and stops on a repeated failure. The cloud model still writes the designs' briefs, reviews the CAD pictures and works between rounds |
-| `llm` | The cloud model with full control: every decision, the first-launch settings, which launch starts when, GPU failures; no rerun, refine or fix caps |
-| `mixed` | The cloud model, at every failure and every solve, inside the value table's caps; code starts the launches and handles GPU failures; the rules answer when the model cannot |
+| `llm` | The cloud model with full control: every decision, the first-launch settings, which launch starts when; no rerun, refine or fix caps |
+| `mixed` | The cloud model, at every failure and every solve, inside the value table's caps; code starts the launches; the rules answer when the model cannot |
 
 `static` and `rules` are the baselines. Neither has a cloud controller; `static` also has no CAD picture review, so it differs from `rules` by more than who decides. In every mode a design that leaves the envelope or has material inside a keep-out box fails (`out_of_bounds`) and is not simulated. `llm` and `mixed` need a spending budget, because they end when enough designs meet every limit or compute runs out.
 
@@ -152,7 +154,9 @@ At the top of `<timestamp>/`: `ledger.csv` (AuCaM's ledger, one row per stage), 
 
 ### Budget and ledger
 
-A session is one AuCaM campaign: planning, every round and the evolution agent between rounds. AuCaM is the only budget tracker and its ledger the only ledger. The limits of `--spending` are that campaign's spending, fixed when it starts, so they cannot be raised between rounds. Every model call runs as its own `local_call` or `cloud_call` workflow (`calls.py`), and each workflow, call or stage, reports its spend so far every 2 s while it runs (`meter.py`). `ledger.py` files what AuCaM charged into one row per stage of a design (and one each for planning, the controller and the evolution agent of a round). A stage's GPU-hour limit for design or setup is shared by its local calls. Stages claim no GPU; the call workflows do. A call AuCaM will not start because the budget has no room for it ends the launch that asked for it as cancelled. A round's share of the budget is kept by `session.py` against AuCaM's totals.
+Every round is its own AuCaM campaign, built from the settings as they are when the round starts, so a change you approve between rounds holds from the next round. `--spending` is the whole session's cap; `session.py` gives each round what is left of it (`round_share`), and the ledger (`ledger.py`, `ledger.csv`) is what counts. The planner and the evolution agent between rounds are plain model calls: their cost is booked in the ledger and comes off the next round's budget. Inside a round every model call runs as its own `local_call` or `cloud_call` workflow (`calls.py`), and each workflow reports its spend so far every 2 s while it runs (`meter.py`). `ledger.py` files what AuCaM charged into one row per stage of a design (and one each for planning, the controller and the evolution agent of a round).
+
+AuCaM charges a launch the CPUs and GPUs it claims times its run time (`settings/value_table.json`, block `claims`): design and setup claim 1 CPU and 1 GPU each, so at most `capacity.gpus` (2) local model calls run at once; a solve claims its threads (4) and no GPU; a model call that a stage asks for is held by the stage, and a local call nobody asked for (the controller's, the scheduler's) claims 1 GPU. Each launch also has its own limit (`limits`). A call AuCaM will not start because the budget has no room for it ends the launch that asked for it as cancelled.
 
 Local tokens are tracked, never limited. `python -m core.local_cost RUN_FOLDER` prints a run's local tokens, the electricity they used (GPU compute time × the watts and $/kWh in `settings/llm_config.json` `local_power`) and what the same tokens would cost on the cloud API.
 
@@ -189,24 +193,25 @@ Run `run_campaign.py` from the top folder. The browser page and the viewers run 
 ```
 run_campaign.py            the command: request in, campaign out
 OVERVIEW.md                the map: the flow, what to read first, where to change things
-campaign/                  one campaign: AuCaM, its budget and ledger, the rounds
-  session.py, live_campaign.py, exec_campaign.py, calls.py, budget.py, ledger.py
+campaign/                  a session and its AuCaM campaigns (one per round), the budget and ledger
+  session.py, live_campaign.py, exec_campaign.py, flow_bridge.py, calls.py, budget.py, ledger.py,
+  CODE_STRUCTURE.md
 controller/                what follows each stage, and what starts next
   campaign_controller.py, controller_llm.py, controller_calls.py, controller_prompts.py,
-  failure_rules.py, mode_rules.py, gpu_policy.py, campaign_log.py
+  failure_rules.py, mode_rules.py, start_policy.py, campaign_log.py
 agents/                    the model-driven agents
   planner.py, repair_loop.py, setup_agent.py, cad_review.py, cad_check.py, evolution.py
 stages/                    design, setup and solve
-  launch.py, sim_job.py, mesh_tool.py, tools.py, gpu_solver.py, results.py, pipeline.py,
+  launch.py, sim_job.py, mesh_tool.py, tools.py, solver.py, results.py, pipeline.py,
   stage_schemas.py
 ui/                        the browser page and the pictures
   live_view.py, live_control.py, run_flowchart.py, visualize.py
 core/                      shared by all of the above
   llm.py, runner.py, meter.py, stopper.py, runlog.py, run_paths.py, schemas.py, scoring.py,
   value_table.py, defaults.py, checks.py, prompt_files.py, local_cost.py
-bench/                     solve-speed measurements, run by hand
-  cpu_bench.py, gpu_bench.py
-harnesses/                 the subprocess scripts (CAD, faces, mesh, input deck, GPU, pictures)
+bench/                     solve-speed and process-stop checks, run by hand
+  cpu_bench.py, flow_bridge_test.py, flow_cancel_test.py, watch_procs.sh
+harnesses/                 the subprocess scripts (CAD, faces, mesh, input deck, solver, pictures)
 prompts/                   what each model is told, one file per model
 settings/                  every number, threshold, mode rule and model choice
 experiments/               the tests for the project objectives

@@ -1,6 +1,6 @@
 """What runs on AuCaM: one `design`, `setup` or `solve` workflow per stage launch, one `local_call` or `cloud_call`
-workflow per model call (calls.py), and the CampaignSpec that holds them. live_campaign.py runs the campaign: one
-for a whole session, the rounds in it one after another.
+workflow per model call (calls.py), and the CampaignSpec that holds them. live_campaign.py runs it: every round is
+its own campaign, built from the settings as they are when the round starts.
 
     run = run_campaign_sync(jobs, mode="rules")        # one campaign of one round; jobs: list of schemas.JobSpec
     run.results["ab12cd34"]                             # a schemas.ResultRecord
@@ -8,10 +8,10 @@ for a whole session, the rounds in it one after another.
     run.decisions                                       # the controller's log: stage record in, action out
 
 What lives where:
-  live_campaign.py        the AuCaM campaign and its controller, which hands each poll to the running round
+  live_campaign.py        runs the round's campaign, then collects what it did (CampaignRun)
   campaign_controller.py  a round's controller: what to launch first, and what follows each finished stage
   campaign_log.py         the plain-language lines the controller writes to the terminal and decisions.txt
-  gpu_policy.py           the scheduling policies: which queued launch AuCaM starts next
+  start_policy.py         the scheduling policy of the mode llm: which queued launch AuCaM starts next
   launch.py               the three stage functions a workflow runs on a worker thread
   ledger.py               AuCaM's results as a table, one row per stage
 
@@ -20,24 +20,31 @@ and the path of its stage record, and the controller reads that record to choose
 solve are separate workflows so the controller sees the face choice before any solve, and can act on a failed
 solve without repeating the setup model call.
 
-Spend. AuCaM is the only budget tracker and keeps the only ledger: every limit, cloud dollars and tokens included,
-is in the campaign's spending, and everything spent is reported by the workflow that spent it (meter.py). A stage
-workflow reports its CPU time and the GPU time of a GPU solve; a call workflow reports its tokens, dollars and the
-model's GPU time. Both report every REPORT_EVERY_S seconds while they run. AuCaM checks the running totals against
-each workflow's limits and the campaign's, and charges the last report. Local tokens are reported but not limited
-unless --spending names them; live_view.py shows them with their electricity cost (local_cost.py).
+Spend. AuCaM is the only budget tracker: every limit is in the round's spending, and a workflow reports what it
+spent (meter.py): dollars and tokens, and the GPU time of a local call nobody asked for. A launch's CPU and GPU hours
+are what it claimed times its run time (AuCaM's own), not measured. Every workflow reports every REPORT_EVERY_S
+seconds while it runs (_watch); that heartbeat is also what stale_timeout_s follows, and it goes on while the
+workflow is paused. Local tokens are reported but not limited unless --spending names them; live_view.py shows them
+with their electricity cost (local_cost.py).
 
-GPU claims. Stages claim no GPU; local_call workflows do. (A stage holding a GPU while it waits for its own model call
-would leave no slot for the call.) The limit on design and setup launches at once is the scheduling policy's.
+GPU claims. Design and setup claim one GPU each (table claims), so two of them run at once at most; a local model
+call a stage asks for claims none more, and a local call nobody asked for (the controller's, the scheduler's)
+claims one, which waits when both are taken.
 
-Ending. When a round ends (goal, budget, failure limit, the model, or "stop" typed), stages still running get
+Pause and cancel. Every workflow supports AuCaM's PAUSE and RESUME (_signal: the controller sends them while the
+session is paused). On CANCEL a launch has rounds.stop_grace_s seconds to finish, except a design the controller
+discarded: nothing wants its result, so it is stopped at once (campaign_controller._stage_signals).
+
+Subprocesses. A stage's CAD, mesh and solve processes are AsyncFlow tasks of its workflow (flow_bridge.py), so
+cancelling the stage stops the process and everything it started.
+
+Ending. When a round ends (goal, budget, the model, or "stop" typed), stages still running get
 rounds.stop_grace_s seconds and are then stopped (stopper.py). The same grace is AuCaM's cancel_grace_s, so work
 that finishes in that time is kept when AuCaM itself cancels on a spent budget. Ctrl+C stops at once.
 """
 import asyncio
 import contextlib
 import functools
-import os
 import pathlib
 import queue
 import sys
@@ -49,6 +56,7 @@ from dataclasses import dataclass, field
 from aucam import CampaignBudget, CampaignDecision, CampaignSpec, WorkflowConfig, WorkflowReporter
 
 from campaign import calls
+from campaign.flow_bridge import FlowBridge
 from core import runner
 from core import runlog
 from stages import sim_job
@@ -59,12 +67,16 @@ from controller.mode_rules import load_mode
 from core.schemas import JobSpec
 from stages.stage_schemas import RunSettings
 from stages.launch import design_stage, setup_stage, solve_stage
-from core.value_table import STAGES, cpu_threads, load_table
+from core.value_table import STAGES, cpu_threads, load_table, local_model_limit
 
 __all__ = ["MODES", "CampaignRun", "load_mode", "load_table", "run_campaign_sync"]
 
-LLM_MAX_RUNNING = 16      # AuCaM's cap per stage: only a guard; the scheduling policy keeps the table's parallel.<stage>
-REPORT_EVERY_S = 2.0      # running spend goes to AuCaM this often (it checks it once per policy cycle anyway)
+LLM_MAX_RUNNING = 16      # AuCaM's cap per stage when the model schedules: only a guard (otherwise parallel.<stage>)
+REPORT_EVERY_S = 2.0      # running spend goes to AuCaM this often: the heartbeat of every workflow
+STALE_TIMEOUT_S = 30.0    # AuCaM cancels a workflow that reported nothing for this long (a pause keeps beating)
+# every workflow type: AuCaM pauses and resumes it (_signal), never times a pause out, and cancels a silent one
+EVERY_WORKFLOW = dict(launch_on_start=False, learn=False, supports_pause=True, pause_timeout_s=None,
+                      stale_timeout_s=STALE_TIMEOUT_S)
 STAGE_FUNCTIONS = {"design": design_stage, "setup": setup_stage, "solve": solve_stage}
 
 
@@ -93,10 +105,24 @@ def asyncflow_dir(path):
         WorkflowEngine.create = original
 
 
+# ---------------- one round's entry in the tables the workflows read ----------------
+def register_round(name, controller, table, round_no):
+    """Make a round's controller visible to its workflows (AuCaM calls the blocks with only a context)."""
+    _BROKERS[name] = controller.broker
+    _RUNS[name] = {"run_id": name, "event": controller._event, "switch": controller.switch, "broker": controller.broker,
+                   "limits": table["limits"], "grace_s": table["rounds"]["stop_grace_s"], "claims": table["claims"],
+                   "round": round_no, "cancel_reason": controller.cancel_reason}
+
+
+def unregister_round(name):
+    _RUNS.pop(name, None)
+    _BROKERS.pop(name, None)
+
+
 # ---------------- the workflows ----------------
 # what the workflows need: the blocks are module functions, not closures
-_RUNS = {}          # round name (the context of a stage launch) -> the round's board, switch, broker, ...
-_BROKERS = {}       # campaign name (the context of a model call) -> its calls.Broker
+_RUNS = {}          # round name (the context of a stage launch) -> its switch, broker, event line, cancel_reason, ...
+_BROKERS = {}       # round name (the context of a model call) -> its calls.Broker
 
 
 class StageFailed(RuntimeError):
@@ -124,79 +150,88 @@ def _start_text(stage, ctx, settings):
             + (f", after {waited:.0f}s in the queue" if waited >= 1 else ""))
 
 
-def _spend_metrics(totals):
-    """A meter's totals in AuCaM's dimensions. Running totals: each report replaces the one before."""
-    return {"local_tokens": totals["local_tokens"], "cloud_tokens": totals["cloud_tokens"], "usd": totals["usd"],
-            "cpu_hours": totals["cpu_s"] / 3600, "gpu_hours": totals["gpu_s"] / 3600,
-            "input_tokens": totals["input_tokens"], "output_tokens": totals["output_tokens"]}  # for the ledger
+def _spend_metrics(totals, gpu=False):
+    """A meter's totals in AuCaM's dimensions. Running totals: each report replaces the one before. CPU and GPU
+    hours are left out, so AuCaM charges what the launch claimed times its run time (a stage's GPU is the local
+    model's, which its own calls use). gpu: report the model's measured GPU time (a local call nobody asked for)."""
+    out = {k: totals[k] for k in ("local_tokens", "cloud_tokens", "usd", "input_tokens", "output_tokens")}
+    return {**out, "gpu_hours": totals["gpu_s"] / 3600} if gpu else out
 
 
-def _cancel_why(meter, limits):
-    """Why AuCaM cancelled a running launch: the limit it ran past, else the campaign's."""
-    used = _spend_metrics(meter.totals())
-    past = [f"{k} {used[k]:.4g} used, limit {v:.4g}" for k, v in limits.items() if v and used.get(k, 0) > v]
-    if past:
-        return f"AuCaM cancelled it: past its spending limit ({'; '.join(past)})"
-    return "AuCaM cancelled it: the campaign's budget ran out or it is ending"
+async def _signal(reporter, task, beat):
+    """AuCaM's pending signal for this workflow (None: none). A PAUSE is held here until RESUME, CANCEL or the end
+    of `task`, and the heartbeat goes on meanwhile, so that a paused workflow is not taken for a stale one."""
+    signal = await reporter.poll()
+    paused = signal == CampaignDecision.PAUSE
+    while paused:
+        await beat()
+        await asyncio.sleep(calls.POLL_S)
+        signal = await reporter.poll()
+        paused = signal is None and not task.done()      # RESUME or CANCEL ends the pause
+    return None if signal == CampaignDecision.RESUME else signal
 
 
-async def _run_stage(stage, reporter, ctx):
+async def _watch(task, reporter, score, meter, on_cancel, each=None, gpu=False):
+    """Until `task` is done: report the spend every REPORT_EVERY_S (the heartbeat stale_timeout_s follows), hold a
+    PAUSE (_signal), run `each` every poll, and call on_cancel() when AuCaM sends CANCEL."""
+    async def beat():
+        await reporter.emit(score=score, metrics=_spend_metrics(meter.totals(), gpu))
+
+    last = time.monotonic()
+    while not (await asyncio.wait({task}, timeout=calls.POLL_S))[0]:
+        if each:
+            each()
+        if time.monotonic() - last >= REPORT_EVERY_S:
+            last = time.monotonic()
+            await beat()
+        if await _signal(reporter, task, beat) == CampaignDecision.CANCEL:     # it has the grace period to finish
+            on_cancel()
+
+
+async def _run_stage(stage, reporter, ctx, flow):
     run = _RUNS[ctx["campaign"]]
     design_id, launch_no = ctx["design_id"], ctx.get("launch_no", 1)
-    key = f"{design_id}/{stage}/{launch_no}"                    # gpu_policy.launch_key
+    key = f"{design_id}/{stage}/{launch_no}"                    # start_policy.launch_key
     meter, broker = Meter(), run["broker"]
     switch = run["switch"].child()                              # AuCaM cancelling this launch stops it alone
-    # a first report, so that a workflow that dies before its stage record still tells the controller whose it
-    # was. It already carries spend (zero), so AuCaM checks this launch on what it reports from the start.
     row = [run["round"], stage, design_id, launch_no]           # its ledger row
+    # a first report, so that a workflow that dies before its stage record still tells the controller whose it was
     running = {"design_id": design_id, "stage": stage, "status": "running", "row": row}
     await reporter.emit(score=running, metrics=_spend_metrics(meter.totals()))
 
     job = JobSpec.model_validate(ctx["job"])
     settings = RunSettings.model_validate(ctx["settings"])
-    if key in run["on_cpu"]:
-        settings = settings.model_copy(update={"solve_device": "cpu"})
     args, kwargs = _extra_stage_args(stage, ctx)
     # the threads this launch claimed: its subprocesses are told to use no more (runner.py)
     runner.THREADS.set(settings.solver_threads if stage == "solve" else run["claims"][stage].get("cpus", 1))
     run["event"](_start_text(stage, ctx, settings))
-    devices = []                                                # of a solve: where it really ran (sim_job.py)
-
-    def on_device(text):
-        devices.append("GPU" if "GPU" in text else "CPU")
-        run["event"](f"AuCaM: {design_id} {stage_word(stage)} solving {text}")
-
-    sim_job.ON_DEVICE.set(on_device)
+    sim_job.ON_DEVICE.set(lambda text: run["event"](f"AuCaM: {design_id} {stage_word(stage)} solving {text}"))
 
     call = functools.partial(
         STAGE_FUNCTIONS[stage], job, settings, ctx["workdir"], *args, **kwargs, hint=ctx.get("hint"),
-        launch_no=launch_no, cancel=run["board"].watcher(design_id), run_id=run["run_id"])
+        launch_no=launch_no, cancel=lambda: run["cancel_reason"](design_id), run_id=run["run_id"])
     ids = {"round": run["round"], "design_id": design_id, "stage": stage, "launch_no": launch_no}
     runlog.write("launch", **ids, settings=settings.model_dump(mode="json"), hint=ctx.get("hint"), args=args,
                  kwargs=kwargs)
     call = functools.partial(runlog.run_about, ids, call)     # the stage's own lines and model calls carry these
-    broker.stage_started(key, run["limits"][stage].get("gpu_hours"), tuple(row))
-    why, told = "AuCaM cancelled it", False
+    if flow is not None:                                      # its subprocesses are flow tasks of this workflow
+        call = functools.partial(runner.with_flow, FlowBridge(flow, asyncio.get_running_loop()).run, call)
+    broker.stage_started(key, tuple(row))
+    why = "AuCaM cancelled it"
+
+    def cancelled():
+        discarded = run["cancel_reason"](design_id) == "cancel requested"       # nothing wants its result: stop now
+        run["event"](f"AuCaM: cancelling {design_id} {stage_word(stage)}"
+                     + ("" if discarded else f". It has {run['grace_s']:g}s to finish"))
+        switch.arm(why, 0 if discarded else run["grace_s"])
+        broker.refuse(key, why)
+
     try:
         stage_done = asyncio.ensure_future(asyncio.to_thread(switch.run, meter.run, calls.run_in, broker, key, call))
-        reported = time.monotonic()
-        while True:                     # until the stage returns: spend so far, and AuCaM's cancel
-            done, _ = await asyncio.wait({stage_done}, timeout=calls.POLL_S)
-            if done:
-                break
-            if time.monotonic() - reported >= REPORT_EVERY_S:
-                reported = time.monotonic()
-                await reporter.emit(score=running, metrics=_spend_metrics(meter.totals()))
-            if await reporter.poll() == CampaignDecision.CANCEL:    # it has the grace period to finish
-                if not told:
-                    told, why = True, _cancel_why(meter, calls.stage_limits(stage, run["limits"][stage]))
-                    run["event"](f"AuCaM: cancelling {design_id} {stage_word(stage)}. {why}. It has "
-                                 f"{run['grace_s']:g}s to finish")
-                switch.arm(why, run["grace_s"])
-                broker.refuse(key, why)
+        await _watch(stage_done, reporter, running, meter, cancelled)
         rec = stage_done.result()
         runlog.write("stage_result", **ids, status=rec.status, reason=rec.reason, error=rec.error,
-                     signals=rec.signals, warnings=rec.warnings, record_path=rec.record_path, devices=devices)
+                     signals=rec.signals, warnings=rec.warnings, record_path=rec.record_path)
     except asyncio.CancelledError:      # the grace period is over: kill what it still runs
         switch.stop_now(why)
         raise
@@ -206,7 +241,7 @@ async def _run_stage(stage, reporter, ctx):
     # the stage's own spend (its meter). The record's spend also holds its model calls, which AuCaM charged to them
     await reporter.emit(
         score={"design_id": design_id, "stage": stage, "status": rec.status, "reason": rec.reason,
-               "record_path": rec.record_path, "row": row, "ran_on": devices[-1] if devices else ""},
+               "record_path": rec.record_path, "row": row},
         metrics=_spend_metrics(meter.totals()))
     if rec.status == "failed":
         raise StageFailed(f"{stage} failed for {design_id}: {rec.reason}")
@@ -217,28 +252,27 @@ async def _run_call(reporter, ctx):
     broker = _BROKERS[ctx["campaign"]]
     req = broker.start(ctx["call_id"])
     if req is None:                     # nothing waits for it any more
-        await reporter.emit(score={"call": ctx["call_id"], "status": "dropped"},
-                            metrics=_spend_metrics(Meter().totals()))
+        await reporter.emit(score={"call": ctx["call_id"], "status": "dropped"}, metrics=_spend_metrics(Meter().totals()))
         return
     score = {"call": req.id, "role": req.role, "status": "running", "row": req.row}
-    call_done = None
-    why = "AuCaM cancelled the model call"
+    gpu = "gpus" in req.resources       # only a call that claims a GPU reports the time it used
+    call_done, why = None, "AuCaM cancelled the model call"
+
+    def cancelled():
+        limit = req.limit.get("gpu_hours")
+        if limit and req.meter.totals()["gpu_s"] / 3600 > limit:    # past its own limit: cut now
+            req.switch.stop_now("the model call ran past the GPU-hour limit")
+        # else the campaign is ending: the call has the grace period to answer
+
+    def abandoned():                    # a local call's connection is closed
+        if req.abandoned.is_set():
+            req.switch.stop_now("nothing waits for this call any more")
+
     try:
-        await reporter.emit(score=score, metrics=_spend_metrics(req.meter.totals()))
+        await reporter.emit(score=score, metrics=_spend_metrics(req.meter.totals(), gpu))
         call_done = asyncio.ensure_future(asyncio.to_thread(req.run))
-        reported = time.monotonic()
-        while not (await asyncio.wait({call_done}, timeout=calls.POLL_S))[0]:
-            if req.abandoned.is_set():                  # a local call's connection is closed
-                req.switch.stop_now("nothing waits for this call any more")
-            if time.monotonic() - reported >= REPORT_EVERY_S:
-                reported = time.monotonic()
-                await reporter.emit(score=score, metrics=_spend_metrics(req.meter.totals()))
-            if await reporter.poll() == CampaignDecision.CANCEL:
-                limit = req.limit.get("gpu_hours")
-                if limit and req.meter.totals()["gpu_s"] / 3600 > limit:    # past its own limit: cut now
-                    req.switch.stop_now("the model call ran past the GPU-hour limit")
-                # else the campaign is ending: the call has the grace period to answer
-        await reporter.emit(score={**score, "status": "done"}, metrics=_spend_metrics(req.meter.totals()))
+        await _watch(call_done, reporter, score, req.meter, cancelled, each=abandoned, gpu=gpu)
+        await reporter.emit(score={**score, "status": "done"}, metrics=_spend_metrics(req.meter.totals(), gpu))
     finally:
         if call_done is None or not call_done.done():
             req.switch.stop_now(why)
@@ -247,16 +281,16 @@ async def _run_call(reporter, ctx):
             broker.finish(req)
 
 
-async def design_block(reporter: WorkflowReporter, context=None):
-    await _run_stage("design", reporter, context)
+async def design_block(reporter: WorkflowReporter, context=None, flow=None):
+    await _run_stage("design", reporter, context, flow)
 
 
-async def setup_block(reporter: WorkflowReporter, context=None):
-    await _run_stage("setup", reporter, context)
+async def setup_block(reporter: WorkflowReporter, context=None, flow=None):
+    await _run_stage("setup", reporter, context, flow)
 
 
-async def solve_block(reporter: WorkflowReporter, context=None):
-    await _run_stage("solve", reporter, context)
+async def solve_block(reporter: WorkflowReporter, context=None, flow=None):
+    await _run_stage("solve", reporter, context, flow)
 
 
 async def local_call_block(reporter: WorkflowReporter, context=None):
@@ -273,36 +307,27 @@ CALL_BLOCKS = {calls.LOCAL_CALL: local_call_block, calls.CLOUD_CALL: cloud_call_
 
 # ---------------- the campaign spec ----------------
 def build_spec(controller, table, *, name, rules, spending, policy, policy_interval_s=1.0, summary_path=None):
-    """The AuCaM CampaignSpec of a session: one workflow per stage, capped by the value table, with the scheduling
-    policy, and the two model-call workflows. spending: the session's limits, which AuCaM enforces. idle_exit_s is
-    None: between rounds the campaign waits, for as long as you think about a question."""
-    claims = {s: calls.stage_claims(table["claims"][s]) for s in STAGES}
-    limits = {s: calls.stage_limits(s, table["limits"][s]) for s in STAGES}
+    """The AuCaM CampaignSpec of one round: a workflow type per stage and per kind of model call.
+    spending: the round's limits, which AuCaM enforces. idle_exit_s is None: a round waits for a model's answer."""
     grace_s = table["rounds"]["stop_grace_s"]
-    # the local model answers capacity.gpus calls at once; cloud calls are only waits on the network
-    call_caps = {calls.LOCAL_CALL: max(1, int(table["capacity"].get("gpus", 2))),
-                 calls.CLOUD_CALL: calls.CLOUD_CALLS_AT_ONCE}
-    # all CPU work shares capacity.cpus threads: AuCaM starts a launch only when the threads it claims are free.
-    # Cloud calls only wait on the network; their slivers are added on top.
-    cpus = cpu_threads(table) + call_caps[calls.CLOUD_CALL] * calls.CLOUD_CPUS
-    if rules.launch_scheduler == "llm":
-        # the model says what starts: AuCaM's caps are set out of its way, except the gpus, which limit the
-        # local model (2 calls at once)
-        capacity = {"cpus": cpus, "gpus": table["capacity"].get("gpus", 2)}
-    else:
-        capacity = {**table["capacity"], "cpus": cpus}
-
-    workflows = [WorkflowConfig(name=s, block=BLOCKS[s], spending_limit=limits[s], resources=claims[s],
-                                launch_on_start=False, learn=False, max_running=LLM_MAX_RUNNING) for s in STAGES]
-    workflows += [WorkflowConfig(name=t, block=CALL_BLOCKS[t], spending_limit=dict(calls.LIMITS[t]),
-                                 resources=dict(calls.RESOURCES[t]), launch_on_start=False, learn=False,
-                                 max_running=call_caps[t]) for t in call_caps]
+    llm = rules.launch_scheduler == "llm"       # the model says what starts: the table's caps are out of its way
+    caps = {s: LLM_MAX_RUNNING if llm else table["parallel"][s] for s in STAGES}
+    # model calls at once: the local model's, which the GPUs limit (a call no stage asked for claims one), and the
+    # cloud's, which only wait on the network
+    caps[calls.LOCAL_CALL], caps[calls.CLOUD_CALL] = 2 * local_model_limit(table), calls.CLOUD_CALLS_AT_ONCE
+    # all CPU work shares capacity.cpus threads. The slivers of CPU the calls claim are added on top
+    cpus = cpu_threads(table) + (caps[calls.LOCAL_CALL] + caps[calls.CLOUD_CALL]) * calls.CPU_SLIVER
+    flows = [WorkflowConfig(name=s, block=BLOCKS[s], spending_limit=dict(table["limits"][s]),
+                            resources=dict(table["claims"][s]), max_running=caps[s], **EVERY_WORKFLOW) for s in STAGES]
+    flows += [WorkflowConfig(name=t, block=CALL_BLOCKS[t], spending_limit=dict(calls.LIMITS[t]),
+                             resources={"cpus": calls.CPU_SLIVER}, max_running=caps[t], **EVERY_WORKFLOW)
+              for t in CALL_BLOCKS]
     # target_utilization None: AuCaM must not lower how many workflows may run when the machine is busy, or a
     # stage could be left waiting on a call that has no slot
-    budget = CampaignBudget(max_concurrent_workflows=len(STAGES) * LLM_MAX_RUNNING + sum(call_caps.values()),
-                            max_concurrency_per_workflow=max(LLM_MAX_RUNNING, *call_caps.values()),
-                            capacity=capacity, spending=dict(spending), target_utilization=None)
-    return CampaignSpec(name=name, budget=budget, controller=controller, workflows=workflows,
+    budget = CampaignBudget(max_concurrent_workflows=sum(caps.values()), max_concurrency_per_workflow=max(caps.values()),
+                            capacity={**table["capacity"], "cpus": cpus}, spending=dict(spending),
+                            target_utilization=None)
+    return CampaignSpec(name=name, budget=budget, controller=controller, workflows=flows,
                         policy_interval_s=policy_interval_s, idle_exit_s=None, scheduling_policy=policy,
                         summary_path=summary_path, cancel_grace_s=grace_s, shutdown_timeout_s=grace_s + 60)
 
@@ -332,27 +357,10 @@ def _read_stdin(feed):
         return
 
 
-@contextlib.contextmanager
-def _llm_control_env(model_handles_gpu_solves):
-    """MECH_LLM_LLM_CONTROL tells gpu_solver and sim_job who handles a GPU solve (gpu_solve_handling in the mode
-    file): "1" the model (no memory wait, a failure goes to it), "0" code (wait, retry, CPU). Restored on exit."""
-    before = os.environ.get("MECH_LLM_LLM_CONTROL")
-    os.environ["MECH_LLM_LLM_CONTROL"] = "1" if model_handles_gpu_solves else "0"
-    try:
-        yield
-    finally:
-        if before is None:
-            os.environ.pop("MECH_LLM_LLM_CONTROL", None)
-        else:
-            os.environ["MECH_LLM_LLM_CONTROL"] = before
-
-
 def _end_reason(controller, exit_reason, unfinished):
     """Why the campaign ended: the controller's own reason, else compute running out, else AuCaM's."""
     if controller.end_reason:
         return controller.end_reason
-    if controller.starved:
-        return "compute_exhausted"
     why = str(exit_reason)
     if unfinished and ("spend" in why.lower() or "budget" in why.lower()):
         return "compute_exhausted"

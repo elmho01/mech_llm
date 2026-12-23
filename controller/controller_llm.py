@@ -66,7 +66,7 @@ DEFAULT_CONTROLLER = {
 MOVED_TO_MODES = {"llm_control": "gone: --mode llm always has full control, --mode mixed is the capped one",
                   "mixed_routine": "gone: settings/modes.csv row routine_failures_to_rules"}
 DEFAULT_GOAL = {"feasible_designs": 3}
-DEFAULT_ROUNDS = {"max_rounds": 3, "failure_limit": 4, "cloud_reserve_usd": 0.005, "stop_grace_s": 60,
+DEFAULT_ROUNDS = {"max_rounds": 3, "design_failure_limit": 4, "cloud_reserve_usd": 0.005, "stop_grace_s": 60,
                   "round_check_every": 0}
 
 
@@ -162,7 +162,6 @@ class ScheduleIn(BaseModel):
     """Which waiting launches start now."""
     model_config = ConfigDict(extra="forbid")
     start: list[str]
-    start_on_cpu: list[str] = []          # waiting solves to start now on the CPU instead of the GPU
     why: str = ""
 
 

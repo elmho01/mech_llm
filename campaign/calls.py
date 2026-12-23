@@ -6,14 +6,17 @@ model. Inside one, the calling thread posts a Request and waits; the controller 
 starts every model call, holds its budget while it runs and charges what it used.
 
 Who waits on a call
-  a design or setup stage   its thread runs under run_in(broker, launch, fn). The stage's own workflow claims no GPU
-                            and is not charged for its calls. Its GPU-hour limit (value table) is shared by its
-                            local calls: each may use what the earlier ones left
-  the controller, the scheduler, the planner     their pool threads use through(broker, abandoned=...)
+  a design or setup stage   its thread runs under run_in(broker, launch, fn). The stage's workflow claims the GPU
+                            its local calls use, so a call it asks for claims none itself (only a sliver of a CPU).
+                            Its GPU-hour limit (value table) is shared by its local calls: each may use what the
+                            earlier ones left
+  the controller, the scheduler, the planner     their pool threads use through(broker, abandoned=...). A local
+                            call that no stage asked for claims one GPU itself
 
-A waiting thread does not wait for ever: its request is failed when the campaign is over, when AuCaM cancels the
-launch that asked, or when AuCaM will not start it (fail_stalled). A stage then gets stopper.Stopped (its record
-says cancelled); the other callers get CallRefused, an ordinary error.
+A waiting thread does not wait for ever: its request is failed when the campaign is over or when AuCaM cancels the
+launch that asked. A stage then gets stopper.Stopped (its record says cancelled); the other callers get
+CallRefused, an ordinary error. A call AuCaM never starts (no budget for it) is failed by AuCaM's stale_timeout_s
+on its workflow, which the call's own thread sees as the campaign ending.
 """
 import contextlib
 import contextvars
@@ -27,14 +30,13 @@ from core import stopper
 LOCAL_CALL, CLOUD_CALL = "local_call", "cloud_call"
 CALL_CPU_HOURS = 0.01        # limit of one call's own CPU time (its thread only sends and reads)
 CALL_GPU_HOURS = 0.1         # limit of a local call that no stage asked for
-# A local call claims a GPU slot; a cloud call only waits on the network. Its sliver of a CPU fits the margin
-# exec_campaign adds to the capacity, which stages (whole CPUs) can never use up.
-CLOUD_CPUS = 0.01
-RESOURCES = {LOCAL_CALL: {"gpus": 1}, CLOUD_CALL: {"cpus": CLOUD_CPUS}}
+# What a call claims: a cloud call only waits on the network, so it claims a sliver of a CPU, which fits the margin
+# exec_campaign adds to the capacity (stages claim whole CPUs). A local call that a stage asked for does the same:
+# the stage's workflow holds the GPU. A local call that nobody asked for claims a GPU itself.
+CPU_SLIVER = 0.01
 LIMITS = {LOCAL_CALL: {"cpu_hours": CALL_CPU_HOURS, "gpu_hours": CALL_GPU_HOURS},
           CLOUD_CALL: {"cpu_hours": CALL_CPU_HOURS}}
 CLOUD_CALLS_AT_ONCE = 16     # only a guard: there are fewer threads than this that can ask at once
-STALL_S = 5.0                # how long a call may wait, with nothing that could free budget, before it is failed
 POLL_S = 0.2
 
 # (broker, launch key or None, abandoned, ledger row or None)
@@ -78,24 +80,13 @@ def launch_spent():
     return asked[0].launch_spent(asked[1])
 
 
-def stage_claims(claims):
-    """What a stage's own workflow claims: its value-table claims without the GPU, which its model calls claim."""
-    return {k: v for k, v in claims.items() if k != "gpus"} or {"cpus": 1}
-
-
-def stage_limits(stage, limits):
-    """The spending limit of a stage's own workflow. A solve keeps its GPU hours (the GPU solve runs inside it).
-    The GPU hours of design and setup are their model calls', and are limited there."""
-    return {k: v for k, v in limits.items() if k != "gpu_hours" or stage == "solve"} or {"cpu_hours": 1.0}
-
-
 class Request:
     """One model call: asked by a waiting thread, made by a call workflow."""
 
     def __init__(self, call_id, kind, role, fn, launch, limit, switch, row):
         self.id, self.type, self.role, self.launch, self.limit = call_id, kind, role, launch, limit
         self.row = row                        # the ledger row it is filed under
-        self.resources = dict(RESOURCES[kind])
+        self.resources = {"gpus": 1} if kind == LOCAL_CALL and launch is None else {"cpus": CPU_SLIVER}
         self.switch = switch                  # cuts this call off (stopper.py)
         self.meter = meter.Meter()            # what this call used: what its workflow reports to AuCaM
         self.reply = self.error = None
@@ -114,14 +105,11 @@ class Request:
     def _run(self):
         meter.CURRENT.set(self.meter)
         _CURRENT.set(None)
-        cpu0 = time.thread_time()
         try:
             with self.switch.active():
                 self.reply = self._fn()
         except BaseException as e:            # handed to the waiting thread: nothing crosses into asyncio
             self.error = e
-        finally:
-            self.meter.book({"cpu_core_s": time.thread_time() - cpu0})
 
 
 class Broker:
@@ -134,13 +122,11 @@ class Broker:
         self._open = {}                       # id -> Request not yet done
         self._launches = {}                   # launch key -> {"limit", "used", "refused"}
         self._closed = None
-        self._progress = time.monotonic()     # when a call or a stage last ended
 
     # ---- the stage launches ----
-    def stage_started(self, launch, gpu_hours, row):
+    def stage_started(self, launch, row):
         with self._lock:
-            self._launches[launch] = {"limit": gpu_hours, "used": 0.0, "refused": None, "row": row,
-                                      "spent": meter.blank(), "calls": 0}
+            self._launches[launch] = {"refused": None, "row": row, "spent": meter.blank(), "calls": 0}
 
     def launch_spent(self, launch):
         with self._lock:
@@ -150,7 +136,6 @@ class Broker:
     def stage_ended(self, launch):
         with self._lock:
             self._launches.pop(launch, None)
-            self._progress = time.monotonic()
 
     def refuse(self, launch, why):
         """No more calls from this launch. A call of it that is not running yet is failed."""
@@ -191,13 +176,9 @@ class Broker:
                 else:
                     row = state["row"]
                     refused = refused or state["refused"]
-                    if not refused and kind == LOCAL_CALL and state["limit"]:
-                        left = state["limit"] - state["used"]
-                        if left > 1e-6:
-                            limit["gpu_hours"] = left
-                        else:
-                            refused = f"the launch used up its {state['limit']:g} GPU-hour limit"
             if not refused:
+                if launch is not None:      # the stage's workflow holds the GPU and its limit
+                    limit.pop("gpu_hours", None)
                 req = Request(next(_IDS), kind, role, fn, launch, limit, self.switch.child(), row)
                 self._open[req.id] = req
         if req is None:
@@ -250,41 +231,16 @@ class Broker:
             return r
 
     def finish(self, req, why=None):
-        """The call workflow is done with req: count its GPU time against its launch and wake the caller."""
+        """The call workflow is done with req: add what it used to its launch and wake the caller."""
         with self._lock:
             state = self._launches.get(req.launch)
             if state is not None:
                 used = req.meter.totals()
-                state["used"] += used["gpu_s"] / 3600
                 state["calls"] += 1
                 for k, v in used.items():
                     state["spent"][k] += v
             req.why = req.why or why
             req.state = "done"
             self._open.pop(req.id, None)
-            self._progress = time.monotonic()
         req.switch.close()
         req.done.set()
-
-    def fail_stalled(self, after_s=STALL_S):
-        """AuCaM starts a call as soon as it fits. If one has waited after_s seconds while no call runs and every
-        running stage is itself waiting on a call, nothing can free what it needs: fail it. Returns it, or None."""
-        with self._lock:
-            reqs = list(self._open.values())
-            if any(r.state == "running" for r in reqs):
-                return None
-            waiting = {r.launch for r in reqs}
-            if any(k not in waiting for k in self._launches):
-                return None
-            queued = [r for r in reqs if r.state == "queued"]
-            if not queued:
-                return None
-            r = min(queued, key=lambda r: r.since)
-            if time.monotonic() - max(r.since, self._progress) < after_s:
-                return None
-            why = "AuCaM did not start the model call: not enough of the budget is left for it"
-            state = self._launches.get(r.launch)
-            if state is not None:
-                state["refused"] = why
-            self._fail(r, why)
-            return r

@@ -1,28 +1,31 @@
 """AuCaM's ledger as a table, one row per stage.
 
-AuCaM is the only thing that keeps the books. Every stage and every model call of a session runs as an AuCaM
-workflow; AuCaM charges it and hands the controller a WorkflowResult. This module files those results. Nothing is
-measured or priced here.
+The books of a session. Every stage and every model call of a round runs as an AuCaM workflow; AuCaM charges it and
+hands the controller a WorkflowResult, which file() puts on its row. The plan and evolution calls between rounds are
+not AuCaM's: a plain model call, counted by a meter and booked here (book). Nothing is priced here.
 
 One row per
   design, setup or solve launch of a design    the stage and the model calls it asked for, together
   round, stage "controller"                    the controller's and the scheduler's model calls of that round
   round, stage "planner"                       fresh variants asked for during that round
-  round, stage "plan"                          the criteria and design plan of that round
-  round, stage "evolution"                     the evolution agent's review before that round
+  round, stage "plan"                          the criteria and design plan of that round (plain calls)
+  round, stage "evolution"                     the evolution agent's review before that round (plain calls)
 
 cpu_hours, gpu_hours and usd are what AuCaM charged (WorkflowResult.spent). Tokens are what the workflows reported
 to AuCaM, and so is usd when the campaign has no dollar limit (AuCaM then charges none). wall_s is the stage's run
-time, or for a row of model calls the calls' run times added up.
+time, or for a row of model calls the calls' run times added up. spending(rows) adds rows up in the dimensions of a
+spending limit: that, not AuCaM's campaign, is what a session has spent, because each round is its own campaign.
 
     <session folder>/ledger.csv      the rows, rewritten on every change
-    <session folder>/budget.json     AuCaM's campaign totals against the campaign's limits
+    <session folder>/budget.json     AuCaM's totals of the running round against its limits
 """
 import csv
 import json
 import os
 import pathlib
 import threading
+
+from campaign import calls
 
 LEDGER_FILE, BUDGET_FILE = "ledger.csv", "budget.json"
 STAGE_ROWS = ("design", "setup", "solve")
@@ -85,6 +88,34 @@ class Ledger:
                 row["note"] = note
             self._save()
 
+    def file(self, result, cancel_note=""):
+        """Put an AuCaM WorkflowResult on the row its workflow named. cancel_note: why AuCaM cancelled it, if it did."""
+        score = result.final_score if isinstance(result.final_score, dict) else {}
+        row = score.get("row")
+        if not row:
+            return
+        if result.workflow_type in (calls.LOCAL_CALL, calls.CLOUD_CALL):
+            return self.charge(row, result, call="local" if result.workflow_type == calls.LOCAL_CALL else "cloud")
+        status = score.get("status")
+        if status == "running":               # no stage record: AuCaM cancelled it, or it crashed
+            status = "cancelled" if result.returncode == -1 else "crashed"
+        self.charge(row, result, status=status, ran_on=score.get("ran_on"), note=cancel_note or score.get("reason"))
+
+    def book(self, key, totals, wall_s):
+        """Add what plain model calls (outside AuCaM) used, a meter's totals, to the row `key`."""
+        with self._lock:
+            row = self._rows.setdefault(tuple(key), _blank(tuple(key)))
+            row["usd"] += totals["usd"]
+            row["cloud_tokens"] += totals["cloud_tokens"]
+            row["gpu_hours"] += totals["gpu_s"] / 3600
+            row["model_calls"] += totals["calls"]
+            if totals["local_tokens"]:
+                row["local_in_tokens"] += totals["input_tokens"]
+                row["local_out_tokens"] += totals["output_tokens"]
+            row["wall_s"] += wall_s
+            row["status"] = row["status"] or "ok"
+            self._save()
+
     def _save(self):                     # the lock is held
         def write(f):
             out = csv.DictWriter(f, fieldnames=COLUMNS)
@@ -123,6 +154,13 @@ def total(rows):
     """The number columns of `rows` added up."""
     return {k: round(sum(r.get(k) or 0 for r in rows), 8) if t is float else sum(r.get(k) or 0 for r in rows)
             for k, t in NUMBERS.items()}
+
+
+def spending(rows):
+    """`rows` added up in the dimensions of a spending limit."""
+    t = total(rows)
+    return {"usd": t["usd"], "cpu_hours": t["cpu_hours"], "gpu_hours": t["gpu_hours"],
+            "cloud_tokens": t["cloud_tokens"], "local_tokens": t["local_in_tokens"] + t["local_out_tokens"]}
 
 
 def table(rows):

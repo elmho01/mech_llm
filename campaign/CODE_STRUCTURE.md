@@ -1,0 +1,113 @@
+# mech_llm code structure
+
+How the pipeline is put together after the move to AuCaM (every round is its own AuCaM campaign). Where a file
+has a longer explanation, it is at the top of that file; this page says which file to open.
+
+## The idea in one picture
+
+```
+run_campaign.py  ──►  session.run_session            the rounds of one request (campaign/session.py)
+                          │  for each round k:
+                          │    round_share()          the round's limits: what is left of --spending
+                          │    campaign.run_round()   ONE AuCaM campaign (campaign/live_campaign.py)
+                          │       ├─ StageController          decides what to launch and what follows each stage
+                          │       ├─ scheduling policy        AuCaM's FIFO, or LLMStartPolicy in mode llm
+                          │       └─ workflows (AuCaM runs them)
+                          │            design / setup / solve        one stage attempt each
+                          │            local_call / cloud_call       one model call each
+                          │    evolution.review()  ┐  plain model calls between rounds: counted by a meter,
+                          │    planner.plan()      ┘  booked in the ledger (LiveCampaign.model_calls)
+                          ▼
+                      Session (session.json, ledger.csv)
+```
+
+AuCaM does: start workflows when what they claim is free, charge them (claimed cores/GPUs × run time, plus what
+they report), enforce each launch's limit and the round's limits, send CANCEL / PAUSE / RESUME, cancel a silent
+workflow (`stale_timeout_s`), end the campaign when the limit is spent.
+
+The code here does only what AuCaM has no object for: choosing what to launch (the controller), the model calls'
+waiting threads (the broker), the stage functions, and the books (the ledger).
+
+## Files, by folder
+
+### campaign/ — a session and its AuCaM campaigns
+| File | What it holds |
+|---|---|
+| `session.py` | `run_session`: the rounds, the questions between rounds (evolution agent, plan, approvals), `Keyboard` (the one reader of what you type), the budget helpers (`round_share`, `budget_used_up`, `next_step`). |
+| `live_campaign.py` | `LiveCampaign`: `run_round` builds a round's controller, policy and spec and runs the campaign; `model_calls` is the plain-call context for between rounds; `spent()` reads the ledger. |
+| `exec_campaign.py` | The workflows: `_run_stage`, `_run_call`, the shared `_watch` loop (heartbeat, pause, cancel); `build_spec` (the `CampaignSpec`); `register_round`; `CampaignRun`; `run_campaign_sync` (one round, no session). |
+| `flow_bridge.py` | `FlowBridge.run`: a stage's subprocess as an AsyncFlow task of its workflow, so cancelling the stage kills the process tree. |
+| `calls.py` | Model calls inside a round: `Broker` (the waiting threads), `Request` (what a call workflow runs), `through` / `run_in` (route a thread's calls through the broker). |
+| `ledger.py` | The books: `Ledger.file` (an AuCaM result), `Ledger.book` (plain calls), `spending(rows)`; `ledger.csv`, `budget.json`. |
+| `budget.py` | `Budget`: a round's limits, what AuCaM charged it, `has_room()`. |
+
+### controller/ — what to launch and what follows
+| File | What it holds |
+|---|---|
+| `campaign_controller.py` | `StageController`: the round's AuCaM controller. `decide` (every poll), `on_complete` (a finished stage → next step), `_stage_signals` (CANCEL, PAUSE, RESUME), `cancel_reason`, the per-design failure count (`_failure_limit_hit`), `_end` and its reasons. |
+| `start_policy.py` | `LLMStartPolicy`: in mode `llm` the model picks which waiting launch starts (AuCaM's `refresh` / `select`). Other modes use AuCaM's own `FIFOSchedulingPolicy`. |
+| `mode_rules.py` | `ModeRules`: one column of `settings/modes.csv` (who decides what). |
+| `controller_llm.py`, `controller_prompts.py`, `controller_calls.py` | The cloud controller: snapshots, reply schemas, prompts, the calls. |
+| `failure_rules.py` | What code does after a failed stage (no model). |
+| `campaign_log.py` | The plain-language lines (`decisions.txt`, `events.txt`). |
+
+### stages/ — one stage attempt
+`launch.py` (`design_stage`, `setup_stage`, `solve_stage`), `pipeline.py`, `sim_job.py` (mesh → inp → solve),
+`solver.py` (the CPU solve subprocess; `harnesses/solver_harness.py` runs in it), `mesh_tool.py`, `tools.py`,
+`stage_schemas.py` (`RunSettings`, `StageRecord`).
+
+### core/ — shared
+`llm.py` (the one client), `meter.py` (counts a call's or stage's use), `runner.py` (subprocesses: flow tasks in a stage, a plain `subprocess.run` elsewhere), `stopper.py`
+(the stop switch), `value_table.py` (loads `settings/value_table.json`), `defaults.py` (default changes the user
+approves), `checks.py`, `scoring.py`.
+
+### Others
+`agents/` the model agents (planner, setup, CAD review, evolution) · `ui/live_view.py` the live page ·
+`experiments/driver.py` the experiment runner · `bench/cpu_bench.py` solve speed · `prompts/` · `settings/`.
+
+## The life of a round
+
+1. `run_session` computes the round's limits (`round_share`) and calls `LiveCampaign.run_round`.
+2. `run_round` makes a `StageController` for the jobs, registers it (`exec_campaign.register_round`), builds the
+   `CampaignSpec` (`build_spec`) and runs `CampaignManager.run` on this thread.
+3. Every poll AuCaM calls `StageController.decide`: it hands back launch requests (the first design stages, the
+   queued reruns, the model calls waiting in the broker) and decisions (CANCEL for a discarded design, PAUSE/RESUME).
+4. AuCaM starts a launch when what it claims is free (design and setup: 1 CPU and 1 GPU; solve: its threads) and
+   runs the workflow block (`design_block` …) → `_run_stage`, which runs the stage function on a thread and
+   `_watch`es it.
+5. A stage function makes its model calls through the broker: each is a `local_call` / `cloud_call` workflow
+   (`_run_call`). A call a stage asked for claims no GPU of its own (the stage holds it).
+6. When a workflow ends, AuCaM calls `on_complete`: the result is filed in the ledger (`Ledger.file`), the stage
+   record is read, and `_advance` decides the next launch, or ends the design.
+7. The campaign ends when every design is finished, the goal is met, the round's budget is spent, the model ends the
+   round, or you stop. Stages still running get `rounds.stop_grace_s` seconds (`LiveCampaign._campaign` → `_drain`).
+8. `_result` fills the `CampaignRun` from the ledger and the controller; `run_session` goes on to the next round.
+
+## Where a setting lives
+
+| Setting | File |
+|---|---|
+| Who decides what, per mode | `settings/modes.csv` (explained in `settings/modes.md`) |
+| Claims, parallel, limits per stage; rounds; failure limit | `settings/value_table.json` |
+| Guards and thresholds of the checks | `settings/checks.json` |
+| Spending limits | `--spending` of `run_campaign.py` |
+
+Every round reads these again when it starts, so a change you approve between rounds holds from the next round.
+
+## What is custom, and why
+
+| Custom code | Why AuCaM does not do it |
+|---|---|
+| `StageController` (what follows a stage) | The decision logic is the project. AuCaM's controller is the place it plugs in. |
+| `Broker` and `calls.py` | A stage's own thread waits for a model call. AuCaM has no "call from inside a workflow". |
+| Stage functions and `launch.py` | The work itself. |
+| `FlowBridge` | The stage code is plain threads; the bridge hands each subprocess to AsyncFlow, so AuCaM's cancel and the grace period work on it. |
+| `LLMStartPolicy` | The scheduling by a model; AuCaM's policy is the hook. |
+| `Ledger` | AuCaM reports per workflow; the ledger puts a stage and its model calls on one row, and holds the plain calls. |
+| `session.py` | The rounds, the user's questions between them and the evolution agent. |
+| Plain calls between rounds | A call made while the user thinks must not hold a campaign open. Its cost is booked in the ledger and taken off the next round's budget. |
+
+## Not done yet
+
+- Chaining a round's stages with AuCaM's `WorkflowDependency`.
+- Steering modes as AuCaM objects.

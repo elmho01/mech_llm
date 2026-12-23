@@ -7,7 +7,7 @@ Edit a value and run again. Keys starting with `_` are notes.
 | Run settings (temperature, fidelity, timeouts, CAD review rounds), parallel runs, per-stage limits | `value_table.json`: `settings`, `parallel`, `claims`, `limits` |
 | Rerun cap, round limit, failure limit, goal, controller caps | `value_table.json`: `rules`, `rounds`, `goal`, `controller` |
 | What the controller may set, and in what range | `value_table.json`: `bounds` |
-| Thresholds: face-choice doubts, mesh budget, stress exclusion radius, reply lengths, GPU memory, default spending | `checks.json` |
+| Thresholds: face-choice doubts, mesh budget, stress exclusion radius, reply lengths, default spending | `checks.json` |
 | Who decides what in each mode | `modes.csv` (rules explained in `modes.md`) |
 | Scored objectives and weights | `scoring_config.json` |
 | Which model does which job, token prices | `llm_config.json` |

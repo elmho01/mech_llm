@@ -14,7 +14,7 @@ Setup and solve are separate launches so that the controller sees the face choic
 on a failed solve without repeating the setup model call (a re-solve at another fidelity or node limit).
 
 What a StageRecord carries that run_job's ResultRecord does not: the fidelity used, the spend and model tokens of
-this launch alone (its own work and its model calls; CPU is measured, see runner.py), a geometry
+this launch alone (its own thread's CPU time and its model calls; AuCaM charges the claimed cores), a geometry
 summary of the design, the chosen
 interface faces with their extents, mesh statistics, and the signals (geometry_fault, fixable_by_setup).
 
@@ -224,7 +224,8 @@ class Launch:
 
     def finish(self, status, reason=None, error=None, result=None, **extra):
         """Build the StageRecord with what the launch used, save it and return it. First counts the CPU time of
-        the launch's own thread (subprocesses are counted when they end: runner.run_measured)."""
+        the launch's own thread (a subprocess's CPU time is not measured: AuCaM charges the cores the stage claimed
+        times its run time)."""
         seconds = self.seconds if self.seconds is not None else {self.stage: time.time() - self.t0}
         meter.book_row({"cpu_core_s": time.thread_time() - self.cpu0})
         spend, tokens, n_llm = launch_spend()
@@ -405,8 +406,6 @@ def _simulate(launch, tdir, design_rec, step, choice, setup_dir):
     job, settings = launch.job, launch.settings
     solve_dir = fresh(pathlib.Path(setup_dir or tdir / "setup") / "attempt1")
     extra = {} if settings.solver_threads == 1 else {"solver_threads": settings.solver_threads}
-    if settings.solve_device == "cpu":
-        extra["device"] = "cpu"
     t0 = time.perf_counter()
     try:
         return run_simulation(step, design_rec["result"]["volume_mm3"], choice["support_faces"],

@@ -165,11 +165,7 @@ def ran_on(rec):
     """What a finished stage ran on: "GPU", "CPU", "cloud", or "" when it was cancelled before doing any work."""
     spend = rec.get("spend") or {}
     idle = "" if rec.get("status") == "cancelled" else None
-    if rec.get("stage") == "solve":
-        if any("solved on the CPU" in w for w in rec.get("warnings") or []):
-            return "CPU"
-        if spend.get("gpu_s"):                       # only the GPU solver reports GPU time
-            return "GPU"
+    if rec.get("stage") == "solve":                  # every solve is on the CPU
         return "CPU" if idle is None else idle
     if spend.get("local_tokens"):
         return "GPU"

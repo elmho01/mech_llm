@@ -21,8 +21,7 @@ _NUMBERS = {"max_actions": _LIMITS["max_actions"], "max_why": _LIMITS["max_why_c
             "max_advice": _LIMITS["max_advice_chars"], "max_message": _LIMITS["max_message_chars"],
             "fix_cap": _TABLE["controller"]["fix_cap"],
             "refine_margin_pct": round(100 * _TABLE["rules"].get("refine_margin", 0.10)),
-            "cad_review_rounds": _TABLE["settings"]["cad_review_rounds"],
-            "cpu_max_nodes": f"{checks.load('gpu')['cpu_max_nodes']:,}"}
+            "cad_review_rounds": _TABLE["settings"]["cad_review_rounds"]}
 
 
 def _c(name):

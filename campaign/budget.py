@@ -2,8 +2,8 @@
 
 Nothing is counted here. AuCaM is the only budget tracker: every limit below is in its campaign's spending, every
 model call and stage runs as a workflow that reports what it used, and this module reads AuCaM's totals
-(observe). A session is one AuCaM campaign, so a round counts what AuCaM charged since the round began, and a
-round's limits may be a share of the campaign's (session.py). The price of a cloud call is llm.price().
+(observe). A round is one AuCaM campaign, so a round counts what AuCaM charged it, and a round's limits are a share
+of the session's (session.py). The price of a cloud call is llm.price().
 
 The limits are a dict per dimension, for example {"usd": 0.05, "cpu_hours": 1, "gpu_hours": 1}.
   usd                       cloud dollars, every cloud call of the campaign
@@ -16,7 +16,6 @@ Who uses it
   run_campaign.py       limits_from_option: the default limits and the --spending option
   live_campaign.py      remaining: what is left at the end
   campaign_controller   one Budget per round (controller.costs): has_room() before every launch and model call
-  gpu_policy.py         compute_nearly_spent(): one launch at a time near the compute limits
 """
 import json
 
@@ -71,11 +70,6 @@ class Budget:
             return True
         spent = self.spent()
         return all(spent.get(k, 0) < NEAR_LIMIT * v for k, v in self.limits.items() if v)
-
-    def compute_nearly_spent(self):
-        """A limit other than cloud dollars is 98% used."""
-        spent = self.spent()
-        return any(spent.get(k, 0) >= NEAR_LIMIT * v for k, v in self.limits.items() if v and k != "usd")
 
     def snapshot(self):
         """What the controller model is shown about the budget."""

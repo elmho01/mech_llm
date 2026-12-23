@@ -1,4 +1,4 @@
-"""A session: one request run as rounds, all in one AuCaM campaign (live_campaign.py).
+"""A session: one request run as rounds, each its own AuCaM campaign (live_campaign.py).
 
     campaign = live_campaign.LiveCampaign(name=..., workdir=..., table=..., mode=rules, spending=spending)
     campaign.run(lambda c: run_session(criteria, jobs, campaign=c, rules=..., table=..., workdir=..., name=...,
@@ -18,14 +18,15 @@ Every question can be answered in the terminal or in the live view (Keyboard).
 
 An approved change to a default holds from the next round to the end of the session.
 
-What ends a round is the mode's round_end list (failures, llm, budget_share); a mode with an empty list runs
-one round. The session ends when goal.feasible_designs designs of all rounds meet every limit, the budget is used
+What ends a round is the mode's round_end list (llm, budget_share); a mode with an empty list runs one round.
+A design that fails too often is stopped on its own (rounds.design_failure_limit): that never ends a round.
+The session ends when goal.feasible_designs designs of all rounds meet every limit, the budget is used
 up, value_table.json rounds.max_rounds rounds have run, or the user stops it.
 
-Budget. The spending limits are for the whole session: they are the limits of the one AuCaM campaign, which
-enforces them and is the only thing that counts. With budget_share a round gets what AuCaM says is left divided by
-the rounds left; without it a round may use everything left. While rounds remain, rounds.cloud_reserve_usd is held
-back for the calls between rounds. Every call counts, the first plan included.
+Budget. The spending limits are for the whole session, and the ledger (ledger.py) is what counts: it holds what
+AuCaM charged every round and what the plain calls between rounds cost. A round is a campaign whose limits are
+what is left, divided by the rounds left with budget_share, otherwise all of it. While rounds remain,
+rounds.cloud_reserve_usd is held back for the calls between rounds. Every call counts, the first plan included.
 """
 import copy
 import json
@@ -48,7 +49,7 @@ from controller.campaign_controller import STOP_WORDS, RoundInfo
 from stages.sim_job import save_material
 
 # round end reasons after which another round may follow; "compute_exhausted" too, when the round had only a share
-NEXT_ROUND_AFTER = ("failure_limit", "llm_end_round", "no_further_work", "all_finished")
+NEXT_ROUND_AFTER = ("llm_end_round", "no_further_work", "all_finished")
 
 
 class Keyboard:
@@ -227,7 +228,7 @@ class Session:
 
 # ---------------- the budget ----------------
 def spent_on(limits, campaign):
-    """What AuCaM has charged the session, in the dimensions of `limits`."""
+    """What the session has been charged (ledger.py), in the dimensions of `limits`."""
     spent = campaign.spent()
     return {k: spent.get(k, 0) for k in limits}
 
@@ -388,8 +389,8 @@ def next_jobs(criteria, session, advice, feedback, *, round_no, n, profile, appr
 # ---------------- the session ----------------
 def run_session(criteria, jobs, *, campaign, rules, table, workdir, name, spending=None, rounds=1, profile=None,
                 approve=True, save=None, report=None, keyboard=None, interactive=None, echo=True):
-    """Run the rounds of one request in `campaign` (a running live_campaign.LiveCampaign; call this from the
-    function it runs) and return a Session.
+    """Run the rounds of one request in `campaign` (a live_campaign.LiveCampaign; call this from the function
+    its run() calls) and return a Session.
 
     criteria, jobs: the first round's, already approved. rules: a mode_rules.ModeRules. spending: the campaign's
     limits. rounds: the most rounds to run (1 for a mode without round_end). save(folder, request, criteria, jobs):
@@ -422,21 +423,19 @@ def run_session(criteria, jobs, *, campaign, rules, table, workdir, name, spendi
 
     k = 1
     while True:
-        if campaign.dead.is_set():          # AuCaM ended its campaign: the budget is spent
-            session.end_reason = "compute_exhausted"
-            break
         if keyboard.stopped:
             session.end_reason = "stopped_by_user"
+            break
+        if budget_used_up(spending, spent_on(spending or {}, campaign)):    # the plan or an earlier round took it
+            session.end_reason = "compute_exhausted"
             break
         cfg, goal = table["rounds"], table["goal"]["feasible_designs"]
         folder = workdir / f"round_{k}" if multi else workdir
         run_id = f"{name}_r{k}" if multi else name
         if save:
             save(folder, request, session.criteria, jobs)
-        share = spending
-        if multi:
-            share = round_share(spending, spent_on(spending or {}, campaign), rounds - k + 1,
-                                "budget_share" in rules.round_end, cfg["cloud_reserve_usd"])
+        share = round_share(spending, spent_on(spending or {}, campaign), rounds - k + 1,
+                            "budget_share" in rules.round_end, cfg["cloud_reserve_usd"])   # what the plan cost is off
         kept = len(session.meeting())
         this_table = copy.deepcopy(table)
         this_table["goal"]["feasible_designs"] = max(1, goal - kept)     # designs of earlier rounds count
@@ -448,9 +447,8 @@ def run_session(criteria, jobs, *, campaign, rules, table, workdir, name, spendi
             paused=keyboard.paused,                      # and so does "pause"
             variant_planner=planner.variant_planner(session.criteria, profile=profile, feedback=feedback)
             if rules.planner_variants else None,
-            round_info=RoundInfo(k, rounds, cfg["failure_limit"], feedback or "") if multi else None,
+            round_info=RoundInfo(k, rounds, feedback or "") if multi else None,
             first_hints=hints)
-        ran_out = campaign.dead.is_set()
         session.outcomes += collect(run, session.criteria, k)
         record = {"round": k, "run_id": run_id, "folder": str(folder), "end_reason": run.end_reason,
                   "criteria": session.criteria.as_dict(),
@@ -470,7 +468,7 @@ def run_session(criteria, jobs, *, campaign, rules, table, workdir, name, spendi
 
         met = len(session.meeting())
         why = next_step(run.end_reason, rules, k, rounds, met, goal,
-                        ran_out or budget_used_up(spending, spent_on(spending or {}, campaign)))
+                        budget_used_up(spending, spent_on(spending or {}, campaign)))
         print(f"\nround {k} ended: {run.end_reason}; {met} of {goal} designs needed meet every limit")
         if why:
             session.end_reason = why
@@ -515,7 +513,7 @@ def run_session(criteria, jobs, *, campaign, rules, table, workdir, name, spendi
             tips.append(text)
             messages.append(text)
             draft = None if advice.error else advice     # what the user was answering
-            if campaign.dead.is_set() or budget_used_up(spending, spent_on(spending or {}, campaign)):
+            if budget_used_up(spending, spent_on(spending or {}, campaign)):
                 print("the budget is used up, so the agent cannot be asked again")
                 break
         if stopped:
@@ -561,7 +559,7 @@ def run_session(criteria, jobs, *, campaign, rules, table, workdir, name, spendi
         if len(session.meeting()) >= goal:           # a relaxed limit can make earlier designs pass
             session.end_reason = "requirements_met"
             break
-        if campaign.dead.is_set() or budget_used_up(spending, spent_on(spending or {}, campaign)):
+        if budget_used_up(spending, spent_on(spending or {}, campaign)):
             session.end_reason = "compute_exhausted"
             break
         feedback = planner_feedback(advice, tips, [c for c in rejected if isinstance(c, evolution.Change)])
@@ -584,7 +582,7 @@ def run_session(criteria, jobs, *, campaign, rules, table, workdir, name, spendi
     runlog.write("session_end", rounds=k, reason=session.end_reason,
                  meet_every_limit=[{"design_id": o.design_id, "round": o.round} for o in session.best_first()])
     show_meeting()
-    print("\nAuCaM's ledger, one row per stage (also in", str(campaign.book.path) + ")")
+    print("\nThe ledger, one row per stage (also in", str(campaign.book.path) + ")")
     print(ledger.table(campaign.book.rows()))
     if spending:
         print("charged against the limits:", spent_on(spending, campaign), "of", spending)

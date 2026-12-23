@@ -1,15 +1,11 @@
-# harnesses/gpu_harness.py
-"""Linear static solve of a deck written by inp_harness.py, using torch-fem: the stiffness matrix is built on the
-CPU and solved by conjugate gradients on the GPU (Jacobi preconditioner), or on the CPU with several threads and a
-multigrid preconditioner (torch-fem's "amg", built with pyamg). Run by gpu_solver with the python that has torch
-and torch-fem.
+# harnesses/solver_harness.py
+"""Linear static solve of a deck written by inp_harness.py, with torch-fem on the CPU: the stiffness matrix is
+built and solved with several threads (conjugate gradients, torch-fem's "amg" multigrid preconditioner, built with
+pyamg). Run by stages/solver.py with the python that has torch and torch-fem.
 
-Arguments: job.inp, output .npz, number of CPU threads, device (cuda or cpu; cuda when left out).
-
-The last printed line reports the GPU time (gpu_solve_s): the time spent inside torch-fem's linear solver on the
-card (moving the system to it and the CG iterations), not the assembly on the CPU or starting torch. 0 on the CPU.
+Arguments: job.inp, output .npz, number of CPU threads.
 """
-import json, sys, time
+import json, sys
 
 import numpy as np
 
@@ -90,33 +86,8 @@ def nodal_stress(ip_stress, conn, ipoints, n_nodes):
     return total / np.bincount(nodes, minlength=n_nodes)[:, None]
 
 
-def time_linear_solves(torch):
-    """Wrap torch-fem's sparse_solve (torch-fem 0.15: every linear solve of Solid.solve goes through it, looked up
-    by name in torchfem.sparse) so each call's time is added to the returned list. The GPU is synchronised
-    before and after, so the time is the card's work, not only the launch of it. Returns None when this
-    torch-fem has no sparse_solve; gpu_solver then charges the subprocess's wall time instead."""
-    import torchfem.sparse as sparse
-    original = getattr(sparse, "sparse_solve", None)
-    if original is None:
-        return None
-    spent = []
-
-    def timed(*args, **kwargs):
-        torch.cuda.synchronize()
-        t0 = time.perf_counter()
-        try:
-            return original(*args, **kwargs)
-        finally:
-            torch.cuda.synchronize()
-            spent.append(time.perf_counter() - t0)
-
-    sparse.sparse_solve = timed
-    return spent
-
-
 def main():
     inp, out, threads = sys.argv[1], sys.argv[2], int(sys.argv[3])
-    device = sys.argv[4] if len(sys.argv) > 4 else "cuda"
 
     import torch
     torch.set_default_dtype(torch.float64)
@@ -124,16 +95,13 @@ def main():
     from torchfem import Solid
     from torchfem.materials import IsotropicElasticity3D
 
-    if device == "cuda" and not torch.cuda.is_available():
-        raise RuntimeError("no CUDA GPU")
-    solves = time_linear_solves(torch) if device == "cuda" else None
     d = read_deck(inp)
     model = Solid(torch.from_numpy(d["xyz"]), torch.from_numpy(d["conn"]),
                   IsotropicElasticity3D(d["E"], d["nu"]))
     model.forces = torch.from_numpy(d["forces"])
     model.constraints = torch.from_numpy(d["fixed"])
-    u, f, stress, _, _ = model.solve(method="cg", preconditioner="jacobi" if device == "cuda" else "amg",
-                                     stol=CG_TOL, device=device, aggregate_integration_points=False)
+    u, f, stress, _, _ = model.solve(method="cg", preconditioner="amg", stol=CG_TOL, device="cpu",
+                                     aggregate_integration_points=False)
 
     u = u.cpu().numpy()
     reaction = (f.cpu().numpy() * d["fixed"]).sum(axis=0)
@@ -143,13 +111,7 @@ def main():
     np.savez(out, u=u, u_load=u[d["load"]], reaction=reaction, ip_stress=six.reshape(-1, 6),
              node_ids=d["ids"], node_stress=nodal_stress(six, d["conn"], ipoints, len(d["ids"])))
 
-    # The LAST printed line is the report that run_gpu() reads back.
-    # gpu_solve_s None (no timed solve): gpu_solver falls back to the wall time
-    if device == "cuda":
-        print(json.dumps({"peak_gpu_mb": round(torch.cuda.max_memory_allocated() / 2**20),
-                          "gpu_solve_s": round(sum(solves), 3) if solves else None}))
-    else:
-        print(json.dumps({"peak_gpu_mb": 0, "gpu_solve_s": 0.0}))
+    print(json.dumps({"solved": True}))     # the last printed line: stages/solver.py reads it
 
 
 if __name__ == "__main__":

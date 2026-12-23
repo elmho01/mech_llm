@@ -35,9 +35,12 @@ new design (intent, CAD prompt, setup prompt) on a worker thread; the requiremen
 failed or invalid answer adds no variant, and after plan_failure_cap failures in a row fresh variants are
 refused. Without a variant_planner a fresh variant copies the first job.
 
-Rounds (a session, session.py). With round_info the campaign is one round, and the mode's round_end list says
-what may end it early: "failures" (rounds.failure_limit designs finished without a simulation or missing a limit) and
-"llm" (the model's end_round action). Queued stages are dropped.
+Rounds (a session, session.py). With round_info the controller belongs to one round, which is its own AuCaM
+campaign (live_campaign.py). The mode's round_end list says what may end it early: "budget_share" (the round's
+budget is nearly used up) and "llm" (the model's end_round action). Failures never end a round: a design with
+rounds.design_failure_limit failure events (a failed stage, or a solve that misses a limit; counted for the whole
+life of the design, even if a redesign then succeeds) gets no further launches and ends with its best solve (_advance).
+Queued stages of an ended round are dropped.
 While a round can end early the model is shown how it is going (_round_state), and what the round before it
 concluded. In a mode where only the model ends a round, rounds.round_check_every also has it asked outright
 (_ask_round_check).
@@ -46,9 +49,10 @@ Ending. Whatever ends the campaign, stages still running get rounds.stop_grace_s
 time is kept, the others are then stopped (self.switch, stopper.py). "stop" or "q" typed in the terminal ends the
 campaign at once, in every mode, without asking the model.
 
-Cancelling one design is between stages only: CancelBoard.cancel(design_id) or CancelBoard.stop() makes the next
-stage of that design return a cancelled record before it starts. A running stage is interrupted only when the
-campaign has ended.
+Cancelling one design: cancel_reason(design_id) tells a stage that has not started yet that it must not (the stage
+functions ask once, before they start), and a running stage of a discarded design is sent AuCaM's CANCEL decision
+(it keeps rounds.stop_grace_s seconds to finish). Pause: while the session is paused every running stage is sent
+PAUSE and, when it resumes, RESUME (_stage_signals); a paused stage finishes its work but reports nothing.
 
 Logs, in <workdir>: decisions.jsonl (every decision with the snapshot it was made from), decisions.txt and
 events.txt (plain language), controller/NNN_<kind>.json (the full model snapshot and reply of each call).
@@ -63,13 +67,11 @@ import time
 from dataclasses import dataclass, field
 
 from controller import controller_llm as C
-from aucam import CampaignController, LaunchPriority, LaunchRequest, PolicyResult
+from aucam import CampaignController, CampaignDecision, LaunchPriority, LaunchRequest, PolicyResult
 from campaign.budget import Budget
 from controller.campaign_log import check_lines, narrate, parts, simple_lines, stage_word
 from controller.controller_calls import ModelCalls
 from controller.failure_rules import Action, read_script, rules_action
-from controller.gpu_policy import local_model_limit
-from stages.gpu_solver import gpu_reading, usage_report, use_gpu
 from controller.mode_rules import load_mode, mode_names
 from stages.pipeline import PREVIOUS, retry_prompt
 from core.schemas import JobSpec, ResultRecord
@@ -79,46 +81,21 @@ from core import runlog
 from core import stopper
 from stages.stage_schemas import RunSettings, StageRecord
 from stages.launch import RESULT_STAGE, design_hint, finalize_result, length_hint, setup_hint
-from core.value_table import STAGES, cpu_threads, load_table
+from core.value_table import STAGES, cpu_threads, load_table, local_model_limit
 
 MODES = mode_names()            # the columns of settings/modes.csv
 
 
 STOP_WORDS = ("stop", "q")       # typed in the terminal: end the campaign, no model call
+DISCARD_LINE = re.compile(r"discard\s+(?:design\s+)?(\S+)", re.I)    # typed or sent by the live view: "discard design <id>"
 
 # the reason the campaign or round ended -> who ended the designs it cut off, and why (ended.json, the live view)
 ENDED_BY = {"requirements_met": ("code", "the design goal was met"),
-            "failure_limit": ("code", "the round's failure limit was reached"),
             "llm_end_round": ("LLM", "it ended the round"),
             "compute_exhausted": ("code", "the budget was used up"),
             "stopped_by_user": ("you", "you stopped the campaign"),
             "no_further_work": ("code", "there was nothing left to try")}
 DECIDERS = {"llm": "LLM", "rules": "rules", "code": "code"}
-
-
-class CancelBoard:
-    """Which designs are cancelled. Thread-safe: the stage functions read it from worker threads."""
-
-    def __init__(self):
-        self._lock = threading.Lock()
-        self._why = {}
-        self._all = None
-
-    def cancel(self, design_id, why="cancel requested"):
-        with self._lock:
-            self._why[design_id] = why
-
-    def stop(self, why="campaign stop requested"):
-        with self._lock:
-            self._all = why
-
-    def reason(self, design_id):
-        with self._lock:
-            return self._why.get(design_id) or self._all
-
-    def watcher(self, design_id):
-        """A cancel argument for the stage functions (see pipeline.stop_reason)."""
-        return lambda: self.reason(design_id)
 
 
 # ---------------- decisions and state ----------------
@@ -127,7 +104,6 @@ class RoundInfo:
     """Which round of a session this campaign is."""
     number: int
     of: int                    # rounds.max_rounds
-    failure_limit: int
     feedback: str = ""         # what the round before concluded and sent to the planner ("": none)
 
 
@@ -157,6 +133,7 @@ class DesignState:
     best_solve: StageRecord | None = None    # the solve record of the best fidelity so far (the latest at a tie)
     cancelled: bool = False              # cancel or campaign end asked while a launch was in flight
     discarded: bool = False
+    failure_events: int = 0              # failed stages and solves that missed a limit, all of this design's life
     disposition: str | None = None       # kept, failed, cancelled, discarded
     parent: str | None = None            # launch_variant from_parent: the design this one fixes
     launch_hint: str | None = None       # what its first CAD launch was told; a retry is told it again
@@ -202,7 +179,7 @@ def _fix_order(call):
 class StageController(ModelCalls, CampaignController):
     """Launches the stages of every design and decides what follows each stage. See the module docstring."""
 
-    def __init__(self, jobs, *, mode="rules", table=None, workdir="runs/campaigns", board=None, name="exec",
+    def __init__(self, jobs, *, mode="rules", table=None, workdir="runs/campaigns", name="exec",
                  spending=None, echo=False, variant_planner=None, round_info=None, first_hints=None):
         """mode: a mode name (a column of settings/modes.csv) or a mode_rules.ModeRules.
         round_info: the RoundInfo of a session's round (None: a campaign on its own). first_hints: design_id -> the
@@ -211,7 +188,7 @@ class StageController(ModelCalls, CampaignController):
         self.rules = load_mode(mode)            # everything this mode does differently: settings/modes.md
         if len({j.design_id for j in jobs}) != len(jobs):
             raise ValueError("two jobs have the same design_id")
-        self.mode, self.campaign_name, self.board = self.rules.name, name, board
+        self.mode, self.campaign_name = self.rules.name, name
         self.echo, self.t0 = echo, time.time()
         self.table = load_table(table)
         self.settings = RunSettings.model_validate(self.table["settings"])
@@ -221,7 +198,7 @@ class StageController(ModelCalls, CampaignController):
         if self.rules.cad_review != "llm":      # a rule in this mode (value table): not offered to the model
             self.bounds = {k: v for k, v in self.bounds.items() if k != "cad_review_rounds"}
         self.round_no = round_info.number if round_info is not None else 1
-        self.costs = Budget(spending, round_no=self.round_no)      # live_campaign gives it the ledger
+        self.costs = Budget(spending, round_no=self.round_no)      # live_campaign gives it the ledger, which it also files in
         self.workdir = pathlib.Path(workdir).resolve()
         self.workdir.mkdir(parents=True, exist_ok=True)
 
@@ -237,8 +214,8 @@ class StageController(ModelCalls, CampaignController):
         self.pending: list[LaunchRequest] = []
         self.pending_ids: list[tuple] = []      # (design_id, stage) of each pending request
         self.signatures = set()                 # launches already made: an identical one is refused
-        self.on_cpu = set()                     # launch keys of the solves sent to the CPU (gpu_policy.py)
-        self.scheduler = None                   # the LLMStartPolicy, set by live_campaign
+        self.to_cancel = set()                  # design ids whose running stage gets AuCaM's CANCEL (_discard)
+        self.paused_ids = set()                 # workflow ids that were sent PAUSE and not RESUME yet
         self.variant_n = 0                      # variants added so far, for their seeds
 
         # the campaign's state
@@ -248,8 +225,7 @@ class StageController(ModelCalls, CampaignController):
         self.paused = threading.Event()     # set while you have it paused (session.Keyboard)
         self.was_paused = False
         self.switch = stopper.Switch()      # armed by _end
-        self.broker = calls.Broker(self.switch)     # model calls waiting to become workflows (calls.py)
-        self.starved = False                    # AuCaM would not start a model call: no budget left for one
+        self.broker = calls.Broker(self.switch, name)     # model calls waiting to become workflows (calls.py)
         self.decisions: list[dict] = []
         self.lost = 0                           # completions that matched no design
 
@@ -297,8 +273,6 @@ class StageController(ModelCalls, CampaignController):
         """Release the worker threads. A call still waiting on the network ends at its own time limit."""
         if self.pool is not None:
             self.pool.shutdown(wait=False, cancel_futures=True)
-        if self.scheduler is not None:
-            self.scheduler.pool.shutdown(wait=False, cancel_futures=True)
 
     # ---- launching ----
     def _rules_step(self, st, stage):
@@ -340,11 +314,11 @@ class StageController(ModelCalls, CampaignController):
         if stage == "solve":
             s = st.setup
             ctx.update(choice=s.choice, setup_dir=s.setup_dir, view_path=s.view_path, setup_warnings=s.warnings)
-        resources = calls.stage_claims(self.table["claims"][stage])     # no GPU: the model calls claim it
-        if stage == "solve" and settings.solver_threads > 1:
-            resources["cpus"] = max(resources.get("cpus", 1), settings.solver_threads)
+        resources = dict(self.table["claims"][stage])      # design and setup claim the GPU their local model uses
+        if stage == "solve":
+            resources["cpus"] = settings.solver_threads        # a solve claims the threads it runs with
         return LaunchRequest.make(stage, priority, context=ctx, requester=f"controller.{self.mode}",
-                                  spending_limit=calls.stage_limits(stage, self.table["limits"][stage]),
+                                  spending_limit=dict(self.table["limits"][stage]),
                                   resources=resources)
 
     def _queue(self, st, stage, **kw):
@@ -356,7 +330,10 @@ class StageController(ModelCalls, CampaignController):
         to end."""
         result = PolicyResult()
         self.costs.observe((obs or {}).get("budget"))      # AuCaM's ledger: what has_room() reads
+        if self.costs.ledger is not None and (obs or {}).get("budget") is not None:
+            self.costs.ledger.budget(obs["budget"])        # for live_view.py
         self._pause_check()
+        self._stage_signals(obs or {}, result)
         if self.rules.cloud_controller:
             self._collect()
             self._round_check()
@@ -372,32 +349,50 @@ class StageController(ModelCalls, CampaignController):
                 self._launch_all_designs(result)
             self._user_check()
             self._round_check()
-        result.launch_requests += self.pending
-        self.pending = []
-        self.pending_ids = []
-        self._launch_calls(result)
+        if not self.holding():               # a paused session starts nothing new: the launches wait for resume
+            result.launch_requests += self.pending
+            self.pending = []
+            self.pending_ids = []
+        result.launch_requests += call_requests(self.broker)     # every model call asked for becomes a workflow
         result.terminate = self.is_goal_reached()
         return result
 
+    def _stage_signals(self, obs, result):
+        """AuCaM decisions for the running stages: CANCEL for a discarded design's, and PAUSE / RESUME for all of
+        them while the session is paused (model calls cannot pause: they are short and finish)."""
+        stages = {w for w, t in (obs.get("wf_types") or {}).items() if t in STAGES}
+        for w, report in (obs.get("live_reports") or {}).items():
+            if w in stages and isinstance(report.score, dict) and report.score.get("design_id") in self.to_cancel:
+                result.decisions[w] = CampaignDecision.CANCEL
+        self.paused_ids &= stages                          # a finished stage is forgotten
+        if self.holding():
+            for w in stages - self.paused_ids:
+                result.decisions.setdefault(w, CampaignDecision.PAUSE)
+                self.paused_ids.add(w)
+        else:
+            for w in self.paused_ids:
+                result.decisions.setdefault(w, CampaignDecision.RESUME)
+            self.paused_ids = set()
+
+    def cancel_reason(self, design_id):
+        """Why a stage of this design must not run (the stage functions ask once, before they start): the campaign
+        has ended, or the design was discarded or cancelled. None: it may."""
+        st = self.designs.get(design_id)
+        if self.ended:
+            return f"campaign ended: {self.end_reason}"
+        return "cancel requested" if st is not None and (st.discarded or st.cancelled) else None
+
     def holding(self):
-        """Paused: the scheduling policy starts no stage (gpu_policy.py). What is running finishes. A campaign that
-        has ended is never held, so that it can close."""
+        """Paused: every stage is sent AuCaM's PAUSE (_stage_signals). A campaign that has ended is never held, so
+        that it can close."""
         return self.paused.is_set() and not self.ended
 
     def _pause_check(self):
         paused = self.holding()
         if paused != self.was_paused and not self.ended:
             self.was_paused = paused
-            self._both("paused: running stages finish, no new stage starts (resume to go on)" if paused
+            self._both("paused: AuCaM holds every stage's reports until you resume" if paused
                        else "resumed")
-
-    def _launch_calls(self, result):
-        """Every model call asked for since the last poll becomes a workflow AuCaM starts at once (calls.py)."""
-        stuck = self.broker.fail_stalled()
-        if stuck is not None:
-            self.starved = True
-            self._both(f"AuCaM did not start a {stuck.role} model call: not enough of the budget is left for it")
-        result.launch_requests += call_requests(self.broker)
 
     def _launch_all_designs(self, result):
         """The first launch of every design: its CAD creation."""
@@ -428,12 +423,9 @@ class StageController(ModelCalls, CampaignController):
         return len(self._failed_designs())
 
     def _round_check(self):
-        if self.ended:
-            return
-        if "failures" in self.round_triggers and self._round_failures() >= self.round.failure_limit:
-            self._end("failure_limit")
-        elif "budget_share" in self.round_triggers and not self.costs.has_room():
-            self._end("compute_exhausted")         # AuCaM enforces the hours; this also covers the dollars
+        """The budget of the round is nearly used up (AuCaM enforces the hours; this also covers the dollars)."""
+        if not self.ended and "budget_share" in self.round_triggers and not self.costs.has_room():
+            self._end("compute_exhausted")
 
     def _may_end_round(self):
         """May the model end the round now? Only with a result or a failure to judge."""
@@ -451,19 +443,18 @@ class StageController(ModelCalls, CampaignController):
                        failed_or_missed=self._round_failures(),
                        launches=sum(sum(st.launches.values()) for st in designs),
                        failed_launches=sum(r.status == "failed" for st in designs for r in st.records))
-        if "failures" in self.round_triggers:
-            out["failure_limit"] = self.round.failure_limit
+            out["design_failure_limit"] = self.table["rounds"]["design_failure_limit"]
         if self.round.feedback:
             out["previous_round_feedback"] = self.round.feedback
         return out
 
     def _ask_round_check(self):
-        """A mode where only the model ends a round (round_end "llm" without "failures"): after every
+        """A mode where the model ends a round (round_end "llm"): after every
         rounds.round_check_every failed or missed designs (0: never) it is asked outright whether to end this one.
         Code only decides when to ask; the answer decides."""
         every = self.table["rounds"]["round_check_every"]
         if (not every or self.ended or not self.started or self.round_call is not None
-                or "llm" not in self.round_triggers or "failures" in self.round_triggers
+                or "llm" not in self.round_triggers
                 or self.round.number >= self.round.of):        # after the last round nothing follows
             return
         failed = self._round_failures()
@@ -495,20 +486,6 @@ class StageController(ModelCalls, CampaignController):
         if end:
             self._end("llm_end_round")
 
-    def give_up_lost(self):
-        """Stages this round waits for that AuCaM no longer runs or queues (live_campaign notices): it dropped
-        them because they no longer fit the budget."""
-        lost = [(d, st) for d, st in self.designs.items() if st.inflight and not st.terminal]
-        for did, st in lost:
-            self._both(f"AuCaM dropped the {stage_word(st.inflight)} of {did}: it no longer fits what is left of "
-                       "the budget")
-            st.inflight, st.cancelled = None, True
-        if not self.ended:
-            self._end("compute_exhausted")
-        for did, st in lost:
-            if not st.terminal:
-                self._settle(st, why="compute_exhausted")
-
     def all_terminal(self):
         return all(st.terminal for st in self.designs.values())
 
@@ -520,9 +497,12 @@ class StageController(ModelCalls, CampaignController):
     # ---- results ----
     def on_complete(self, result):
         super().on_complete(result)
+        score = result.final_score if isinstance(result.final_score, dict) else {}
+        if self.costs.ledger is not None:
+            why = "the design was discarded" if score.get("design_id") in self.to_cancel else aucam_cancel_reason(result)
+            self.costs.ledger.file(result, why)
         if result.workflow_type in (calls.LOCAL_CALL, calls.CLOUD_CALL):
             return                  # the caller has its reply through the broker; no design to advance
-        score = result.final_score if isinstance(result.final_score, dict) else {}
         st = self.designs.get(score.get("design_id"))
         if st is None:
             self.lost += 1
@@ -589,6 +569,8 @@ class StageController(ModelCalls, CampaignController):
             if llm_mode or st.best_solve is not None:
                 return self._settle(st, rec)
             return self._finish(st, ResultRecord.model_validate(rec.result))
+        if self._failure_limit_hit(st, rec):
+            return self._stop_design(st, rec)
         if rec.status == "failed":
             return self._failure(st, rec)
         {"design": self._design_succeeded, "setup": self._setup_succeeded,
@@ -602,6 +584,25 @@ class StageController(ModelCalls, CampaignController):
         st.design, st.setup, st.failed_choices, st.failed_resolve = rec, None, [], None
         self._log(st, rec, Action("next", "setup", why="design succeeded"))
         self._queue(st, "setup", priority=LaunchPriority.HIGH)
+
+    def _failure_limit_hit(self, st, rec):
+        """Count a failure event (a failed stage, or a solve that misses a limit) on this design alone, for its whole
+        life. True once it has had rounds.design_failure_limit of them."""
+        metrics = (rec.result or {}).get("metrics") if rec.stage == "solve" and rec.status == "success" else None
+        report = C.limit_report(metrics, C.limits_from_job(st.job), rec.fidelity) if metrics else {"limits": []}
+        st.failure_events += rec.status == "failed" or not all(c["ok"] for c in report["limits"])
+        return st.failure_events >= self.table["rounds"]["design_failure_limit"]
+
+    def _stop_design(self, st, rec):
+        """No further launch for this design: it ends with its best solve (the one just made counts)."""
+        if rec.stage == "solve" and rec.status == "success":
+            self._note_solve(st, rec)
+        elif rec.status == "failed":
+            st.last_failure = ResultRecord.model_validate(rec.result)
+        why = f"{st.failure_events} failure events: the design is stopped"
+        self._log(st, rec, Action("stop", why=why), decider="code")
+        self._both(f"{st.job.design_id}: {why}")
+        self._settle(st, rec)
 
     def _setup_succeeded(self, st, rec):
         """The code check accepted the face choice: on to the solve, unless it already failed on this design."""
@@ -835,22 +836,14 @@ class StageController(ModelCalls, CampaignController):
         """The budget as the controller model sees it: the money and compute, and the decisions it has left."""
         return {**self.costs.snapshot(), "decisions_left": max(0, self.cfg["max_decisions"] - self.n_calls)}
 
-    def _usage(self):
-        """The live GPU reading the controller LLM gets with each decision (None without one)."""
-        if not use_gpu():
-            return None
-        running = [d.inflight for d in self.designs.values()]
-        return usage_report(running.count("solve"), any(s in ("design", "setup") for s in running))
-
     def _resources(self):
-        """The machine as the model sees it: what is running, the limits, and the live GPU reading."""
+        """The machine as the model sees it: what is running and the limits."""
         in_flight = {s: sum(1 for d in self.designs.values() if d.inflight == s) for s in STAGES}
         if self.rules.free_prompt:               # the free prompt speaks of local_model_limit, not gpu_slots
             return {"in_flight": in_flight, "local_model_limit": local_model_limit(self.table),
-                    "cpu_cores": cpu_threads(self.table), "usage": gpu_reading() if use_gpu() else None}
+                    "cpu_cores": cpu_threads(self.table)}
         return {"in_flight": in_flight, "parallel": self.table["parallel"], "claims": self.table["claims"],
-                "gpu_slots": self.table["capacity"].get("gpus"), "cpu_cores": cpu_threads(self.table),
-                "usage": self._usage()}
+                "gpu_slots": self.table["capacity"].get("gpus"), "cpu_cores": cpu_threads(self.table)}
 
     def _state(self, st):
         if st.terminal:
@@ -1166,6 +1159,10 @@ class StageController(ModelCalls, CampaignController):
                 self._event(f"you: {text}  (the campaign is already ending; not sent to the model)")
                 continue
             self._event(f"you: {text}")
+            drop = DISCARD_LINE.fullmatch(text)
+            if drop:                         # a command in every mode: carrying it out needs no model
+                self._discard_by_command(drop.group(1))
+                continue
             if self.rules.operator_messages:
                 self.user_pending.append(text[:500])
         if not self.rules.cloud_controller:
@@ -1178,6 +1175,19 @@ class StageController(ModelCalls, CampaignController):
                 self._event(f"LLM: could not take your message ({why})")
             else:
                 self.user_call = call
+
+    def _discard_by_command(self, design_id):
+        """The operator's "discard design <id>": its running stage gets AuCaM's CANCEL at once (_discard)."""
+        st = self.designs.get(design_id)
+        if st is None:
+            self._event(f"no design {design_id} in this round: nothing discarded")
+        elif not self.started:
+            self._event(f"the designs have not started yet: {design_id} not discarded")
+        elif st.discarded:
+            self._event(f"{design_id} is already discarded")
+        else:
+            self._discard(st, "discarded by the operator")
+            self._event(f"discarded {design_id}" + (": its running stage is being cancelled" if st.inflight else ""))
 
     def _gpu_slots(self):
         """How many design or setup launches may run at once: the GPU slots in the value table."""
@@ -1230,7 +1240,7 @@ class StageController(ModelCalls, CampaignController):
         if self.ended or not self.started or self.idle_call is not None:
             return
         quiet = self._quiet()
-        if self.starved or not self.costs.has_room():
+        if not self.costs.has_room():
             if quiet:
                 self._end("compute_exhausted")
             return
@@ -1428,16 +1438,15 @@ class StageController(ModelCalls, CampaignController):
         self._add_variant(call["action"], self.template, call["priority"], call["over"], None, None, update)
 
     def _discard(self, st, why):
-        """cancel: a design that is running is cancelled before its next stage; one being decided or solved ends
-        now. A solved design keeps its result on record, marked discarded: not ranked, refined or used as parent."""
+        """cancel: a design that is running gets AuCaM's CANCEL (_stage_signals) and no further stage; one being
+        decided or solved ends now. A solved design keeps its result on record, marked discarded: not ranked, refined or used as parent."""
         st.discarded = True
         if st.awaiting is not None:
             self._drop_call(st.awaiting)
             st.awaiting = None
         if st.inflight:
             st.cancelled = True
-            if self.board is not None:
-                self.board.cancel(st.job.design_id, why)
+            self.to_cancel.add(st.job.design_id)
             return
         if st.terminal:
             st.disposition = "discarded"
@@ -1486,11 +1495,8 @@ class StageController(ModelCalls, CampaignController):
         self.switch.arm(why, grace_s)
         rest = (f" Running stages have {grace_s:g} s to finish, then they are stopped." if grace_s else
                 " Running stages are stopped now.")
-        limit = self.round.failure_limit if self.round is not None else 0
         word = "Round" if self.round is not None else "Campaign"      # AuCaM's campaign runs all the rounds
-        said = {"failure_limit": f"{limit} designs failed or missed a limit, so the round is over; queued stages "
-                                 "are dropped.",
-                "llm_end_round": "the LLM ended the round.",
+        said = {"llm_end_round": "the LLM ended the round.",
                 "requirements_met": f"{self.goal['feasible_designs']} designs meet every limit.",
                 "compute_exhausted": "the budget AuCaM tracks is used up.",
                 "stopped_by_user": "you asked to stop.",
@@ -1512,7 +1518,5 @@ class StageController(ModelCalls, CampaignController):
                 continue
             if st.inflight:
                 st.cancelled = True
-                if self.board is not None:
-                    self.board.cancel(st.job.design_id, f"campaign ended: {why}")
             else:
                 self._settle(st, why=why)

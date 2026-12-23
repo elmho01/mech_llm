@@ -57,17 +57,8 @@
   },
 
   "scheduler": {
-    "_note": "llm mode. recheck_s: ask again this often while launches wait. stall_after: 'start nothing' answers in a row, with nothing running, before code starts some.",
-    "recheck_s": 15,
-    "stall_after": 3
-  },
-
-  "gpu": {
-    "_note": "solve_on_gpu: false sends every solve to the CPU (solver_threads threads each, 4 in the value table), whatever its size; true lets a solve use the card when it has room. The environment variable MECH_LLM_GPU_SOLVE (0 or 1) overrides it. The other entries apply only when solves may use the card. unmeshed_mb: GPU memory assumed for a solve not meshed yet. model_mb: kept free for the local model. cpu_max_nodes: a larger mesh waits for the GPU and is not solved on the CPU. Kept above the coarse node_budget, which a mesh can overshoot.",
-    "solve_on_gpu": false,
-    "unmeshed_mb": 1000,
-    "model_mb": 21000,
-    "cpu_max_nodes": 200000
+    "_note": "llm mode. recheck_s: ask again this often while launches wait.",
+    "recheck_s": 15
   },
 
   "budget": {

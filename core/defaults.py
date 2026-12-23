@@ -4,9 +4,10 @@ The evolution agent may propose a new value for any of them, from the results or
 changes until the user approves it, and an approved change holds for the rest of that session only: value_table.json
 is not written.
 
-A default is named by its place: a value table entry ("rounds.failure_limit", "limits.solve.cpu_hours"), a spending
-limit ("spending.usd") or "designs_per_round". New entries cannot be added. The spending limits and the machine's
-capacity cannot be changed while a session runs: they are the limits of its one AuCaM campaign.
+A default is named by its place: a value table entry ("rounds.design_failure_limit", "limits.solve.cpu_hours"), a spending
+limit ("spending.usd") or "designs_per_round". New entries cannot be added. Every round is its own AuCaM campaign, built from
+the values as they are when it starts, so an approved change (a spending limit or the machine's capacity too) holds
+from the next round.
 """
 import copy
 from dataclasses import dataclass
@@ -18,12 +19,11 @@ BLOCKS = ("settings", "rerun", "rules", "parallel", "capacity", "claims", "limit
           "rounds")
 SPENDING = ("usd", "cpu_hours", "gpu_hours")
 # entries that must be at least 1; every other number only has to be 0 or more
-AT_LEAST_ONE = ("designs_per_round", "rounds.max_rounds", "rounds.failure_limit", "goal.feasible_designs",
+AT_LEAST_ONE = ("designs_per_round", "rounds.max_rounds", "rounds.design_failure_limit", "goal.feasible_designs",
                 "capacity.gpus", "parallel.design", "parallel.setup", "parallel.solve", "controller.max_designs",
                 "claims.design.cpus", "claims.setup.cpus", "claims.solve.cpus")
 ABOVE_ZERO = ("limits.", "spending.", "controller.decide_timeout_s", "controller.plan_timeout_s")
 LONGEST_WAIT_S = 117                          # the longest a controller or planner answer is waited for
-FIXED = ("spending.", "capacity.")            # AuCaM takes these when the campaign starts
 
 
 @dataclass
@@ -100,8 +100,6 @@ def check(path, new, values):
     """(value, None) when `new` may replace values[path], else (None, why)."""
     if path not in values:
         return None, f"{path!r} is not a default of this run"
-    if path.startswith(FIXED):
-        return None, f"{path}: fixed while the session runs (a limit of its AuCaM campaign)"
     old = values[path]
     try:
         value = _typed(path, old, new)

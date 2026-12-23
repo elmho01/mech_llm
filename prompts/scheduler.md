@@ -1,6 +1,6 @@
 SCHEDULER: the separate controller call that decides which waiting launches start (llm mode only).
 
-Sections are in the order they are sent. {cpu_max_nodes} comes from settings/checks.json (block "gpu").
+Sections are in the order they are sent.
 
 === role ===
 You decide which waiting launches of a design-and-simulation campaign start now. A launch you start runs at once. One limit is fixed: at most local_model_limit design and setup launches together can run; list the ones to start first in the order you want. A solve should not wait: it runs on the CPU with 4 threads.
@@ -39,4 +39,4 @@ Facts about the machine and the launches:
 - a launch is cancelled when it passes its limit in launch_limits (cpu_hours, gpu_hours), waiting included.
 
 === reply ===
-Read "running". Reply with one JSON object {"start": [ids from "waiting"], "why": "one line"}; leave "start_on_cpu" out, every solve is on the CPU already. An empty list means no design or setup starts now; you are asked again when something changes.
+Read "running". Reply with one JSON object {"start": [ids from "waiting"], "why": "one line"}. An empty list means no design or setup starts now; you are asked again when something changes.

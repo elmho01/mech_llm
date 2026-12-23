@@ -34,9 +34,7 @@ After processing all of the input information, the planner generates a design br
 \subsection{Campaign Manager}
 Autonomous Campaign Manager (AuCAM) is an orchestration layer, meant to run scientific campaigns on HPC. Based on a set goal, AuCAM can manage several runs at once, with runs consisting of different processes such as running simulations, LLM calls, etc that return a score. Campaigns often have limitied budget such as compute usage or USD, to make sure that campaigns are not needlessly consuming resources. Through a main controller as the decision maker, AuCAM can start new runs next and manage much budget it gets, ends runs that are good enough, cancels runs that will not be, and stop when the goal or the budget is reached.
 
-\subsection{Campaign Round}
-
-\subsubsection{Planner}
+\subsection{Planner}
 The design brief is passed to the planner agent, which interprets the brief and generates a set of instructions for both the builder and setup agents. Aside from passing on the information from the design breif, the planner agent also makes decisions about how to approach the design problem. The decisions include how to approach the design aspects of the part with details to reduce part complexity and tells the setup agent which features of this design are the mounting and load interfaces and which similar-looking features (other holes, other flat faces) are not. The planner agent provides for details wall, rib and section sizes that suit the design requirements; for example, a part in a soft or weak material needs thicker sections than one in metal, and a dense one needs less volume to stay under the mass limit.
 
 In addition to material considerations, the planner's system prompt carries an explicit plausibility rule. When the request names an object with real examples (an earbud case, a chair, a wall bracket), every CAD prompt must begin by naming the object and describing what a real one looks like (overall shape, proportions, characteristic features). It then asks for that form to be built from the available primitives, with stepped boxes and cylinders standing in for curved forms. This helps to ensure that the form is plausible for it's functions with sensible proportions. It prohibits shapes a real maker would not produce: needle-thin pins or spikes, knife-edge slivers, walls or ribs far thinner than the rest of the part,pieces that taper to a point or are held on by a thin edge or a point. 
@@ -62,9 +60,134 @@ In addition to material considerations, the planner's system prompt carries an e
 
 The planner generates multiple designs for the initial generations per round, in addition a single design for design variants within the rounds. The designs, along with the generated design brief from the intaker agent are written into a job.json file for each design. 
 
-\subsection{\aucam{} Orchestration and Controller}
-\label{sec:design:aucam}
-\todo{How AuCaM tracks budget and runs each model call and simulation as a workflow; what the controller decides (retry, refine, cancel, launch variant); resource use on the CPU and GPU.}
+\subsection{CAD Builder and Review Agents}
+The CAD Builder agents role is two fold. First, it takes the design data taken from job.json and builds a python file which consists of CADQuery code. The code is written just like a regular python file with parameters and variables on the top, followed by the CAD query commands. These commands are simply instructions for making 3D shapes, similar to that of TinkerCAD, such as initializing planes, creating 3D shapes, translating objects, combining multiple solids together, cutting shapes etc. 
+
+After the python file is written, it is critical that the CAD file generated be verified, so that future stages understand the input model and can make adjustments if necessary. The checks for the CAD can be split into two major categories, code checks and vision review. The code checks are checks that run automatically after CAD generation, including feasibility checks: the code is actually able to be run, that it exports to a STEP file. Then the actual CAD file is checked, using CADQuery's internal tool to check for fully connected parts, positive volume and degenerate parts, in addition to checking if part is one body, as simulation doesn't support multi-body parts. Beyond these validity checks, mass, envelope and keep-out checks are implemented, and failing these checks would result in an adjustment to the CADQuery instructions before retrying the check. 
+
+Depending on the mode, a vision check is also implemented as another layer of confirmation. The campaign controller, if using an LLM, recieves a snapshot containing four views of the part and the bounding boxes, along with the original request. The LLM specficially checks if the any of the four views of the part go beyond the bounding box. In addition, a vision model reviews four rendered views of each design (isometric, side, top, end), with the envelope and keep-out regions drawn on them. It receives the design brief and the user's original request, and judges whetherthe part looks like what was asked: overall shape, orientation, key features, and whether it would make sense as a real object. A part must serve the original request, not just the planner's design idea; for example, a desk needs a surface to work on and a case needs room for what it holds. If the model returns a ``fix``'' verdict, or a bounding-box check flags the part, the Builder is re-run with its previous script and the review findings as feedback, up to a fixed number of rebuild rounds. The design with the no major findings is carried on to setup.
+
+\begin{figure}[t]
+  \centering
+  \begin{subfigure}[b]{0.48\columnwidth}
+    \centering
+    \includegraphics[width=\linewidth, height=0.18\textheight, keepaspectratio]{iso.png}
+    \caption{Isometric}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.48\columnwidth}
+    \centering
+    \includegraphics[width=\linewidth, height=0.18\textheight, keepaspectratio]{side.png}
+    \caption{Side}
+  \end{subfigure}
+
+  \vspace{0.5em}
+
+  \begin{subfigure}[b]{0.48\columnwidth}
+    \centering
+    \includegraphics[width=\linewidth, height=0.18\textheight, keepaspectratio]{top.png}
+    \caption{Top}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.48\columnwidth}
+    \centering
+    \includegraphics[width=\linewidth, height=0.18\textheight, keepaspectratio]{end.png}
+    \caption{End}
+  \end{subfigure}
+
+  \caption{The four views sent to the vision model for the CAD review: isometric, side, top and end. The green dashed box marks the envelope and red regions mark keep-out zones.}
+  \label{fig:cad-review-views}
+\end{figure}
+
+\subsection{Setup Agent}
+The setup agent's main purpose is to take the CAD model and set up the simulation. During the CAD generation, a list of faces is generated, giving each face's number, surface type, area, center, and bounding-box extent. The setup agent reads this list along with the design requirements and the planner's notes, then selects which faces are held fixed and which receive the load. Automatic checks confirm that the selected faces exist, match the stated surface type and hole size, and are not assigned to both roles. The load, material, and constrained directions come from the job specification, while meshing, solving, and post-processing follow a fixed procedure. This limits the agent to the step that requires interpreting design intent.
+
+\subsection{Simulation Run}
+\label{sec:design:simulation}
+
+The simulation stage tests each design against the requirements. The builder and setup agents propose a part and describe how it is held and loaded, and the simulation measures how it behaves using a finite element solver. Each run follows four steps in order: Gmsh lists the faces of the part, Gmsh then meshes it, Gmsh and NumPy write the solver input file, and torch-fem solves the system before NumPy computes the results. It produces the maximum deflection, design stress, safety factor, and mass that are compared against the limits, rank the designs, and feed the retry and refinement decisions. Design stress leaves out the region next to the supports, where stress is unreliable because it keeps rising as the mesh is refined, although this means a real weak spot there is not counted. The analysis is limited to linear static behavior under a single load case, and it solves whatever setup it is given, so a successful run does not by itself show that the selected faces were correct or that the design meets its limits.
+
+\subsubsection{Inputs}
+The simulation takes the STEP file and CAD volume from the design stage, the support and load faces from the setup agent, and the load vector, material, and constrained directions from the job specification. Taking the load, material, and constrained directions from the specification, and not from the setup agent, ensures that every design is tested against the same requirements. The material name is mapped to its Young's modulus, Poisson's ratio, density, and yield strength. Mesh fidelity, time limit, and solver thread count are run settings taken from a fixed value table or chosen by the controller within set bounds, depending on the steering mode. \Cref{fig:jobspec} shows an example of the specification used to write the solver input file. Where the loaded faces touch the supports, load that would fall on a fixed node is moved to free nodes, since it would otherwise go straight into the support and upset the check that the reactions balance the applied load.
+
+\begin{figure}[t]
+\begin{lstlisting}[basicstyle=\ttfamily\scriptsize, breaklines=true]
+{
+  "support_faces": [7, 8, 9, 10],
+  "load_faces": [15],
+  "load_force_n": [0, 0, -800],
+  "material": {
+    "E_mpa": 68900,
+    "nu": 0.33,
+    "density_t_mm3": 2.7e-9,
+    "yield_mpa": 276
+  },
+  "support_dofs": [1, 2, 3]
+}
+\end{lstlisting}
+\caption{Example job specification with illustrative values for an aluminum part.}
+\label{fig:jobspec}
+\end{figure}
+
+\subsubsection{Mesh Selection}
+Mesh selection is rule based, and the only choice is the fidelity level: coarse, medium, or fine. The target element size $h$ is the largest of three values, as given in \cref{eq:meshsize}, where $\ell_{\min}$ is the shortest edge of the part, $n$ is the number of elements across that edge (2, 3, or 4), $h_{\mathrm{floor}} = 0.5$~mm, $V$ is the part volume in mm$^3$, and $N_b$ is the node budget (150,000, 800,000, or 1,600,000).
+\begin{equation}
+h = \max\left( \frac{\ell_{\min}}{n},\; h_{\mathrm{floor}},\; \left(\frac{7.8\,V}{N_b}\right)^{1/3} \right)
+\label{eq:meshsize}
+\end{equation}
+The edge term resolves small features, the floor prevents tiny edges from forcing very small elements, and the budget term limits the mesh size of large parts. The budget term was added because sizing from the shortest edge alone ignored the size of the part; in one test with four designs all of them timed out, and the only one that finished meshing had 637,000 nodes. Elements may shrink to $h/4$ around curved surfaces. A mesh is rejected if it contains inverted or very poor elements or if its volume differs from the CAD volume by more than 1\%. Runs start at coarse fidelity unless the controller selects otherwise, and in the steering modes a result within 10\% of the deflection or safety factor limit can be solved again with a finer mesh. No formal mesh convergence study is performed.
+
+\subsubsection{Design Ranking}
+Designs are ranked by a fixed formula, with each design represented by its highest-fidelity result. A design is feasible if it meets the deflection, mass, and safety factor limits. Feasible designs are ordered by the margin score $S$ in \cref{eq:score}, where higher is better, $v_k$ is the measured value, $L_k$ is the limit, and the weights $w_k$ follow the priorities in the request and sum to one over mass $m$ and deflection $\delta$.
+\begin{equation}
+S = \sum_{k \in \{m,\delta\}} w_k \left( 1 - \frac{v_k}{L_k} \right)
+\label{eq:score}
+\end{equation}
+Infeasible designs follow, ordered by the total violation $T$ in \cref{eq:violation}, where lower is better and the excess $e_k$ is $\max(0, v_k - L_k)$ for an upper limit and $\max(0, L_k - v_k)$ for a lower limit.
+\begin{equation}
+T = \sum_{k} \frac{e_k}{\lvert L_k \rvert}
+\label{eq:violation}
+\end{equation}
+The safety factor therefore affects feasibility but earns no score, and designs without a usable result are listed last without a rank.
+
+
+\subsubsection{Multithreading}
+\Cref{tab:threads} reports solve benchmarks for seven mesh sizes, from 38,535 to 984,865 nodes. Moving from one to four threads reduced wall time by 28 to 44\% (a speedup of 1.39 to 1.78), with the largest meshes gaining the most. Increasing to eight threads saved only a further 2 to 10\% of wall time. Going from eight to sixteen threads changed wall time by no more than 6\% in either direction, and sixteen threads was slower at three of the seven sizes. Peak RAM depends on the number of nodes and not on the number of threads, growing from about 1.5 to 14.7~GB. The effective serial fraction $s$ can be estimated from Amdahl's law using the measured speedup $S_p$ on $p$ threads, as in \cref{eq:serial}.
+\begin{equation}
+s = \frac{1/S_p - 1/p}{1 - 1/p}
+\label{eq:serial}
+\end{equation}
+Across all mesh sizes and thread counts, $s$ lies between 0.42 and 0.63, with the lowest values, 0.42 to 0.47, on the largest mesh, where the speedup still reached only 2.0. These results support using four threads per solve, since additional threads reduce wall time very little. When many solves are queued, running more single-thread solves side by side may give higher throughput, but this was not tested.
+
+\begin{table}[t]
+\caption{CPU Solve Performance by Mesh Size and Thread Count}
+\label{tab:threads}
+\centering
+\footnotesize
+\begin{tabular}{rrrr}
+\toprule
+Nodes & Threads & Wall time (s) & Speedup \\
+\midrule
+128,174 & 1 & 34.6 & 1.00 \\
+128,174 & 4 & 22.7 & 1.52 \\
+128,174 & 8 & 21.0 & 1.65 \\
+128,174 & 16 & 22.2 & 1.56 \\
+\midrule
+285,964 & 1 & 65.6 & 1.00 \\
+285,964 & 4 & 41.7 & 1.57 \\
+285,964 & 8 & 40.7 & 1.61 \\
+285,964 & 16 & 42.5 & 1.54 \\
+\midrule
+521,600 & 1 & 139.6 & 1.00 \\
+521,600 & 4 & 85.1 & 1.64 \\
+521,600 & 8 & 77.3 & 1.81 \\
+521,600 & 16 & 81.2 & 1.72 \\
+\midrule
+984,865 & 1 & 309.2 & 1.00 \\
+984,865 & 4 & 173.3 & 1.78 \\
+984,865 & 8 & 156.4 & 1.98 \\
+984,865 & 16 & 154.3 & 2.00 \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \subsection{Scoring and Evolution Across Rounds}
 \label{sec:design:evolution}

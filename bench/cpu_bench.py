@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CPU solve speed against mesh size and thread count, through the pipeline's own solver (harnesses/gpu_harness.py
+"""CPU solve speed against mesh size and thread count, through the pipeline's own solver (harnesses/solver_harness.py
 on the CPU). Run it from the repository root in cad-env, with no campaign running:
 
     python bench/cpu_bench.py                                   # or in a notebook: %run bench/cpu_bench.py
@@ -35,7 +35,7 @@ COLUMNS = ("target", "nodes", "threads", "wall_s", "solve_s", "cpu_s", "cores", 
 def child(inp, out, threads):
     """One solve, run by the python that has torch: the harness unchanged, with its linear solve timed."""
     sys.path.insert(0, str(HERE / "harnesses"))
-    import gpu_harness
+    import solver_harness
     import torchfem.sparse as sparse
 
     original = getattr(sparse, "sparse_solve", None)
@@ -47,8 +47,8 @@ def child(inp, out, threads):
             finally:
                 print(f"BENCH solve_s {time.perf_counter() - t0:.2f}", flush=True)
         sparse.sparse_solve = timed
-    sys.argv = ["gpu_harness.py", inp, out, threads, "cpu"]
-    gpu_harness.main()
+    sys.argv = ["solver_harness.py", inp, out, threads]
+    solver_harness.main()
     print(f"BENCH peak_ram_mb {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024}", flush=True)
 
 
@@ -117,7 +117,7 @@ def main():
     a = ap.parse_args()
 
     sys.path.insert(0, str(HERE))
-    from stages.gpu_solver import gpu_python
+    from stages.solver import solver_python
 
     record = (a.record or newest_record()).resolve()
     step = json.loads(record.read_text())["inputs"]["step_path"]
@@ -143,7 +143,7 @@ def main():
                 if threads in too_slow:
                     continue
                 row = {"target": target, "nodes": nodes, "threads": threads,
-                       **solve(gpu_python(), inp, threads, a.timeout)}
+                       **solve(solver_python(), inp, threads, a.timeout)}
                 if row["status"] == "ok":
                     first = first or row["wall_s"]
                     row["speedup"] = round(first / row["wall_s"], 2)

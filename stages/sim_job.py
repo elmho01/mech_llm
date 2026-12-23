@@ -8,10 +8,9 @@ import pathlib
 import re
 import sys
 
-from core import meter
 from core import runlog
 from stages.tools import describe_faces
-from stages.gpu_solver import large_mesh, llm_control, node_count, run_cpu, run_gpu, solve_metrics, use_gpu
+from stages.solver import run_cpu, solve_metrics
 from stages.tools import write_inp
 from core import checks
 from stages.mesh_tool import FIDELITY, MAX_NODES, mesh
@@ -270,48 +269,17 @@ def _announce(text):
         say(text)
 
 
-def _try_gpu(record, inp, timeout_s, solver_threads, wait):
-    """Solve on the GPU. Returns the result, or None when the CPU should solve instead: the card is busy
-    (wait=False), or the solve failed."""
-    gpu = run_gpu(inp, timeout_s=timeout_s, n_cpus=solver_threads, wait=wait,
-                  on_solve=lambda: _announce("on the GPU"))
-    if gpu.get("busy"):
-        record["warnings"].append("the GPU was busy: solved on the CPU")
-        return None
-    meter.book_row({"gpu_s": gpu["gpu_s"]})
-    record["cost"]["gpu_wait_s"] = gpu["wait_s"]
-    if gpu["ok"]:
-        return gpu
-    record["cost"]["gpu_failed_s"] = gpu["solve_s"]
-    if llm_control():                      # the LLM decides what to do about it
-        record["solver"], record["solver_status"] = "torch-fem GPU", "failed"
-        raise _Failed("solve", f"GPU solve failed: {gpu['error']}")
-    record["warnings"].append(f"GPU solve failed, solved on the CPU instead: {gpu['error']}")
-    return None
-
-
-def _solve_stage(record, workdir, device, timeout_s, solver_threads):
-    """Run the solver: on the GPU (gpu_solver.py), or on the CPU when this launch was sent there, the GPU is
-    busy, switched off or failed. A mesh too large for the CPU waits for the GPU instead: its size is only known
-    now. Returns (solver result, True when the GPU solved)."""
-    inp = workdir / "job.inp"
-    large = large_mesh(inp)
-    if use_gpu() and device == "cpu" and large:
-        device = "gpu"
-        record["warnings"].append(f"{node_count(inp)} nodes is too large for the CPU: solved on the GPU")
-    gpu = _try_gpu(record, inp, timeout_s, solver_threads, large) if use_gpu() and device != "cpu" else None
-    if gpu:
-        s = gpu
-    else:
-        _announce(f"on the CPU, {solver_threads} thread(s)")
-        s = run_cpu(inp, timeout_s=timeout_s, n_cpus=solver_threads)
-    record["solver"] = "torch-fem GPU" if gpu else "torch-fem CPU"
+def _solve_stage(record, workdir, timeout_s, solver_threads):
+    """Run the solver on the CPU (stages/solver.py). Returns the solver's result."""
+    _announce(f"on the CPU, {solver_threads} thread(s)")
+    s = run_cpu(workdir / "job.inp", timeout_s=timeout_s, n_cpus=solver_threads)
+    record["solver"] = "torch-fem CPU"
     record["cost"]["solve_s"] = s.get("solve_s")
     if not s["ok"]:
         record["solver_status"] = "failed"
         raise _Failed("solve", s["error"])
     record["solver_status"] = "finished"
-    return s, bool(gpu)
+    return s
 
 
 def _metrics_stage(record, s, w, mat, cad_volume_mm3, load_force_n, singular_radius_mm):
@@ -338,8 +306,7 @@ def run_simulation(
                                 # None: singular_factor x the largest support hole radius, else 3 mm
     singular_factor=SINGULAR_FACTOR,
     max_nodes=MAX_NODES,        # a mesh with more nodes is not solved (None: no limit)
-    solver_threads=1,           # CPU threads the solver may use (AuCaM is charged the CPU time they really used)
-    device="gpu",               # "cpu": solve on the CPU and leave the GPU alone
+    solver_threads=1,           # CPU threads the solver may use (AuCaM charges the cores claimed times the run time)
 ):
     """Mesh, solve and measure one part. Returns the record (also saved as <workdir>/sim_record.json)."""
     step = pathlib.Path(step_path)
@@ -354,7 +321,7 @@ def run_simulation(
                                                      singular_factor, max_nodes)
         _mesh_stage(record, step, workdir, fidelity, cad_volume_mm3, timeout_s, max_nodes)
         w = _inp_stage(record, workdir, support_faces, load_faces, load_force_n, mat, support_dofs, timeout_s)
-        s, _ = _solve_stage(record, workdir, device, timeout_s, solver_threads)
+        s = _solve_stage(record, workdir, timeout_s, solver_threads)
         _metrics_stage(record, s, w, mat, cad_volume_mm3, load_force_n, singular_radius_mm)
     except _Failed as e:
         return _fail(record, workdir, e.stage, e.error)

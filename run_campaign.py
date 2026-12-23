@@ -42,8 +42,9 @@ Options:
   --plan-only                      plan the designs, save plan.json, and stop
   --from-plan PATH                 start from the criteria and designs of a saved plan.json, with no planner call
 
-The whole run is one AuCaM campaign (live_campaign.py): AuCaM starts every stage and model call, the planner's
-included, keeps the budget and keeps the only ledger (ledger.csv in the run folder, one row per stage).
+Every round is one AuCaM campaign (live_campaign.py): AuCaM starts every stage and model call of the round, and
+the ledger (ledger.csv in the run folder, one row per stage) is the only book. The planner and the evolution agent
+between rounds are plain calls, booked in the same ledger.
 
 The live view (python -m ui.live_view) can also launch a campaign, answer its questions and send it messages. It
 starts this script with --ui.
@@ -115,7 +116,8 @@ def read_request(args):
 # ---------------- setting up the run ----------------
 def plan_jobs(request, args, rules, keyboard):
     """(criteria, jobs) from the planner, with the user's approval. None when the user aborts; exits when the
-    request cannot be planned. Its model calls are AuCaM workflows, so call it inside campaign.model_calls."""
+    request cannot be planned. Its model calls are plain calls, counted and booked in the ledger when it runs inside
+    campaign.model_calls."""
     return planner.prepare(request, args.n, active=args.active, approve=not args.yes, profile=args.profile,
                            new_materials=rules.open_suggestions, ask=keyboard.ask, answers_file=args.answers,
                            free=rules.free_questions)

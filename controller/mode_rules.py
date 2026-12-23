@@ -27,13 +27,12 @@ CHOICES = {
     "no_answer_on_failure": ("stop", "rules"),
     "refine_near_limit": ("off", "code", "llm"),
     "rerun_temperature_step": ("none", "rule_reruns", "after_any_rerun"),
-    "launch_scheduler": ("gpu_memory", "llm"),
+    "launch_scheduler": ("fifo", "llm"),
     "prompt": ("standard", "free"),
     "model_sets_solver_threads": ("never", "after_operator_message", "always"),
-    "gpu_solve_handling": ("code", "llm"),
     "cad_review": ("table", "llm", "off"),
 }
-ROUND_ENDS = ("failures", "llm", "budget_share")     # what the list round_end may hold
+ROUND_ENDS = ("llm", "budget_share")     # what the list round_end may hold
 
 
 class ModeError(ValueError):
@@ -56,15 +55,14 @@ class ModeRules:
     operator_messages: bool                # typed lines go to the model
     planner_variants: bool                 # a fresh variant asks the planner for a new design
     # who runs the machine, and which limits apply
-    launch_scheduler: str                  # gpu_memory | llm: who says which queued launch starts
+    launch_scheduler: str                  # fifo | llm: who says which queued launch starts
     prompt: str                            # standard | free: controller_prompts.system_prompt(free)
     caps: bool                             # rerun, token, refine and fix caps, and the GPU-slot rule for variants
     stop_repeats: bool                     # stop a repeated script or face choice; refuse an identical launch
     rerun_from_solve: bool                 # rerun may start from the solve
     model_sets_solver_threads: str         # never | after_operator_message | always
-    gpu_solve_handling: str                # code | llm: memory wait, retry and CPU fallback, or the model
     cad_review: str                        # table | llm | off: who sets cad_review_rounds (off: no picture review)
-    round_end: tuple                       # what ends a round of a session ("failures", "llm", "budget_share"); empty: one round
+    round_end: tuple                       # what ends a round of a session ("llm", "budget_share"); empty: one round
     open_suggestions: bool                 # new materials and changes to default values may be proposed, for approval
     free_questions: bool                   # --active: the model may ask any question, not only about assumed values
     path: str = ""
@@ -165,8 +163,8 @@ def check(r):
                        "after_solve keep and first_launch_settings table")
         if r.operator_messages or r.planner_variants or r.routine_failures_to_rules:
             out.append("operator_messages, planner_variants and routine_failures_to_rules need cloud_controller true")
-        if r.launch_scheduler == "llm" or r.prompt == "free" or r.gpu_solve_handling == "llm":
-            out.append("launch_scheduler, prompt and gpu_solve_handling llm or free need cloud_controller true")
+        if r.launch_scheduler == "llm" or r.prompt == "free":
+            out.append("launch_scheduler llm and prompt free need cloud_controller true")
         if not r.caps or r.rerun_from_solve or r.model_sets_solver_threads != "never":
             out.append("without the cloud model, caps must be true, rerun_from_solve false and "
                        "model_sets_solver_threads never (rules_action always applies the caps)")
