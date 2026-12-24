@@ -39,7 +39,7 @@ class ModelCalls:
                               row=(self.round_no, "controller", "", 0)):
             return llm.complete(
                 "controller", [{"role": "system", "content": system}, {"role": "user", "content": call["text"]}],
-                profile=self.settings.profile, schema=call["schema"], timeout_s=self.decide_timeout_s)
+                schema=call["schema"], timeout_s=self.decide_timeout_s)
 
     def _start_call(self, kind, st, snapshot, schema, rec=None):
         """(call, None) with a model call started on the pool, or (None, why) when a guard stops it."""

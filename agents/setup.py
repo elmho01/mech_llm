@@ -17,6 +17,7 @@ from stages import pictures
 from stages.prepare import describe_faces
 
 SIZE_TOL_MM = 0.6         # a hole diameter the model gives, against the face's extent
+LOAD_POINT_TOL_MM = 5.0   # how far outside the curved load faces the load position may lie
 TWIN_TOL_MM = 0.2         # two cylinder faces this close in size count as alike
 MAX_FACES = 300           # more than this will not fit the local model's context
 LONG_BORE_RATIO = 4.0     # a chosen hole longer than this many diameters is queried
@@ -61,7 +62,25 @@ def user_prompt(job, faces):
 
 
 # ---------------- code check ----------------
-def check_choice(choice, faces):
+def off_load_position(faces, load_faces, load_point):
+    """Problems when curved load faces do not reach the load position. All chosen load faces are boxed together, so two
+    halves of a bore, or two lugs around the position, pass. Flat faces alone are loaded only near the position
+    (stages/prepare.py)."""
+    chosen = [f for f in faces if f["face"] in set(load_faces) and "bbox_mm" in f]
+    if not load_point or all(f["type"] == "Plane" for f in chosen):
+        return []
+    problems = []
+    for i, p in enumerate(load_point):
+        if p is None:
+            continue
+        low, high = min(f["bbox_mm"][i] for f in chosen), max(f["bbox_mm"][i + 3] for f in chosen)
+        if not low - LOAD_POINT_TOL_MM <= p <= high + LOAD_POINT_TOL_MM:
+            problems.append(f"load: the load position is {'xyz'[i]} = {p:g} mm, but the chosen faces cover "
+                            f"{'xyz'[i]} from {low:g} to {high:g} mm")
+    return problems
+
+
+def check_choice(choice, faces, load_point=None):
     """Problems that code can find without knowing the right answer."""
     by_id = {f["face"]: f for f in faces}
     problems = []
@@ -88,7 +107,7 @@ def check_choice(choice, faces):
     both = sorted(set(choice.support.faces) & set(choice.load.faces))
     if both:
         problems.append(f"faces {both} are listed as both support and load")
-    return problems
+    return problems + off_load_position(faces, choice.load.faces, load_point)
 
 
 def unpicked_twins(choice, faces):
@@ -209,9 +228,9 @@ def save_record(out, workdir, view):
 class _SetupSession:
     """The conversation of one run_setup call, with one method per thing that can happen to an answer."""
 
-    def __init__(self, job, step, workdir, *, max_attempts, profile, temperature, seed, timeout_s, view):
+    def __init__(self, job, step, workdir, *, max_attempts, temperature, seed, timeout_s, view):
         self.job, self.step, self.workdir = job, step, workdir
-        self.max_attempts, self.profile, self.temperature = max_attempts, profile, temperature
+        self.max_attempts, self.temperature = max_attempts, temperature
         self.seed, self.timeout_s, self.view = seed, timeout_s, view
         self.out = new_record(job, step)
         self.faces = []
@@ -257,7 +276,7 @@ class _SetupSession:
         row = {"attempt": k, "outcome": None, "support_faces": None, "load_faces": None}
         self.out["attempts"].append(row)
         try:
-            reply = llm.complete("setup", self.messages, profile=self.profile, temperature=self.temperature,
+            reply = llm.complete("setup", self.messages, temperature=self.temperature,
                                  seed=None if self.seed is None else self.seed + k,
                                  schema=SetupChoice, timeout_s=self.timeout_s)
         except Exception as e:
@@ -276,7 +295,7 @@ class _SetupSession:
         if choice.missing and not (choice.support.faces and choice.load.faces):
             return self._on_missing(choice, row)
 
-        problems = check_choice(choice, self.faces)
+        problems = check_choice(choice, self.faces, self.job.requirements.load_point)
         if problems:
             row.update(outcome="rejected", problems=problems)
             self.error = "; ".join(problems)[:1500]
@@ -324,7 +343,7 @@ class _SetupSession:
         return self.finish("success")
 
 
-def run_setup(job, step_path, workdir, *, max_attempts=1, profile=None, temperature=0.1, seed=None, timeout_s=300,
+def run_setup(job, step_path, workdir, *, max_attempts=1, temperature=0.1, seed=None, timeout_s=300,
               view=False, list_faces=describe_faces, hint=None):
     """Choose the support and load faces of one STEP file.
 
@@ -336,6 +355,6 @@ def run_setup(job, step_path, workdir, *, max_attempts=1, profile=None, temperat
     record for schemas.result_from_records(), or None on success."""
     workdir = pathlib.Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
-    session = _SetupSession(job, step_path, workdir, max_attempts=max_attempts, profile=profile,
+    session = _SetupSession(job, step_path, workdir, max_attempts=max_attempts,
                             temperature=temperature, seed=job.seed if seed is None else seed, timeout_s=timeout_s, view=view)
     return session.run(list_faces, hint)

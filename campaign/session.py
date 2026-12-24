@@ -43,7 +43,6 @@ class Session:
     spending: dict | None                # the limits of the whole session
     max_rounds: int
     keyboard: Keyboard
-    profile: str | None = None
     approve: bool = True                 # show each round's designs and wait
     interactive: bool = True             # someone can type
     # what happened
@@ -108,7 +107,8 @@ def play_round(s, k, jobs, feedback, hints, save_plan, report):
     run = s.campaign.run_round(
         jobs, workdir=folder, name=run_id, spending=share, echo=True, stop=s.keyboard.stop, first_hints=hints,
         goal=max(1, s.goal - len(s.meeting())),      # designs of earlier rounds count
-        variant_planner=planner.variant_planner(s.criteria, profile=s.profile, feedback=feedback),
+        earlier_scripts=[evolution.script_text(o) for o in s.meeting()],      # and a copy of one does not
+        variant_planner=planner.variant_planner(s.criteria, feedback=feedback),
         round_info=RoundInfo(k, s.max_rounds, feedback or "") if multi else None)
     s.outcomes += collect(run, k)
     s.rounds.append({"round": k, "run_id": run_id, "folder": str(folder), "end_reason": run.end_reason,
@@ -163,7 +163,7 @@ def agree_on_advice(s, run, k):
             print("\nasking the evolution agent...")
             advice = evolution.review(
                 s.criteria, s.outcomes, round_no=k, rounds=s.max_rounds, end_reason=run.end_reason,
-                notes=controller_notes(run), earlier=s.earlier, tips=s.tips, draft=draft, profile=s.profile)
+                notes=controller_notes(run), earlier=s.earlier, tips=s.tips, draft=draft)
         show_advice(s, advice, k + 1)
         runlog.write("evolution_advice", round=k + 1, diagnosis=advice.diagnosis, feedback=advice.feedback,
                      start_from=advice.start_from, change=advice.change, error=advice.error)
@@ -243,21 +243,22 @@ def _plan_until_approved(s, advice, feedback, k, n):
     runlog.write("start_design", round=k, asked_for=advice.start_from,
                  chosen=None if start is None else start.design_id)
     seed = 12345 + 1000 * (k - 1)
-    first_jobs, hints = [], {}
-    if start is not None:
-        change = advice.change if advice.start_from == start.design_id else None
-        job = evolution.seed_job(start, s.criteria, k, seed + 9, change)
-        first_jobs, hints = [job], {job.design_id: evolution.seed_hint(start, s.criteria, change)}
-    n_new = max(0, n - len(first_jobs))
     history = [evolution.summary_row(o, s.criteria) for o in s.outcomes]
     changes = []                                     # what you asked to change
     while True:
-        items = planner.plan(s.criteria, n_new, changes, feedback=feedback, history=history,
-                             profile=s.profile) if n_new else []
-        jobs = first_jobs + planner.jobs_from(s.criteria, items, seed=seed, round=k)
+        criteria = planner.with_changes(s.criteria, changes)
+        first_jobs, hints = [], {}
+        if start is not None:                        # the design that starts from an earlier script takes them too
+            change = advice.change if advice.start_from == start.design_id else None
+            change = "; ".join(x for x in (change, *changes) if x) or None
+            job = evolution.seed_job(start, criteria, k, seed + 9, change)
+            first_jobs, hints = [job], {job.design_id: evolution.seed_hint(start, criteria, change)}
+        n_new = max(0, n - len(first_jobs))
+        items = planner.plan(criteria, n_new, changes, feedback=feedback, history=history) if n_new else []
+        jobs = first_jobs + planner.jobs_from(criteria, items, seed=seed, round=k)
         if not s.approve:
             return jobs, hints
-        print("\n" + planner.describe(s.criteria))
+        print("\n" + planner.describe(criteria))
         print(f"\nDesigns of round {k}:")
         for job in jobs:
             print(f"  - {job.intent}" + (f"  (starts from {job.parent_ids[0]})" if job.parent_ids else ""))
@@ -265,6 +266,7 @@ def _plan_until_approved(s, advice, feedback, k, n):
         if text.lower() in STOP_WORDS:
             s.end_reason = "stopped_by_user"
         if not text or s.end_reason:
+            s.criteria = criteria                    # what you typed stays for the later rounds and variants
             return jobs, hints
         changes.append(text)
 
@@ -289,13 +291,13 @@ def finish(s):
         print("session log", s.workdir / "session.json")
 
 
-def run_session(criteria, jobs, *, campaign, workdir, name, goal=None, spending=None, rounds=1, profile=None,
+def run_session(criteria, jobs, *, campaign, workdir, name, goal=None, spending=None, rounds=1,
                 approve=True, save_plan=None, report=None, keyboard=None):
     """Run the rounds of one request and return the Session. criteria, jobs: the first round's, already approved.
     save_plan(folder, request, criteria, jobs) writes a round's plan.json; report(run, run_id, folder) prints a round's
     results. The others are fields of Session."""
     s = Session(criteria=criteria, campaign=campaign, workdir=workdir, name=name, goal=goal or campaign.mode.goal,
-                spending=spending, max_rounds=rounds, keyboard=keyboard or Keyboard(), profile=profile,
+                spending=spending, max_rounds=rounds, keyboard=keyboard or Keyboard(),
                 approve=approve, interactive=sys.stdin.isatty())
     s.workdir.mkdir(parents=True, exist_ok=True)
     s.keyboard.start()

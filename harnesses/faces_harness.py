@@ -12,7 +12,8 @@ def describe(dim, tag):
             "type": gmsh.model.getType(dim, tag),                 # "Plane", "Cylinder", ...
             "area_mm2": round(gmsh.model.occ.getMass(dim, tag), 1),
             "center_mm": [round(c, 1) for c in center],
-            "extent_mm": [round(x1 - x0, 1), round(y1 - y0, 1), round(z1 - z0, 1)]}
+            "extent_mm": [round(x1 - x0, 1), round(y1 - y0, 1), round(z1 - z0, 1)],
+            "bbox_mm": [round(v, 1) for v in (x0, y0, z0, x1, y1, z1)]}
 
 
 def main(step_path):

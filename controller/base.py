@@ -86,7 +86,7 @@ class DesignState:
     refines: int = 0
     refining: bool = False               # a refine solve is in flight: if it fails the best solve stands
     refine_fidelity: str | None = None   # the level that refine solve was asked at
-    finer_failed: bool = False           # a solve finer than the best one failed: the best one stands as it is
+    finer_failed: bool = False           # a solve finer than the best one failed: a result near a limit then fails
     best_solve: StageRecord | None = None    # the solve record of the best fidelity so far (the latest at a tie)
     cancelled: bool = False              # cancel or campaign end asked while a launch was in flight
     discarded: bool = False
@@ -107,6 +107,9 @@ def call_requests(broker):
             for r in broker.take_new()]
 
 
+CAMPAIGN_CUT = "the campaign's budget ran out or it was ending"      # not the fault of the launch
+
+
 def aucam_cancel_reason(result):
     """Why AuCaM cancelled the workflow of this WorkflowResult, in words; "" when it did not."""
     if result.returncode != -1:
@@ -118,7 +121,7 @@ def aucam_cancel_reason(result):
         return "it went past its spending limit" + (f" ({'; '.join(past)})" if past else "")
     if result.over_resources:
         return "it used more than the resources it was given"
-    return "the campaign's budget ran out or it was ending"
+    return CAMPAIGN_CUT
 
 
 def read_script(path):
@@ -173,11 +176,12 @@ class StageController(CampaignController):
 
     # ---- set up ----
     def __init__(self, jobs, *, workdir, name, goal=None, settings=None, round_check_every=None, spending=None,
-                 echo=False, variant_planner=None, round_info=None, first_hints=None):
+                 echo=False, variant_planner=None, round_info=None, first_hints=None, earlier_scripts=()):
         """goal, settings, round_check_every: in place of the mode's (settings: only the run settings that change).
         variant_planner: (history, advice) -> PlanItem for a fresh variant (mixed, llm). round_info: the RoundInfo of a
         session's round (None: a campaign on its own). first_hints: design_id -> the hint of its first CAD launch (a
-        design that starts from an earlier round's script)."""
+        design that starts from an earlier round's script). earlier_scripts: the CAD scripts that earlier rounds
+        already supplied to the goal."""
         super().__init__(launch=[])
         if len({j.design_id for j in jobs}) != len(jobs):
             raise ValueError("two jobs have the same design_id")
@@ -198,6 +202,7 @@ class StageController(CampaignController):
 
         # designs and launches
         self.first_hints = dict(first_hints or {})
+        self.earlier_scripts = tuple(earlier_scripts)
         self.designs = {j.design_id: DesignState(job=j, parent=j.parent_ids[0] if j.parent_ids else None,
                                                  launch_hint=self.first_hints.get(j.design_id))
                         for j in jobs}
@@ -354,7 +359,7 @@ class StageController(CampaignController):
         self.log.record({"design_id": st.job.design_id, "after": None, "decider": "AuCaM" if cancelled else "crash",
                          "action": {"kind": "stop", "stage": None, "hint": False, "why": base.error}})
         self.log.both(f"{st.job.design_id}  stopped: {str(base.error)[:200]}")
-        if st.refining:
+        if st.refining and not self.ended and CAMPAIGN_CUT not in str(base.error):
             self._finer_solve_failed(st, st.refine_fidelity)
         self._settle(st)
 
@@ -398,6 +403,8 @@ class StageController(CampaignController):
             self._note_solve(st, rec)
         elif rec.status == "failed":
             st.last_failure = ResultRecord.model_validate(rec.result)
+            if st.refining:
+                self._finer_solve_failed(st, rec.fidelity)
         why = f"{st.failure_events} failure events: the design is stopped"
         self._log(st, rec, Action("stop", why=why), decider="code")
         self._settle(st, rec)
@@ -511,8 +518,8 @@ class StageController(CampaignController):
 
     def _margin(self, st):
         """The margin the design's best solve must clear to be trusted, or None: the mode does not ask for it, there is
-        no solve, it is confirmed, or a finer solve failed."""
-        if not self.confirm_near_limit or st.best_solve is None or st.finer_failed or self._confirmed(st):
+        no solve, or it is confirmed."""
+        if not self.confirm_near_limit or st.best_solve is None or self._confirmed(st):
             return None
         return self.refine_margin
 
@@ -533,13 +540,13 @@ class StageController(CampaignController):
         self._queue(st, "setup", priority=LaunchPriority.HIGH, overrides={"fidelity": finer}, reuse=st.best_solve)
 
     def _refine_failed(self, st, rec):
-        """A re-solve failed: the best earlier solve stands."""
+        """A re-solve failed: the design ends on its best earlier solve (_finish fails it when that is near a limit)."""
         st.refining = st.remeshing = False
         self._finer_solve_failed(st, rec.fidelity)
-        self._log(st, rec, Action("done", why="refine failed: the best earlier solve stands"))
+        self._log(st, rec, Action("done", why="the finer solve failed"))
         self._settle(st, rec)
         if self.round is not None:
-            self._check_goal()                   # the earlier result counts now
+            self._check_goal()                   # an earlier result far from every limit counts now
 
     def _finer_solve_failed(self, st, fidelity):
         """A solve above the best one's level did not finish: stop waiting for it."""
@@ -558,8 +565,16 @@ class StageController(CampaignController):
             st.result.warnings = [*st.result.warnings, f"close to the {' and '.join(near)} limit and not "
                                   "confirmed by a finer solve: it does not count toward the goal"]
         elif st.finer_failed:
-            st.result.warnings = [*st.result.warnings, "a finer solve failed: the earlier result stands, "
-                                  "unconfirmed"]
+            st.result.warnings = [*st.result.warnings, "a finer solve failed: the result is from an earlier mesh"]
+
+    def _fail_unconfirmed(self, st):
+        """A result near a limit whose finer solve failed is a failure. Its numbers are kept."""
+        near = self._near(st)
+        if st.result.status != "success" or not st.finer_failed or not near:
+            return
+        why = st.last_failure.error if st.last_failure is not None else None
+        error = f"close to the {' and '.join(near)} limit, and the finer solve failed" + (f": {why}" if why else "")
+        st.result = st.result.model_copy(update={"status": "failed", "reason": "unconfirmed", "error": error[:1500]})
 
     @staticmethod
     def _same_model(a, b):
@@ -575,7 +590,9 @@ class StageController(CampaignController):
     def _finish(self, st, base, disposition=None):
         st.result = finalize_result(base, st.records)
         st.terminal = True
-        st.disposition = disposition or {"success": "kept"}.get(base.status, base.status)
+        self._fail_unconfirmed(st)
+        status = st.result.status
+        st.disposition = disposition or {"success": "kept"}.get(status, status)
         self._mark_unconfirmed(st)
         d = self.workdir / st.job.design_id
         d.mkdir(parents=True, exist_ok=True)
@@ -584,7 +601,7 @@ class StageController(CampaignController):
         (d / "result.json").write_text(st.result.model_dump_json(indent=2))
         best = st.best_solve
         runlog.write("design_settled", round=self.round_no, design_id=st.job.design_id, disposition=st.disposition,
-                     ended_by=who, status=base.status, stage=base.stage, reason=base.reason, error=base.error,
+                     ended_by=who, status=status, stage=st.result.stage, reason=st.result.reason, error=st.result.error,
                      best_solve=None if best is None else {"launch_no": best.launch_no, "fidelity": best.fidelity})
 
     def _who_ended(self, st):
@@ -621,11 +638,16 @@ class StageController(CampaignController):
                  "metrics": ((st.best_solve.result or {}).get("metrics") or {}) if st.best_solve is not None else {},
                  "discarded": st.discarded, "near_limit": list(self._near(st))} for did, st in self.designs.items()]
 
+    def _scripts(self):
+        """design_id -> the CAD script behind its result."""
+        return {d: read_script(st.best_solve.script_path) for d, st in self.designs.items()
+                if st.best_solve is not None}
+
     def _check_goal(self):
         """After every solve: do enough designs meet every limit? Then the campaign ends."""
         if self.ended:
             return True
-        n = C.goal_count(self._rows(), self.limits, self.priorities)
+        n = C.goal_count(self._rows(), self.limits, self.priorities, self._scripts(), self.earlier_scripts)
         runlog.write("goal_check", round=self.round_no, meet_every_limit=n, needed=self.goal)
         if n >= self.goal:
             self._end("requirements_met")

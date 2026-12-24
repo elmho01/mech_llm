@@ -168,7 +168,7 @@ def _plain_feedback(criteria, outcomes):
 
 
 def review(criteria, outcomes, *, round_no, rounds, end_reason, notes=(), earlier=(), tips=(), draft=None,
-           profile=None, seed=None, timeout_s=120):
+           seed=None, timeout_s=120):
     """Advice for round round_no + 1. notes: what the controller wrote during the round. earlier: the feedback of
     earlier reviews. tips: what the user typed. draft: the Advice the user has just read and answered (the last of
     the tips), to be revised. Never raises for a model failure."""
@@ -187,7 +187,7 @@ def review(criteria, outcomes, *, round_no, rounds, end_reason, notes=(), earlie
     try:
         reply = llm.complete("evolution", [{"role": "system", "content": SYSTEM},
                                            {"role": "user", "content": "\n".join(user)}],
-                             profile=profile, seed=seed, temperature=0.3, schema=EvolutionReply, timeout_s=timeout_s)
+                             seed=seed, temperature=0.3, schema=EvolutionReply, timeout_s=timeout_s)
         obj = reply.json()
         if not isinstance(obj, dict) or not str(obj.get("feedback") or "").strip():
             raise ValueError("the reply has no feedback")

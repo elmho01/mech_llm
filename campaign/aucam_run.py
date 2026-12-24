@@ -43,10 +43,10 @@ PARALLEL = {"design": 2, "setup": 2, "solve": 4}      # launches of a stage at o
 CLAIMS = {"design": {"cpus": 1, "gpus": 1},
           "setup": {"cpus": 1, "gpus": 1},
           "solve": {"cpus": 4}}                       # a solve claims its solver_threads
-# AuCaM cancels a launch that spends more. 0.10 gpu_hours is 360 s of a design. A solve has no real limit here: its own
+# AuCaM cancels a launch that spends more. 0.20 gpu_hours is 720 s of a design. A solve has no real limit here: its own
 # timeout_s ends it, and AuCaM sets a launch's whole limit aside when it starts, so a large one would keep solves from
 # starting. AuCaM wants some limit, so it gets a dollar one: a solve makes no paid calls
-LIMITS = {"design": {"cpu_hours": 0.10, "gpu_hours": 0.10},
+LIMITS = {"design": {"cpu_hours": 0.20, "gpu_hours": 0.20},
           "setup": {"cpu_hours": 0.15, "gpu_hours": 0.15},
           "solve": {"usd": 0.001}}
 STAGES = tuple(CLAIMS)

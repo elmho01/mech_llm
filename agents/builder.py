@@ -74,7 +74,7 @@ def _attempt_row(design_id, k, had_parent, reply, res, cad_s, script, step, temp
 
 
 def run_design(brief, *, workdir, design_id, max_attempts=2, temperature=0.4, parent_context=None, seed=None,
-               profile=None, timeout_s=None, think=True):
+               timeout_s=None, think=True):
     """Make one valid design: a record with status "success" (script_path, result) or "failed", and its attempts.
 
     Files go to <workdir>/<design_id>/: attemptK.py, attemptK.step and record.json.
@@ -85,7 +85,7 @@ def run_design(brief, *, workdir, design_id, max_attempts=2, temperature=0.4, pa
     attempts, last_text, feedback = [], None, None
 
     for k in range(1, max_attempts + 1):
-        reply = llm.complete("builder", _messages(brief, parent_context, last_text, feedback), profile=profile,
+        reply = llm.complete("builder", _messages(brief, parent_context, last_text, feedback),
                              temperature=temperature, seed=None if seed is None else seed + k,
                              timeout_s=timeout_s, think=think)
         think = think and reply.finish_reason != "length"        # it ran out of room: answer directly next time

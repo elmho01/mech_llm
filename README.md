@@ -40,7 +40,7 @@ You also need the `aucam` package (AuCaM and `radical.asyncflow`) in the same en
   ollama create cad_llm -f Modelfile        # sets a 16384-token context
   ```
 
-- **Cloud models.** The planner and the controller call Anthropic: set `ANTHROPIC_API_KEY`. Which role uses which model is in `settings/llm_config.json`. Choose the placement with `--profile` or `MECH_LLM_PROFILE` (`hybrid`, `all_cloud` or `all_local`).
+- **Cloud models.** The planner and the controller call Anthropic: set `ANTHROPIC_API_KEY`. Which role uses which model is in `settings/llm_config.json`.
 - **Solver (required).** Solves run with torch-fem, in its own environment:
 
   ```bash
@@ -83,7 +83,6 @@ The live view does the same from the browser (see "Watching and running from the
 | `--cad-review N` | Rebuilds the CAD picture review may ask for, 0 to 3 (0: no review; default 3). No effect in `static`; in `llm` the model may change it per design |
 | `--round-check N` | `mixed` and `llm`: ask the model whether to end the round after every N failed designs (default 0: never) |
 | `--spending JSON` | Cap for all rounds together, for example `'{"usd": 0.05, "cpu_hours": 1, "gpu_hours": 1}'` (the default in `llm` and `mixed`, and in `rules` when it runs rounds) |
-| `--profile P` | Model placement: `hybrid`, `all_cloud`, `all_local` |
 | `--workdir DIR` | Where the run is written (default `runs/campaigns/<timestamp>`) |
 | `--intake-only` | Only read the request into criteria, save them to `intake.json`, and stop |
 | `--plan-only` | Plan the designs, save `plan.json`, and stop |
@@ -233,4 +232,4 @@ Displacement is within about 1% of beam theory at all three levels. Peak stress 
 - **Supports are modelled stiffer than a real bolt.** The setup prompt tells the agent to treat bolted or pinned holes as their whole bore faces, which are fixed or loaded over the full surface. Deflection comes out low.
 - **The singularity radius is a starting value.** The automatic radius (1.5 times the support hole radius) has not been checked against reference parts.
 - **Analysis scope is narrow:** linear static, one material, one total force vector, and the same blocked directions on all support faces.
-- **Mesh convergence is not checked automatically.** `static`, `rules` and `mixed` start on a `coarse` mesh; in `llm` the model picks it. `rules`, `mixed` and `llm` solve again on a finer mesh when a result is within 20% of a limit. The safety factor of the same part has moved by up to about 25% between meshes, up and down.
+- **Mesh convergence is not checked automatically.** `static`, `rules` and `mixed` start on a `coarse` mesh; in `llm` the model picks it. `rules`, `mixed` and `llm` solve again on a finer mesh when a result is within 20% of a limit; if that finer solve fails, the result is recorded as failed (`unconfirmed`). The safety factor of the same part has moved by up to about 25% between meshes, up and down.

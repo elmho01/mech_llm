@@ -130,7 +130,7 @@ class LLMMode(ModelCalls, StageController):
 
     def _meshing_needs_gpu(self, settings):
         return (self.settings.model_checks_setup
-                and llm.role_settings("setup_check", settings.profile)["placement"] == "local")
+                and llm.role_settings("setup_check")["placement"] == "local")
 
     def _cancel_discarded(self, obs, result):
         """AuCaM's CANCEL for the running stages of the designs the model cancelled."""
@@ -235,7 +235,7 @@ class LLMMode(ModelCalls, StageController):
         if self.settings.model_checks_setup:
             st.failed_resolve["mesh"] = {k: getattr(rec.settings, k) for k in MESH_NUMBERS}
         super()._refine_failed(st, rec)
-        self._check_goal()                       # the earlier result counts now
+        self._check_goal()                       # an earlier result far from every limit counts now
 
     # ---- the cloud controller: reading the state ----
     def _budget(self):
@@ -325,7 +325,8 @@ class LLMMode(ModelCalls, StageController):
             kind=kind, focus=focus, rows=self._rows(), limits=self.limits, priorities=self.priorities,
             goal_k=self.goal, budget=self._budget(),
             resources=self._resources(), legal=C.legal_actions(self._view(st, kind)), bounds=self.bounds,
-            brief=self.brief, round_info=self._round_state())
+            brief=self.brief, round_info=self._round_state(),
+            scripts=self._scripts(), earlier=self.earlier_scripts)
 
     # ---- decision points ----
     def _verdict(self, rec):
@@ -850,7 +851,7 @@ class LLMStartPolicy(FIFOSchedulingPolicy):
             return llm.complete(
                 "controller", [{"role": "system", "content": P.SCHEDULE_PROMPT},
                                {"role": "user", "content": C.snapshot_text("schedule", snap)}],
-                profile=self.c.settings.profile, schema=C.ScheduleIn, timeout_s=self.c.decide_timeout_s)
+                schema=C.ScheduleIn, timeout_s=self.c.decide_timeout_s)
 
     def _apply(self, answer, waiting, ctx, snap):
         """Approve what the model listed (design and setup only while a model place is free), then the solves it

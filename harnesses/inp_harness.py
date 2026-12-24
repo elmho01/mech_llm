@@ -34,23 +34,41 @@ def face_nodes(faces):
 
 
 # ---------------- the load ----------------
-def near(corners, point, reach):
-    """Does this triangle come within `reach` of the load position? A null coordinate is not compared (usually the one
-    along the force)."""
+def patch_shares(corners, point, reach):
+    """The part of a triangle within `reach` of the load position: (the integral of each of its 6 nodes' shape
+    functions over that part, its area, its first moment), or None when no part is. The triangle is cut into small
+    ones and those with their centre inside are kept, so the loaded area does not depend on the element size. A null
+    coordinate of the position is not compared (usually the one along the force)."""
     axes = [i for i, v in enumerate(point) if v is not None]
-    a, b, c = (p[axes] for p in corners)
-    edge = max(np.linalg.norm(p - q) for p, q in ((a, b), (b, c), (c, a)))
-    n = max(1, int(np.ceil(edge / (reach / 2))))        # sample the triangle at most reach/2 apart
-    u, v = np.meshgrid(np.arange(n + 1), np.arange(n + 1))
-    keep = u + v <= n
-    u, v = u[keep][:, None] / n, v[keep][:, None] / n
     target = np.array([point[i] for i in axes])
-    return np.linalg.norm(a + u * (b - a) + v * (c - a) - target, axis=1).min() <= reach
+    a, b, c = corners
+    edge = max(np.linalg.norm(b - a), np.linalg.norm(c - b), np.linalg.norm(a - c))
+    if np.linalg.norm(a[axes] - target) - edge > reach:         # no point of it can be close enough
+        return None
+    n = max(1, int(np.ceil(edge / (reach / 20))))
+    i, j = (g.ravel() for g in np.meshgrid(np.arange(n), np.arange(n)))
+    up, down = i + j < n, i + j < n - 1                          # the n*n small triangles, all of one size
+    u = np.concatenate([i[up] + 1 / 3, i[down] + 2 / 3]) / n
+    v = np.concatenate([j[up] + 1 / 3, j[down] + 2 / 3]) / n
+    points = a + u[:, None] * (b - a) + v[:, None] * (c - a)
+    inside = np.linalg.norm(points[:, axes] - target, axis=1) <= reach
+    if not inside.any():
+        return None
+    size = 0.5 * np.linalg.norm(np.cross(b - a, c - a))
+    if inside.all():                                             # exact for a whole triangle
+        third = size / 3
+        return np.array([0, 0, 0, third, third, third]), size, size * (a + b + c) / 3
+    u, v = u[inside], v[inside]
+    w = 1 - u - v
+    shape = np.column_stack([w * (2 * w - 1), u * (2 * u - 1), v * (2 * v - 1), 4 * w * u, 4 * u * v, 4 * v * w])
+    part = size / n ** 2
+    return shape.sum(axis=0) * part, inside.sum() * part, points[inside].sum(axis=0) * part
 
 
 def load_shares(xyz, load_faces, point, reach):
-    """(weight of each node, loaded nodes, area, center) of the load. On a quadratic triangle an even pressure puts
-    nothing on the corners and a third of the area on each mid-edge node."""
+    """(weight of each node, loaded nodes, area, center) of the load: an even pressure over the load faces, or over
+    what is within `reach` of the load position. On a whole quadratic triangle that puts nothing on the corners and a
+    third of the area on each mid-edge node."""
     weight, loaded, area, moment = {}, set(), 0.0, np.zeros(3)
     for face in load_faces:
         types, _, triangles = gmsh.model.mesh.getElements(2, face)
@@ -58,19 +76,25 @@ def load_shares(xyz, load_faces, point, reach):
             if kind != 9:
                 raise RuntimeError(f"unexpected surface element type {kind}")
             for tri in np.array(nodes).reshape(-1, 6):
-                a, b, c = corners = [xyz[int(i)] for i in tri[:3]]
-                if point and not near(corners, point, reach):
-                    continue
-                size = 0.5 * np.linalg.norm(np.cross(b - a, c - a))
+                corners = a, b, c = [xyz[int(i)] for i in tri[:3]]
+                if point:
+                    part = patch_shares(corners, point, reach)
+                    if part is None:
+                        continue
+                    shares, size, first = part
+                else:
+                    size = 0.5 * np.linalg.norm(np.cross(b - a, c - a))
+                    shares, first = [0, 0, 0, size / 3, size / 3, size / 3], size * (a + b + c) / 3
                 area += size
-                moment += size * (a + b + c) / 3
+                moment += first
                 loaded.update(int(i) for i in tri)
-                for i in tri[3:]:
-                    weight[int(i)] = weight.get(int(i), 0.0) + size / 3
+                for i, share in zip(tri, shares):
+                    if share:
+                        weight[int(i)] = weight.get(int(i), 0.0) + float(share)
     if not loaded:
         where = ", ".join(f"{a} = {v:g}" for a, v in zip("xyz", point or []) if v is not None)
         raise RuntimeError(f"the load faces do not come within {reach:g} mm of the load position ({where})")
-    return weight, sorted(loaded), area, moment / area
+    return weight, sorted(loaded), float(area), moment / area
 
 
 def nodal_forces(weight, area, force, support_nodes, support_dofs):

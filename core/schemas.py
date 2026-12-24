@@ -295,7 +295,6 @@ class RunSettings(Strict):
     timeout_s: int = Field(600, ge=1)             # the most for one model call, mesh, input deck or solve
     fidelity: Literal["coarse", "medium", "fine"] = "coarse"
     max_nodes: int | None = Field(None, ge=1)  # None: no node limit
-    profile: str | None = None                    # hybrid, all_cloud, all_local; None: the default
     solver_threads: int = Field(1, ge=1)          # CPU threads of a solve launch; also its CPU claim
     cad_review_rounds: int = Field(0, ge=0)       # rebuilds the picture review may ask for (0: no review)
     # llm mode: a model checks the faces and picks the mesh. The three numbers below are None where it picks them, inside

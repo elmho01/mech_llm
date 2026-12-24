@@ -4,7 +4,7 @@ pyamg). Run by stages/solve.py with the python that has torch and torch-fem.
 
 Arguments: job.inp, output .npz, number of CPU threads.
 """
-import json, sys
+import json, resource, sys
 
 import numpy as np
 
@@ -110,7 +110,8 @@ def main():
     np.savez(out, u=u, u_load=u[d["load"]], reaction=reaction, ip_stress=six.reshape(-1, 6),
              node_ids=d["ids"], node_stress=nodal_stress(six, d["conn"], ipoints, len(d["ids"])))
 
-    print(json.dumps({"solved": True}))
+    peak_gb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024 / 1e9       # ru_maxrss is in KiB on Linux
+    print(json.dumps({"solved": True, "peak_gb": round(peak_gb, 2)}))
 
 
 if __name__ == "__main__":

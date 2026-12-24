@@ -87,7 +87,7 @@ def llm_call(settings, messages, temperature, seed, schema, seconds, reply=None,
     try:
         sent = [{**m, "content": [_block(b) for b in m["content"]]} if isinstance(m.get("content"), list) else m
                 for m in messages]
-        out = {k: settings.get(k) for k in ("role", "profile", "backend", "model", "placement", "max_tokens",
+        out = {k: settings.get(k) for k in ("role", "backend", "model", "placement", "max_tokens",
                                              "effort", "timeout_s")}
         out.update(temperature=temperature, seed=seed, schema=(schema or {}).get("title"), seconds=round(seconds, 2),
                    messages=sent, error=None if error is None else f"{type(error).__name__}: {error}"[:2000])

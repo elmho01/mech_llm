@@ -33,7 +33,6 @@ Options:
   --rounds N                       the most rounds to run (default: the mode's max_rounds; 1: no rounds)
   --spending JSON                  cap for all rounds together, planning included,
                                    e.g. '{"usd": 0.05, "cpu_hours": 1, "gpu_hours": 1}'
-  --profile P                      model placement: hybrid, all_cloud or all_local
   --workdir DIR                    where the run is written (default runs/campaigns/<timestamp>)
   --intake-only                    only read the request into criteria, save them to intake.json, and stop
   --plan-only                      plan the designs, save plan.json, and stop
@@ -56,7 +55,6 @@ import sys
 
 from campaign import books
 from campaign import calls
-from core import llm
 from agents import planner
 from ui import run_flowchart
 from core import runlog
@@ -117,7 +115,7 @@ def plan_jobs(request, args, keyboard):
     """(criteria, jobs) from the planner, with the user's approval. None when the user aborts; exits when the
     request cannot be planned. Its model calls are plain calls, counted and booked in the ledger when it runs inside
     campaign.model_calls."""
-    return planner.prepare(request, args.n, active=args.active, approve=not args.yes, profile=args.profile,
+    return planner.prepare(request, args.n, active=args.active, approve=not args.yes,
                            ask=keyboard.ask, answers_file=args.answers)
 
 
@@ -130,8 +128,6 @@ def changed_settings(args, mode):
     if args.round_check is not None and not mode.model_decides:
         print(f"--round-check is ignored: {mode.mode} mode does not use it")
     changed = {}
-    if args.profile:
-        changed["profile"] = args.profile
     if args.cad_review is not None:
         low, high = BOUNDS["cad_review_rounds"]
         if not low <= args.cad_review <= high:
@@ -181,12 +177,11 @@ def load_plan(path):
 def read_intake(request, args, keyboard):
     """What --intake-only saves: the criteria, or why there are none."""
     try:
-        criteria = planner.understand(request, profile=args.profile)
+        criteria = planner.understand(request)
         first = criteria.as_dict()                  # before any question
-        answers = planner.ask_assumed(criteria, keyboard.ask, saved=args.answers,
-                                      profile=args.profile) if args.active else []
+        answers = planner.ask_assumed(criteria, keyboard.ask, saved=args.answers) if args.active else []
         if answers:
-            criteria = planner.understand(request, answers, criteria, profile=args.profile)
+            criteria = planner.understand(request, answers, criteria)
     except planner.Unsupported as e:
         print("Refused, needs a test this system cannot run:", e.items)
         return {"request": request, "status": "unsupported", "items": e.items}
@@ -283,7 +278,6 @@ def parse_args(argv=None):
                     help="mixed, llm: ask whether to end the round after every N failed designs (0: never)")
     ap.add_argument("--rounds", type=int, help="the most rounds to run (1: a single campaign)")
     ap.add_argument("--spending", help='JSON cap, for example \'{"usd": 0.05, "cpu_hours": 1, "gpu_hours": 1}\'')
-    ap.add_argument("--profile", choices=list(llm.config()["profiles"]))
     ap.add_argument("--workdir", help="where the run is written")
     ap.add_argument("--intake-only", action="store_true", help="save the criteria to intake.json and stop")
     ap.add_argument("--plan-only", action="store_true", help="save plan.json and stop")
@@ -361,7 +355,7 @@ def drive(campaign, request, args, workdir, name, goal, spending, rounds, keyboa
 
     session.run_session(
         criteria, jobs, campaign=campaign, workdir=workdir, name=name, goal=goal, spending=spending,
-        rounds=rounds, profile=args.profile, approve=not args.yes, save_plan=save_plan, keyboard=keyboard,
+        rounds=rounds, approve=not args.yes, save_plan=save_plan, keyboard=keyboard,
         report=lambda run, run_id, folder: print_report(run, run_id, folder, campaign.book))
     return 0
 

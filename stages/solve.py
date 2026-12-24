@@ -5,20 +5,43 @@
 The solver is torch-fem on the CPU. torch has its own environment, so it runs as harnesses/solver_harness.py under
 MECH_LLM_SOLVER_PYTHON (default ~/tfem-env/bin/python).
 """
+import contextlib
 import json
 import os
 import pathlib
 import shutil
 import subprocess
+import threading
 import time
 
 import numpy as np
 
 from core import runlog
-from core.processes import HARNESS_DIR, run_process
+from core.processes import HARNESS_DIR, check_stopped, run_process
 from stages.prepare import PREPARED
 
 DECK_FILES = ("mesh.msh", "job.inp", "job.nodes.npz", "job.spec.json")      # what a solve needs of the preparation
+
+
+GB_PER_MILLION_NODES = 16.0     # RAM of a solve: 15 to 16 measured near 1 million nodes (peak_gb in sim_record.json)
+SOLVE_RAM_GB = 40.0             # what the solves running at once may take together (this machine has 48 GB)
+_solving, _ram = [], threading.Condition()      # the estimates of the running solves
+
+
+@contextlib.contextmanager
+def reserved_ram(gb):
+    """Wait until `gb` fits beside the running solves. A solve larger than SOLVE_RAM_GB runs alone."""
+    with _ram:
+        while _solving and sum(_solving) + gb > SOLVE_RAM_GB:
+            check_stopped()
+            _ram.wait(1.0)
+        _solving.append(gb)
+    try:
+        yield
+    finally:
+        with _ram:
+            _solving.remove(gb)
+            _ram.notify_all()
 
 
 def solver_python():
@@ -26,21 +49,24 @@ def solver_python():
 
 
 def run_cpu(inp_path, *, timeout_s, threads):
-    """Solve a deck. Returns {"ok", "solve_s", "npz_path" or "error"}."""
+    """Solve a deck. Returns {"ok", "solve_s", "peak_gb", "npz_path" or "error"}."""
     inp = pathlib.Path(inp_path).resolve()
     out = inp.with_suffix(".solve.npz")
     out.unlink(missing_ok=True)
-    t0, error = time.time(), None
+    t0, error, peak_gb = time.time(), None, None
     try:
         p = run_process([solver_python(), str(HARNESS_DIR / "solver_harness.py"), str(inp), str(out), str(threads)],
                         role="solve", threads=threads, timeout_s=timeout_s)
         if p.returncode != 0 or not out.is_file():
             error = p.stderr.strip()[-600:] or f"exit code {p.returncode}"
+        else:
+            with contextlib.suppress(ValueError, IndexError, AttributeError):
+                peak_gb = json.loads(p.stdout.strip().splitlines()[-1]).get("peak_gb")
     except subprocess.TimeoutExpired:
         error = f"timeout after {timeout_s}s"
     except OSError as e:
         error = f"cannot start {solver_python()}: {e}"
-    result = {"ok": error is None, "solve_s": round(time.time() - t0, 2)}
+    result = {"ok": error is None, "solve_s": round(time.time() - t0, 2), "peak_gb": peak_gb}
     return {**result, "error": error} if error else {**result, "npz_path": str(out)}
 
 
@@ -73,7 +99,12 @@ def solve_deck(setup_dir, workdir, *, timeout_s=300, threads=1):
     record["inp"]["nodes_path"] = nodes_path
     record["solver"] = "torch-fem CPU"
 
-    s = run_cpu(workdir / "job.inp", timeout_s=timeout_s, threads=threads)
+    estimate = round(record["mesh"]["n_nodes"] * GB_PER_MILLION_NODES / 1e6, 2)
+    t0 = time.time()
+    with reserved_ram(estimate):
+        waited = round(time.time() - t0, 1)
+        s = run_cpu(workdir / "job.inp", timeout_s=timeout_s, threads=threads)
+    record["solver_memory"] = {"estimate_gb": estimate, "peak_gb": s["peak_gb"], "waited_s": waited}
     record["cost"]["solve_s"] = s["solve_s"]
     record["solver_status"] = "finished" if s["ok"] else "failed"
     if not s["ok"]:

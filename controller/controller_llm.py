@@ -418,11 +418,21 @@ def legal_actions(view):
 
 
 # ---------------- scoring ----------------
-def goal_count(rows, limits, priorities):
+def goal_count(rows, limits, priorities, scripts=None, earlier=()):
     """How many designs meet every limit. A result still waiting for a finer solve (row "near_limit") does not
-    count."""
+    count, and a CAD script counts once, as in session.meeting(). scripts: design_id -> the script behind its result
+    (None: not saved). earlier: the scripts that earlier rounds already supplied."""
     near = {r["design_id"] for r in rows if r.get("near_limit")}
-    return sum(d["feasible"] and d["design_id"] not in near for d in scoring.rank(rows, limits, priorities))
+    scripts, seen, n = scripts or {}, set(earlier), 0
+    for d in scoring.rank(rows, limits, priorities):
+        if not d["feasible"] or d["design_id"] in near:
+            continue
+        script = scripts.get(d["design_id"])
+        if script is None or script not in seen:
+            n += 1
+        if script is not None:
+            seen.add(script)
+    return n
 
 
 def next_fidelity(fidelity):
@@ -489,7 +499,7 @@ def fix_candidates(rows, limits, ranked, legal, n=3):
 
 
 def build_snapshot(*, kind, focus, rows, limits, priorities, goal_k, budget, resources, legal, bounds, brief,
-                   round_info=None):
+                   round_info=None, scripts=None, earlier=()):
     """The state at a decision point, as a plain dictionary (compact JSON is about 2,000 to 3,500 tokens).
     kind: "failure", "solve", "idle" or "round". focus: what the trigger is about (see LLMMode._focus)."""
     ranked = scoring.rank(rows, limits, priorities)
@@ -509,7 +519,7 @@ def build_snapshot(*, kind, focus, rows, limits, priorities, goal_k, budget, res
                         {"fidelity": next_fidelity(r["fidelity"])})}}
                    if r.get("near_limit") and not r.get("no_more_re_solves")
                    and not r["state"].startswith("running") else {})} for r in rows]
-    feasible_now = goal_count(rows, limits, priorities)
+    feasible_now = goal_count(rows, limits, priorities, scripts, earlier)
     snap = {"decision_point": kind, "brief": brief,
             "goal": {"feasible_designs_needed": goal_k, "feasible_now": feasible_now},
             "budget": budget, "resources": resources, "focus": focus, "designs": designs, "scores": scores,

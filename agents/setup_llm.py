@@ -50,8 +50,8 @@ def _within(name, value, low, high, warnings):
     return out
 
 
-def _sees_pictures(profile):
-    return llm.config()["backends"][llm.role_settings("setup_check", profile)["backend"]]["type"] == "anthropic"
+def _sees_pictures():
+    return llm.config()["backends"][llm.role_settings("setup_check")["backend"]]["type"] == "anthropic"
 
 
 class _Ended(Exception):
@@ -75,7 +75,7 @@ class _CheckedSetup:
         self.seed, self.view, self.max_nodes = seed, view, max_nodes
         self.asked = {k: v for k, v in mesh_numbers.items() if v is not None}      # those the controller set
         self.list_faces, self.hint, self.picking = list_faces, hint, picking
-        self.profile, self.timeout_s = picking["profile"], picking["timeout_s"]
+        self.timeout_s = picking["timeout_s"]
         self.out = {**new_record(job, step), "reviews": [], "mesh": {}, "redesign": False}
         self.faces, self.rejected, self.picks, self.decks = [], [], 0, 0
         self.pick_warnings = []          # the doubts about the current pick: dropped when the faces are chosen again
@@ -166,7 +166,7 @@ class _CheckedSetup:
         try:
             reply = llm.complete("setup_check", [{"role": "system", "content": system},
                                                  {"role": "user", "content": content}],
-                                 profile=self.profile, schema=schema, timeout_s=self.timeout_s)
+                                 schema=schema, timeout_s=self.timeout_s)
             (self.workdir / f"{tag}.txt").write_text(reply.text)
             answer = schema.model_validate(reply.json())
         except processes.Stopped:
@@ -197,7 +197,7 @@ class _CheckedSetup:
         if self.hint:
             lines += ["", self.hint]
         content = "\n".join(lines)
-        if _sees_pictures(self.profile):
+        if _sees_pictures():
             picture = self.workdir / f"check{self.picks}.png"
             drawn = pictures.render(self.step, picture, picked["support_faces"], picked["load_faces"],
                                      self.job.requirements.load)
@@ -316,7 +316,7 @@ class _CheckedSetup:
 
 
 def run_checked_setup(job, step_path, cad_volume_mm3, workdir, *, choice=None, max_attempts=2,
-                      profile=None, temperature=0.1, seed=None, timeout_s=600, view=False, max_nodes=None,
+                      temperature=0.1, seed=None, timeout_s=600, view=False, max_nodes=None,
                       mesh_numbers=None, list_faces=describe_faces, hint=None):
     """Choose faces, have them checked, mesh the part and write its input deck in workdir, ready for solve.solve_deck.
 
@@ -329,5 +329,5 @@ def run_checked_setup(job, step_path, cad_volume_mm3, workdir, *, choice=None, m
     session = _CheckedSetup(job, pathlib.Path(step_path), cad_volume_mm3, workdir,
                             seed=job.seed if seed is None else seed, view=view, max_nodes=max_nodes,
                             mesh_numbers=mesh_numbers or {}, list_faces=list_faces, hint=hint,
-                            max_attempts=max_attempts, profile=profile, temperature=temperature, timeout_s=timeout_s)
+                            max_attempts=max_attempts, temperature=temperature, timeout_s=timeout_s)
     return session.run(choice)

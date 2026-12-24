@@ -1,7 +1,7 @@
 """The one LLM client. Every model call goes through complete(), and what it used is counted by meter.py.
 
-Which model does which job is in settings/llm_config.json, by role and profile (hybrid, all_cloud, all_local). Cloud
-calls read ANTHROPIC_API_KEY from the environment. Local calls use Ollama's /api/chat.
+Which model does which job is in settings/llm_config.json, by role. Cloud calls read ANTHROPIC_API_KEY from the
+environment. Local calls use Ollama's /api/chat.
 
 Inside a campaign complete() asks AuCaM for a call workflow and waits for it (campaign/calls.py), so AuCaM starts,
 budgets and charges every call.
@@ -33,17 +33,14 @@ def config():
     return json.loads(CONFIG_PATH.read_text())
 
 
-def role_settings(role, profile=None, **overrides):
+def role_settings(role, **overrides):
     cfg = config()
-    profile = profile or os.environ.get("MECH_LLM_PROFILE") or cfg["default_profile"]
-    if profile not in cfg["profiles"]:
-        raise ValueError(f"unknown profile {profile!r}; use one of {list(cfg['profiles'])}")
-    if role not in cfg["profiles"][profile]:
-        raise ValueError(f"unknown role {role!r} in profile {profile!r}")
-    s = {**cfg["profiles"][profile][role], **{k: v for k, v in overrides.items() if v is not None}}
+    if role not in cfg["roles"]:
+        raise ValueError(f"unknown role {role!r}")
+    s = {**cfg["roles"][role], **{k: v for k, v in overrides.items() if v is not None}}
     backend = cfg["backends"][s["backend"]]
     s.setdefault("timeout_s", backend["timeout_s"])
-    s.update(profile=profile, role=role, placement=backend["placement"])
+    s.update(role=role, placement=backend["placement"])
     if s["placement"] == "cloud" and s["model"] not in cfg["prices_usd_per_mtok"]:
         raise ValueError(f"no price listed for cloud model {s['model']!r}")
     return s
@@ -173,7 +170,7 @@ def _send_ollama(s, messages, temperature, seed, schema):
 SENDERS = {"anthropic": _send_anthropic, "ollama": _send_ollama}
 
 
-def complete(role, messages, *, profile=None, backend=None, model=None,
+def complete(role, messages, *, backend=None, model=None,
              temperature=None, seed=None, schema=None, timeout_s=None, think=True):
     """Send chat messages ({"role", "content"}) for one pipeline role.
 
@@ -184,7 +181,7 @@ def complete(role, messages, *, profile=None, backend=None, model=None,
     Raises on API errors and refusals. Every call, failed ones too, is written to the run's trace.jsonl (runlog.py).
     Inside a campaign the call runs as an AuCaM workflow; see calls.py for what is raised if it is not made.
     """
-    s = {**role_settings(role, profile, backend=backend, model=model, timeout_s=timeout_s), "think": think}
+    s = {**role_settings(role, backend=backend, model=model, timeout_s=timeout_s), "think": think}
     if schema is not None and not isinstance(schema, dict):
         schema = schema.model_json_schema()
     make = functools.partial(_call, s, messages, temperature, seed, schema)

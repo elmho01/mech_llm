@@ -10,6 +10,7 @@ Edit a value and run again. Keys starting with `_` are notes.
 | Controller reply lengths, scheduler interval, default spending | the top of `controller/controller_prompts.py`, `controller/llm_mode.py`, `campaign/books.py` |
 | Face-choice doubts, envelope tolerance, setup check ranges, reply lengths of an agent | the top of its file in `agents/` |
 | Mesh levels, stress exclusion radius, load patch | the top of `stages/prepare.py` |
+| Memory the solves running at once may take | the top of `stages/solve.py` |
 | Materials | `materials.csv` |
 | Which model does which job, token prices | `llm_config.json` |
 

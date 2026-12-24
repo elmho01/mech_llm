@@ -127,12 +127,12 @@ def _key(text):
     return " ".join(text.lower().split())
 
 
-def _ask_model(role, system, user, schema, check, *, profile=None, seed=None, temperature=0.4, timeout_s=None):
+def _ask_model(role, system, user, schema, check, *, seed=None, temperature=0.4, timeout_s=None):
     """One model answer that passes `check`, with one correction round."""
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     problem = None
     for _ in range(ATTEMPTS):
-        reply = llm.complete(role, messages, profile=profile, seed=seed, temperature=temperature, schema=schema,
+        reply = llm.complete(role, messages, seed=seed, temperature=temperature, schema=schema,
                              timeout_s=timeout_s)
         try:
             return check(reply.json())
@@ -147,7 +147,7 @@ def _ask_model(role, system, user, schema, check, *, profile=None, seed=None, te
 
 
 # ---------------- call 1: criteria ----------------
-def understand(request, answers=(), previous=None, *, profile=None, seed=None):
+def understand(request, answers=(), previous=None, *, seed=None):
     """The criteria of a request. answers: the user's replies and change requests. previous: the criteria of the
     last round, whose values are kept unless an answer changes them. Raises Unsupported or PlannerError."""
     if not request.strip():
@@ -187,7 +187,7 @@ def understand(request, answers=(), previous=None, *, profile=None, seed=None):
         return Criteria(brief, Tagged[list[int]](value=sorted(dofs), source=reply.support_dofs.source),
                         tuple(x.strip() for x in reply.not_tested if x.strip()))
 
-    return _ask_model("intake", CRITERIA_SYSTEM, "\n".join(user), CriteriaReply, check, profile=profile, seed=seed,
+    return _ask_model("intake", CRITERIA_SYSTEM, "\n".join(user), CriteriaReply, check, seed=seed,
                       temperature=0.2)
 
 
@@ -223,7 +223,7 @@ def _check_plan(obj, n, used):
     return items
 
 
-def plan(criteria, n=DEFAULT_DESIGNS, notes=(), *, feedback=None, history=None, profile=None, seed=None):
+def plan(criteria, n=DEFAULT_DESIGNS, notes=(), *, feedback=None, history=None, seed=None):
     """n PlanItems for the criteria. notes: what the user asked to change when shown an earlier plan.
     feedback, history: for a later round of a session, the evolution agent's feedback and the earlier designs."""
     if n < 1:
@@ -237,10 +237,10 @@ def plan(criteria, n=DEFAULT_DESIGNS, notes=(), *, feedback=None, history=None, 
     if notes:
         user += ["", "The user asked for these changes:"] + [f"- {x}" for x in notes]
     return _ask_model("planner", PLAN_SYSTEM, "\n".join(user), PlanReply, lambda obj: _check_plan(obj, n, []),
-                      profile=profile, seed=seed)
+                      seed=seed)
 
 
-def another(criteria, history, advice=None, *, feedback=None, profile=None, seed=None, timeout_s=None):
+def another(criteria, history, advice=None, *, feedback=None, seed=None, timeout_s=None):
     """One more design. history: one dict per earlier design (design, intent, state, and its results against the
     limits or how it failed). advice: the controller's note on what to try."""
     used = [h.get("intent", "") for h in history]
@@ -252,12 +252,12 @@ def another(criteria, history, advice=None, *, feedback=None, profile=None, seed
     if advice:
         user += ["", f"Advice from the campaign controller: {advice}"]
     return _ask_model("planner", PLAN_SYSTEM, "\n".join(user), PlanReply, lambda obj: _check_plan(obj, 1, used)[0],
-                      profile=profile, seed=seed, timeout_s=timeout_s)
+                      seed=seed, timeout_s=timeout_s)
 
 
-def variant_planner(criteria, *, profile=None, timeout_s=90, feedback=None):
+def variant_planner(criteria, *, timeout_s=90, feedback=None):
     """The function a round takes as variant_planner: (history, advice) -> PlanItem."""
-    return lambda history, advice: another(criteria, history, advice, feedback=feedback, profile=profile,
+    return lambda history, advice: another(criteria, history, advice, feedback=feedback,
                                            timeout_s=timeout_s)
 
 
@@ -303,7 +303,18 @@ def with_answers(criteria, answers):
     return Criteria(brief, criteria.support_dofs, criteria.not_tested)
 
 
-def questions_for(criteria, *, profile=None, seed=None):
+def with_changes(criteria, changes):
+    """The criteria with what the user typed at an approval added to the request text, so that later planner calls,
+    the evolution agent and the picture reviewer still see it."""
+    if not changes:
+        return criteria
+    text = "\n".join(f"- {c}" for c in changes)
+    brief = criteria.brief.model_copy(update={"request": f"{criteria.brief.request}\n\nChanges the user typed "
+                                              f"(a later one wins over an earlier one and over the request):\n{text}"})
+    return Criteria(brief, criteria.support_dofs, criteria.not_tested)
+
+
+def questions_for(criteria, *, seed=None):
     """The model's pick of the assumed values most worth asking about, as plain-language questions (Question: field, question)."""
     fields = [f for f in criteria.assumed() if f not in NOT_ASKED]
     if not fields:
@@ -317,11 +328,11 @@ def questions_for(criteria, *, profile=None, seed=None):
             raise ValueError(f"field must be one of {fields}")
         return [q for q in asked if q.question.strip()][:MAX_QUESTIONS]
 
-    return _ask_model("intake", QUESTIONS_SYSTEM, "\n".join(user), QuestionsReply, check, profile=profile, seed=seed,
+    return _ask_model("intake", QUESTIONS_SYSTEM, "\n".join(user), QuestionsReply, check, seed=seed,
                       temperature=0.2)
 
 
-def ask_assumed(criteria, ask=input, *, saved=None, profile=None, seed=None):
+def ask_assumed(criteria, ask=input, *, saved=None, seed=None):
     """--active: the most important questions, asked together and answered in one reply. Returns the answers for
     understand(), [] when everything is accepted.
 
@@ -330,7 +341,7 @@ def ask_assumed(criteria, ask=input, *, saved=None, profile=None, seed=None):
     answers."""
     if saved and pathlib.Path(saved).exists():
         return json.loads(pathlib.Path(saved).read_text())
-    questions = questions_for(criteria, profile=profile, seed=seed)
+    questions = questions_for(criteria, seed=seed)
     if not questions:
         return []
     numbered = "\n".join(f"{i}. {' '.join(q.question.split())}" for i, q in enumerate(questions, 1))
@@ -350,23 +361,23 @@ def ask_assumed(criteria, ask=input, *, saved=None, profile=None, seed=None):
 
 
 def prepare(request, n=DEFAULT_DESIGNS, *, active=False, approve=True, ask=input, say=print,
-            profile=None, seed=None, answers_file=None):
+            seed=None, answers_file=None):
     """Request to approved jobs: (Criteria, [JobSpec]), or None when the user aborts at approval.
 
     active: ask about the assumed values that matter most (ask_assumed). approve: show the plan and wait: Enter
     launches, "q" aborts, anything else is a change, after which the criteria and designs are redone and shown again.
     Raises Unsupported when the request needs a test that cannot be run, and PlannerError when the model gives no
     usable answer."""
-    criteria = understand(request, profile=profile, seed=seed)
+    criteria = understand(request, seed=seed)
     answers = []
     if active:
-        answers = ask_assumed(criteria, ask, saved=answers_file, profile=profile, seed=seed)
+        answers = ask_assumed(criteria, ask, saved=answers_file, seed=seed)
         if answers:
-            criteria = understand(request, answers, criteria, profile=profile, seed=seed)
+            criteria = understand(request, answers, criteria, seed=seed)
             criteria = with_answers(criteria, answers)
     notes = []
     while True:
-        jobs = jobs_from(criteria, plan(criteria, n, notes, profile=profile, seed=seed))
+        jobs = jobs_from(criteria, plan(criteria, n, notes, seed=seed))
         if not approve:
             return criteria, jobs
         say("\n" + describe(criteria))
@@ -376,5 +387,5 @@ def prepare(request, n=DEFAULT_DESIGNS, *, active=False, approve=True, ask=input
         if text.lower() in ("q", "stop"):
             return None
         notes.append(text)
-        criteria = understand(request, answers + notes, criteria, profile=profile, seed=seed)
-        criteria = with_answers(criteria, answers)
+        criteria = understand(request, answers + notes, criteria, seed=seed)
+        criteria = with_changes(with_answers(criteria, answers), notes)

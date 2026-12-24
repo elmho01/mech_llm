@@ -282,7 +282,7 @@ def _make_design(launch):
     job, settings = launch.job, launch.settings
     folder = launch.dir / f"try{len(try_dirs(launch.dir)) + 1}"
     seed = job.seed if settings.seed is None else settings.seed
-    builder = dict(temperature=settings.design_temperature, profile=settings.profile, timeout_s=settings.timeout_s,
+    builder = dict(temperature=settings.design_temperature, timeout_s=settings.timeout_s,
                    think=settings.think)
     rec = run_design(job.builder_prompt(), workdir=folder, design_id=job.design_id, parent_context=launch.hint,
                      max_attempts=settings.design_attempts, seed=seed, **builder)
@@ -363,7 +363,7 @@ def setup_stage(job: JobSpec, settings: RunSettings, workdir, try_dir, *, choice
 
 def _agent_options(launch):
     s = launch.settings
-    return dict(max_attempts=s.setup_attempts, profile=s.profile, temperature=s.setup_temperature, seed=s.seed,
+    return dict(max_attempts=s.setup_attempts, temperature=s.setup_temperature, seed=s.seed,
                 timeout_s=s.timeout_s, view=s.view, list_faces=cached_faces, hint=launch.hint)
 
 

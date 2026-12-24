@@ -120,6 +120,8 @@ def _outcome(design_dir, stages, limits):
     """(colour, title, subtitle) of a design's final result."""
     res = _json(design_dir / "result.json") or {}
     status = res.get("status")
+    if res.get("reason") == "unconfirmed":                # near a limit and the finer solve failed: it has numbers
+        return "red", "Failed", "unconfirmed"
     metrics = (res.get("metrics") or {}) if status == "success" else {}
     if not metrics:                                       # no final record yet: the last good solve, if any
         good = [s for s in stages if s.get("stage") == "solve" and s.get("status") == "success"]
@@ -531,9 +533,10 @@ def final_pictures(run_dir, painter, found, limits, discarded):
         return []
     picks, priorities = {}, None
     for did, sims in found.items():
-        if did in discarded or not sims:
+        res = _json(run_dir / did / "result.json") or {}
+        if did in discarded or not sims or res.get("status") == "failed":
             continue
-        final = (_json(run_dir / did / "result.json") or {}).get("metrics") or {}
+        final = res.get("metrics") or {}
         same = [s for s in sims if s["metrics"]["max_disp_mm"] == final.get("max_disp_mm")]
         picks[did] = (same or sims)[-1]
         priorities = priorities or ((_json(run_dir / did / "job.json") or {}).get("requirements") or {}).get("priorities")
@@ -595,7 +598,7 @@ def build_state(run_dir, painter=None):
             shots += run_pictures(run_dir, painter, did, stages, found[did], limits)
         tiles.sort(key=lambda t: t["at"])
         good = [r for r in stages if r.get("stage") == "solve" and r.get("status") == "success"]
-        if good and did not in discarded:
+        if good and did not in discarded and (_json(d / "result.json") or {}).get("status") != "failed":
             meets += grade((good[-1].get("result") or {}).get("metrics") or {}, limits)[0] == "teal"
         run = ev["running"].get(did)
         if run and any(r.get("stage") == run["stage"] and r.get("launch_no") == run["launch_no"] for r in stages):
