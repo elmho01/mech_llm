@@ -18,7 +18,7 @@ Rules that are logic rather than numbers live in code:
 
 | Rule | Where |
 |---|---|
-| What happens after a failure (rules mode, routine failures in mixed) | `failure_rules.py` |
+| What happens after a failure (rules mode, routine failures in mixed) | `controller/rules_mode.py` |
 | Code check on a face choice, and what makes it doubtful | `setup.check_choice`, `find_doubts` |
 | Which simulation failures a new face choice could cure | `setup.fixable_by_setup` |
 | What the controller's actions are allowed to do | `controller_llm.py` |

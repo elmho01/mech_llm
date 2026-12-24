@@ -31,9 +31,11 @@ from aucam.scheduler import FIFOSchedulingPolicy
 
 from campaign import exec_campaign as X
 from campaign import ledger
-from controller.campaign_controller import StageController
+from controller.campaign_controller import ModelController
 from controller.mode_rules import load_mode
+from controller.rules_mode import RulesMode
 from controller.start_policy import LLMStartPolicy
+from controller.static_mode import StaticMode
 from core import meter, runlog
 from core.value_table import load_table
 
@@ -98,13 +100,18 @@ class LiveCampaign:
 
         table: a value table (None: the session's). spending: this round's limits. echo: print the event lines.
         stop: the threading.Event that is set when the user types stop. variant_planner: (history, advice) -> PlanItem
-        for fresh variants (planner.variant_planner). round_info: campaign_controller.RoundInfo. first_hints: design_id
+        for fresh variants (planner.variant_planner). round_info: base.RoundInfo. first_hints: design_id
         -> the hint of its first CAD launch."""
         table = load_table(self.table if table is None else table)
         round_no = round_info.number if round_info is not None else 1
-        controller = StageController(jobs, mode=self.rules, table=table, workdir=workdir, name=name,
-                                     spending=spending, echo=echo, variant_planner=variant_planner,
-                                     round_info=round_info, first_hints=first_hints)
+        options = dict(table=table, workdir=workdir, name=name, spending=spending, echo=echo, round_info=round_info,
+                       first_hints=first_hints)
+        if self.rules.name == "static":
+            controller = StaticMode(jobs, **options)
+        elif self.rules.name == "rules":
+            controller = RulesMode(jobs, **options)
+        else:
+            controller = ModelController(jobs, mode=self.rules, variant_planner=variant_planner, **options)
         table = controller.table            # with what the mode puts over it (value_table.for_mode)
         controller.costs.ledger = self.book
         if stop is not None:

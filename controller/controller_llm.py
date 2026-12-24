@@ -1,6 +1,6 @@
 """The parts of the LLM controller that need no AuCaM.
 
-campaign_controller.StageController (modes with cloud_controller true) calls these; nothing here imports AuCaM, reads a
+The controller of mixed and llm (campaign_controller.py) calls these; nothing here imports AuCaM, reads a
 stage record or calls a model: every function works on plain dictionaries.
 
   limits_from_job, brief_from_job     the limits and the brief the controller reads, from job.requirements
@@ -529,7 +529,7 @@ def fix_candidates(rows, limits, ranked, legal, n=3):
 def build_snapshot(*, kind, focus, rows, limits, priorities, goal_k, budget, resources, legal, bounds, brief,
                    round_info=None):
     """The state at a decision point, as a plain dictionary (compact JSON is about 2,000 to 3,500 tokens).
-    kind: "failure", "solve", "idle" or "round". focus: what the trigger is about (see StageController._focus)."""
+    kind: "failure", "solve", "idle" or "round". focus: what the trigger is about (see ModelController._focus)."""
     ranked = scoring.rank(rows, limits, priorities)
     scores = []
     for d in ranked:

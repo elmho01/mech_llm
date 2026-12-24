@@ -31,7 +31,7 @@ from campaign import calls
 from campaign.flow_bridge import FlowBridge
 from core import processes
 from core import runlog
-from controller.campaign_controller import StageController
+from controller.base import StageController
 from controller.campaign_log import stage_word
 from core.meter import Meter
 from core.schemas import JobSpec, RunSettings

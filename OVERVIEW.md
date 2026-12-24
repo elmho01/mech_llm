@@ -33,7 +33,7 @@ exec_campaign.py       a round inside it: one workflow per stage (design, setup,
       │                budget.py. flow_bridge.py runs each subprocess of a stage as an AsyncFlow task, so a
       │                cancel kills it. processes.py stops what is still running after a round ends
       │
-campaign_controller.py AuCaM polls it; it launches every design, reads each stage record as it
+controller/base.py     AuCaM polls it; it launches every design, reads each stage record as it
       │                finishes, queues the next stage and decides what follows a failure or a solve
       │                who decides is set by the mode's column in settings/modes.csv (static, rules, mixed, llm)
       │                  (controller_calls.py asks the model; prompts/controller.md is what it is told,
@@ -52,7 +52,7 @@ The output of a run is in `runs/campaigns/<timestamp>/` (see README, "What a run
 
 1. `run_campaign.py`: the command, from request to printed report.
 2. `live_campaign.py` and `exec_campaign.py`: how a campaign is put together and run.
-3. `settings/modes.csv` and `settings/modes.md`: what each mode does, rule by rule, side by side. Then the docstring at the top of `campaign_controller.py`: what the controller may do. The code under it is long; read it by section (launching, results, logging, reading the state, decision points, applying actions).
+3. `settings/modes.csv` and `settings/modes.md`: what each mode does, rule by rule, side by side. Then the docstring at the top of `base.py`: what the controller may do. The code under it is long; read it by section (launching, results, logging, reading the state, decision points, applying actions).
 4. `launch.py`: the three stages.
 5. `budget.py` and `ledger.py`: the costs, below.
 
@@ -76,6 +76,6 @@ The output of a run is in `runs/campaigns/<timestamp>/` (see README, "What a run
 
 - **What a model is told:** `prompts/`, one file per model. `prompts/README.md` lists them.
 - **Numbers, thresholds, modes, models:** `settings/`. `settings/README.md` lists what is where, including the rules that are code.
-- **What the rules do after a failure:** `failure_rules.py`.
+- **What the rules do after a failure:** `rules_mode.py`.
 - **What the cloud controller sees and may do:** `controller_llm.py`.
 - **The plain-language log lines:** `campaign_log.py`.

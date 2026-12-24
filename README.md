@@ -58,7 +58,7 @@ On a minimal Linux install, `import gmsh` can fail on a missing system library s
 |---|---|
 | What a model is told | `prompts/`, one file per model (`prompts/README.md`) |
 | Numbers, caps, thresholds, modes, models | `settings/` (`settings/README.md`) |
-| What the rules do after a failure | `failure_rules.py` |
+| What the rules do after a failure | `rules_mode.py` |
 
 ## Run a campaign
 
@@ -181,8 +181,8 @@ campaign/                  a session and its AuCaM campaigns (one per round), th
   session.py, live_campaign.py, exec_campaign.py, flow_bridge.py, calls.py, budget.py, ledger.py,
   CODE_STRUCTURE.md
 controller/                what follows each stage, and what starts next
-  campaign_controller.py, controller_llm.py, controller_calls.py, controller_prompts.py,
-  failure_rules.py, mode_rules.py, start_policy.py, campaign_log.py
+  base.py, static_mode.py, rules_mode.py, campaign_controller.py (mixed, llm), controller_llm.py,
+  controller_calls.py, controller_prompts.py, mode_rules.py, start_policy.py, campaign_log.py
 agents/                    the model-driven agents
   planner.py, builder.py, cad_review.py, setup.py, setup_llm.py, evolution.py
 stages/                    design, setup and solve

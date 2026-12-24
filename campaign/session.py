@@ -4,7 +4,7 @@
     campaign.run(lambda c: run_session(criteria, jobs, campaign=c, rules=..., table=..., workdir=..., name=...,
                                        spending=spending))
 
-Each round has its own controller (campaign_controller.py). When a round ends and the session goes on:
+Each round has its own controller (controller/). When a round ends and the session goes on:
 
   1. the evolution agent (evolution.py) reads every design's outcome and returns feedback for the planner, a design
      to start from
@@ -39,7 +39,7 @@ from campaign import ledger
 from agents import planner
 from core import runlog
 from campaign.budget import NEAR_LIMIT
-from controller.campaign_controller import RoundInfo
+from controller.base import RoundInfo
 
 STOP_WORDS = ("stop", "q")
 

@@ -1,6 +1,6 @@
 """How the controller calls the cloud model: the guards, and the calls in flight.
 
-ModelCalls is a mixin of StageController (campaign_controller.py). It is the plumbing only; what an answer means is
+ModelCalls is a mixin of ModelController (campaign_controller.py). It is the plumbing only; what an answer means is
 decided by the controller's _resolve_* methods.
 
 A call is a dict: id, kind (start, idle, stage, round or plan), st and rec (the design and its stage record, or None),

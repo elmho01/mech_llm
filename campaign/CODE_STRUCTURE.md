@@ -44,11 +44,12 @@ waiting threads (the broker), the stage functions, and the books (the ledger).
 ### controller/ — what to launch and what follows
 | File | What it holds |
 |---|---|
-| `campaign_controller.py` | `StageController`: the round's AuCaM controller. `decide` (every poll), `on_complete` (a finished stage → next step), `_cancel_discarded` (CANCEL), `cancel_reason`, the per-design failure count (`_failure_limit_hit`), `_end` and its reasons. |
+| `campaign_controller.py` | `ModelController`: mixed and llm, where the cloud model decides (`_cancel_discarded`, the calls, the actions). |
+| `base.py` | `StageController`: what every mode shares, the round's AuCaM controller. `decide` (every poll), `on_complete` (a finished stage → next step), `cancel_reason`, the per-design failure count (`_failure_limit_hit`), `_end` and its reasons. |
 | `start_policy.py` | `LLMStartPolicy`: in mode `llm` the model picks which waiting launch starts (AuCaM's `refresh` / `select`). Other modes use AuCaM's own `FIFOSchedulingPolicy`. |
 | `mode_rules.py` | `ModeRules`: one column of `settings/modes.csv` (who decides what). |
 | `controller_llm.py`, `controller_prompts.py`, `controller_calls.py` | The cloud controller: snapshots, reply schemas, prompts, the calls. |
-| `failure_rules.py` | What code does after a failed stage (no model). |
+| `static_mode.py`, `rules_mode.py` | What those modes do after a failure and after a solve. `rules_action` is also used by mixed. |
 | `campaign_log.py` | The plain-language lines (`decisions.txt`, `events.txt`). |
 
 ### stages/ — one stage attempt
@@ -70,7 +71,7 @@ switch), `loading.py` (prompts and materials), `schemas.py` (every record, `RunS
 ## The life of a round
 
 1. `run_session` computes the round's limits (`round_share`) and calls `LiveCampaign.run_round`.
-2. `run_round` makes a `StageController` for the jobs, registers it (`exec_campaign.register_round`), builds the
+2. `run_round` makes the mode's controller for the jobs, registers it (`exec_campaign.register_round`), builds the
    `CampaignSpec` (`build_spec`) and runs `CampaignManager.run` on this thread.
 3. Every poll AuCaM calls `StageController.decide`: it hands back launch requests (the first design stages, the
    queued reruns, the model calls waiting in the broker) and decisions (CANCEL for a design the model cancelled).
