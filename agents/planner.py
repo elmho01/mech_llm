@@ -15,7 +15,6 @@ Two model calls with code between them:
 """
 import json
 import pathlib
-import re
 from dataclasses import dataclass
 from typing import Optional
 
@@ -42,8 +41,6 @@ CRITERIA_SYSTEM = loading.fill(loading.prompt("intake", "system"), materials=", 
 MAX_QUESTIONS = 4                                   # --active asks at most this many, in one go
 NOT_ASKED = ("keep_out", "support_dofs")            # no request states these, so the user is not asked
 QUESTIONS_SYSTEM = loading.fill(loading.prompt("intake", "questions"), most=MAX_QUESTIONS)
-MAX_FREE_QUESTIONS = MAX_QUESTIONS                  # free_questions (settings/modes.csv): the most asked, one by one
-QUESTIONS_NEXT_SYSTEM = loading.fill(loading.prompt("intake", "questions_next"), most=MAX_FREE_QUESTIONS)
 
 PLAN_SYSTEM = loading.fill(loading.prompt("planner", "system"), intent_max=LIMITS["intent"],
                            prompt_max=LIMITS["prompt"], setup_prompt_max=LIMITS["setup_prompt"])
@@ -71,17 +68,12 @@ class PlanReply(Strict):
 
 
 class Question(Strict):
-    field: str = ""          # the criterion the question is about; "" for a question about anything else (free_questions)
+    field: str               # the criterion the question is about
     question: str
 
 
 class QuestionsReply(Strict):
     questions: list[Question]
-
-
-class NextQuestion(Strict):
-    field: str = ""
-    question: str = ""       # empty: nothing more to ask
 
 
 class Unsupported(Exception):
@@ -297,53 +289,6 @@ def _reply_from(ask, prompt, on_eof):
         return on_eof
 
 
-def _next_question(criteria, exchanges, *, profile=None, seed=None):
-    """free_questions: the one question the model wants answered next, given the replies so far, or None when it has
-    nothing more to ask. A question keeps its field when it is about one of the criteria and has none otherwise."""
-    user = ["The user's request:", criteria.brief.request, "", "What was made of it:", describe(criteria)]
-    if exchanges:
-        user += ["", "Asked so far, with the replies:"]
-        for i, (q, r) in enumerate(exchanges, 1):
-            user += [f"{i}. {q}", f"   Reply: {r or '(accepted the assumed value)'}"]
-
-    def check(obj):
-        reply = NextQuestion.model_validate(obj)
-        text = " ".join(reply.question.split())
-        return Question(field=reply.field if reply.field in LABELS else "", question=text) if text else None
-
-    return _ask_model("intake", QUESTIONS_NEXT_SYSTEM, "\n".join(user), NextQuestion, check, profile=profile,
-                      seed=seed, temperature=0.2)
-
-
-def _ask_one_by_one(criteria, ask, *, saved=None, profile=None, seed=None):
-    """free_questions: the model asks one question, reads the reply, and asks the next or stops (at most
-    MAX_FREE_QUESTIONS). The field of the question being asked is written to <saved>.fields.json before each one
-    (run_tests.ipynb answers from it). Returns the answers for understand(), [] when nothing was asked."""
-    fields = pathlib.Path(saved).with_suffix(".fields.json") if saved else None
-    exchanges = []
-    for n in range(1, MAX_FREE_QUESTIONS + 1):
-        try:
-            nxt = _next_question(criteria, exchanges, profile=profile, seed=seed)
-        except PlannerError as e:                    # keep what was answered so far
-            runlog.write("question_failed", n=n, problem=str(e)[:300])
-            break
-        if nxt is None:
-            break
-        if fields:
-            fields.parent.mkdir(parents=True, exist_ok=True)
-            fields.write_text(json.dumps([nxt.field]))
-        reply = _reply_from(ask, f"\nQuestion {n} of at most {MAX_FREE_QUESTIONS}\n1. {nxt.question}\n\n"
-                                 "Your answer, blank to accept the assumed value, q to stop asking: ", None)
-        if reply is None or reply.lower() in ("q", "stop"):
-            break
-        exchanges.append((nxt.question, re.sub(r"^1\.\s+", "", reply)))
-    if not exchanges:
-        return []
-    lines = [f"{i}. {q}\n   Reply: {r or '(accepted the assumed value)'}" for i, (q, r) in enumerate(exchanges, 1)]
-    return ["Asked one at a time:\n" + "\n".join(lines) + "\n(Keep the assumed value for anything the replies do not "
-            "answer.)"]
-
-
 def with_answers(criteria, answers):
     """The criteria with the user's replies to --active added to the request text: what no criterion can hold still
     reaches the planner (every round and variant), the evolution agent and the picture reviewer."""
@@ -373,20 +318,15 @@ def questions_for(criteria, *, profile=None, seed=None):
                       temperature=0.2)
 
 
-def ask_assumed(criteria, ask=input, *, saved=None, profile=None, seed=None, free=False):
-    """Active mode: the most important questions, asked together and answered in one reply (free: the model asks
-    anything, one question at a time, _ask_one_by_one). Returns the answers for understand(); [] when everything is
-    accepted. saved: a JSON file. If it exists its answers are used and nothing
-    is asked; otherwise what is answered now is written there, and the field of each question, in order, goes to
-    <saved>.fields.json before asking (run_tests.ipynb answers from it)."""
+def ask_assumed(criteria, ask=input, *, saved=None, profile=None, seed=None):
+    """--active: the most important questions, asked together and answered in one reply. Returns the answers for
+    understand(), [] when everything is accepted.
+
+    saved: a JSON file. If it exists its answers are used and nothing is asked. Otherwise what is answered now is
+    written there, and the field of each question goes to <saved>.fields.json before asking, for a script that
+    answers."""
     if saved and pathlib.Path(saved).exists():
         return json.loads(pathlib.Path(saved).read_text())
-    if free:
-        answers = _ask_one_by_one(criteria, ask, saved=saved, profile=profile, seed=seed)
-        if answers and saved:
-            pathlib.Path(saved).parent.mkdir(parents=True, exist_ok=True)
-            pathlib.Path(saved).write_text(json.dumps(answers))
-        return answers
     questions = questions_for(criteria, profile=profile, seed=seed)
     if not questions:
         return []
@@ -407,16 +347,17 @@ def ask_assumed(criteria, ask=input, *, saved=None, profile=None, seed=None, fre
 
 
 def prepare(request, n=DEFAULT_DESIGNS, *, active=False, approve=True, ask=input, say=print,
-            profile=None, seed=None, answers_file=None, free=False):
+            profile=None, seed=None, answers_file=None):
     """Request to approved jobs: (Criteria, [JobSpec]), or None when the user aborts at approval.
 
-    active: ask about the assumed values that matter most (ask_assumed); free: ask anything. approve: show the plan and wait: Enter launches, "q" aborts, anything
-    else is a change, after which the criteria and designs are redone and shown again. Raises Unsupported when
-    the request needs a test that cannot be run, and PlannerError when the model gives no usable answer."""
+    active: ask about the assumed values that matter most (ask_assumed). approve: show the plan and wait: Enter
+    launches, "q" aborts, anything else is a change, after which the criteria and designs are redone and shown again.
+    Raises Unsupported when the request needs a test that cannot be run, and PlannerError when the model gives no
+    usable answer."""
     criteria = understand(request, profile=profile, seed=seed)
     answers = []
     if active:
-        answers = ask_assumed(criteria, ask, saved=answers_file, profile=profile, seed=seed, free=free)
+        answers = ask_assumed(criteria, ask, saved=answers_file, profile=profile, seed=seed)
         if answers:
             criteria = understand(request, answers, criteria, profile=profile, seed=seed)
             criteria = with_answers(criteria, answers)

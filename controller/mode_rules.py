@@ -29,7 +29,6 @@ CHOICES = {
     "rerun_temperature_step": ("none", "rule_reruns", "after_any_rerun"),
     "launch_scheduler": ("fifo", "llm"),
     "prompt": ("standard", "free"),
-    "model_sets_solver_threads": ("never", "after_operator_message", "always"),
     "cad_review": ("table", "llm", "off"),
 }
 ROUND_ENDS = ("llm", "budget_share")     # what the list round_end may hold
@@ -52,7 +51,6 @@ class ModeRules:
     no_answer_on_failure: str              # stop | rules: when the model gives no usable answer on a failure
     refine_near_limit: str                 # off | code | llm: who asks for a finer solve of a result near a limit
     rerun_temperature_step: str            # none | rule_reruns | after_any_rerun
-    operator_messages: bool                # typed lines go to the model
     planner_variants: bool                 # a fresh variant asks the planner for a new design
     # who runs the machine, and which limits apply
     launch_scheduler: str                  # fifo | llm: who says which queued launch starts
@@ -60,10 +58,8 @@ class ModeRules:
     caps: bool                             # rerun, token, refine and fix caps, and the GPU-slot rule for variants
     stop_repeats: bool                     # stop a repeated script or face choice; refuse an identical launch
     rerun_from_solve: bool                 # rerun may start from the solve
-    model_sets_solver_threads: str         # never | after_operator_message | always
     cad_review: str                        # table | llm | off: who sets cad_review_rounds (off: no picture review)
     round_end: tuple                       # what ends a round of a session ("llm", "budget_share"); empty: one round
-    free_questions: bool                   # --active: the model may ask any question, not only about assumed values
     setup_prepares: bool                   # setup checks the faces with a cloud model, meshes and writes the deck
     path: str = ""
 
@@ -138,8 +134,8 @@ def check(r):
     for key, allowed in CHOICES.items():
         if getattr(r, key) not in allowed:
             out.append(f"{key} is {getattr(r, key)!r}, not one of {allowed}")
-    for key in ("cloud_controller", "operator_messages", "planner_variants", "caps", "stop_repeats",
-                "rerun_from_solve", "free_questions", "setup_prepares"):
+    for key in ("cloud_controller", "planner_variants", "caps", "stop_repeats",
+                "rerun_from_solve", "setup_prepares"):
         if not isinstance(getattr(r, key), bool):
             out.append(f"{key} must be true or false")
     for pat in r.routine_failures_to_rules:
@@ -161,13 +157,13 @@ def check(r):
         if r.after_failure == "llm" or r.after_solve != "keep" or r.first_launch_settings != "table":
             out.append("without the cloud model (cloud_controller false), after_failure must be stop or rules, "
                        "after_solve keep and first_launch_settings table")
-        if r.operator_messages or r.planner_variants or r.routine_failures_to_rules:
-            out.append("operator_messages, planner_variants and routine_failures_to_rules need cloud_controller true")
+        if r.planner_variants or r.routine_failures_to_rules:
+            out.append("planner_variants and routine_failures_to_rules need cloud_controller true")
         if r.launch_scheduler == "llm" or r.prompt == "free":
             out.append("launch_scheduler llm and prompt free need cloud_controller true")
-        if not r.caps or r.rerun_from_solve or r.model_sets_solver_threads != "never":
-            out.append("without the cloud model, caps must be true, rerun_from_solve false and "
-                       "model_sets_solver_threads never (rules_action always applies the caps)")
+        if not r.caps or r.rerun_from_solve:
+            out.append("without the cloud model, caps must be true and rerun_from_solve false (rules_action always "
+                       "applies the caps)")
         if r.after_failure == "stop" and r.rerun_temperature_step != "none":
             out.append("after_failure stop makes no reruns: rerun_temperature_step must be none")
     if r.refine_near_limit == "llm" and not r.cloud_controller:
@@ -175,8 +171,6 @@ def check(r):
     if r.setup_prepares and not (r.cloud_controller and r.refine_near_limit in ("off", "llm")):
         out.append("setup_prepares needs cloud_controller true and refine_near_limit off or llm (code cannot pick "
                    "a finer fidelity: there are none)")
-    if r.free_questions and not r.cloud_controller:
-        out.append("free_questions needs cloud_controller true")
     if r.no_answer_on_failure == "rules" and not r.cloud_controller:
         out.append("no_answer_on_failure rules needs cloud_controller true")
     if (r.launch_scheduler == "llm") != (r.prompt == "free"):

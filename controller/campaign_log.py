@@ -1,11 +1,19 @@
-"""Plain-language lines for a campaign's logs, built from the rows the controller writes to decisions.jsonl.
+"""The logs of a campaign: what CampaignLog writes, and the plain-language lines it writes them in.
 
-  narrate(row)       the detailed lines for decisions.txt: what happened, who decided, what, and why
-  simple_lines(row)  the short status lines for events.txt: 'moved D1 to simulation', 'finished D1', ...
+    log = CampaignLog(workdir, mode)
+    log.event("queued D1 ...")       a short status line: events.txt, and the screen
+    log.say("...")                   a detailed line: decisions.txt
+    log.both("...")                  both
+    log.action(st, rec, action)      a decision of the rules or the code on a design
+    log.llm(...)                     a decision of the cloud model
 
-Pure functions: they read a row and return text, nothing else. live_view.py and run_flowchart.py parse the
-wording of the events.txt lines, so change those phrases together with the regular expressions there.
+Every decision is also a row of decisions.jsonl, and each call of the model has its full snapshot and reply in
+controller/NNN_<kind>.json. live_view.py and run_flowchart.py parse the wording of the events.txt lines, so change
+those phrases together with the regular expressions there.
 """
+import json
+import time
+
 
 
 def _what_happened(row):
@@ -26,8 +34,6 @@ def _action_text(a):
     extra = ""
     if over:
         extra = " with " + ", ".join(f"{k} {v}" for k, v in over.items())
-    if kind == "stop":
-        return "stop the campaign"
     if kind == "end_round":
         return "end this round"
     if kind == "keep":
@@ -47,8 +53,7 @@ def _action_text(a):
 
 
 def narrate(row):
-    """Plain-language lines for one decision row: what happened, who decided, what was decided and why.
-    Works for every mode, from the rows written by _log and _log_llm."""
+    """Plain-language lines for one decision row: what happened, who decided, what was decided and why."""
     lines = []
     act, decider = row.get("action") or {}, str(row.get("decider") or "")
     who = {"llm": "The LLM", "rules": "The rules", "code": "The code"}.get(decider, None)
@@ -66,8 +71,8 @@ def narrate(row):
         return lines
     seen = _what_happened(row)
     if row.get("after") is None:
-        seen = {"user": "You sent a message", "round": "Asked whether to end the round"}.get(
-            (row.get("controller") or {}).get("kind"), "A resource went idle")
+        seen = ("Asked whether to end the round" if (row.get("controller") or {}).get("kind") == "round" else
+                "A resource went idle")
     if decider.startswith("fallback"):
         reason = decider[len("fallback: "):].replace(" -> rules", "")
         who_line = f"The LLM could not decide ({reason})"
@@ -176,8 +181,6 @@ def simple_lines(row):
             lines.append(parts(f"re-running {xid} on simulation{extra}", pre))
         elif k == "cancel":
             lines.append(parts(f"dropped {xid}", pre))
-        elif k == "stop":
-            lines.append(parts("stopping the campaign", pre))
         elif k == "end_round":
             lines.append(parts("ending the round", pre))
     if not applied and (row.get("controller") or {}).get("kind") == "round":
@@ -193,8 +196,7 @@ def simple_lines(row):
 def _closed_by_code(row):
     """True when the model was asked about a design and code ended it, the reply having nothing for it."""
     return (str(row.get("decider")) == "llm" and bool(row.get("after"))
-            and (row.get("action") or {}).get("kind") in ("stop", "done")
-            and not any(a.get("action") == "stop" for a in row.get("applied") or []))     # the model's own stop
+            and (row.get("action") or {}).get("kind") in ("stop", "done"))
 
 
 def check_lines(design_id, rec):
@@ -228,3 +230,111 @@ def check_lines(design_id, rec):
         return [f"{head} {verdict}"] + mesh_line + [f"    {w}" for w in rec.warnings]
     out = [f"{head} {'passed' if rec.status == 'success' else f'failed ({rec.reason})'}"]
     return out + mesh_line + [f"    {w}" for w in rec.warnings]
+
+
+# ---------------- the log files ----------------
+def _primary_action(applied, action):
+    """The one action a decision row reports: the given one, else the first the model had applied."""
+    if action is not None:
+        return {"kind": action.kind, "stage": action.stage, "hint": action.hint is not None, "why": action.why}
+    if applied:
+        a = applied[0]
+        stage = a.get("from_stage") or {"refine": "solve", "launch_variant": "design"}.get(a.get("action"))
+        return {"kind": a.get("action", "none"), "stage": stage, "hint": bool(a.get("advice")), "why": a.get("why", "")}
+    return {"kind": "none", "stage": None, "hint": False, "why": ""}
+
+
+def _stats(st, rec):
+    return {"reruns": st.reruns, "launches": dict(st.launches), "local_tokens": st.local_tokens,
+            "seconds": rec.seconds, "fidelity": rec.fidelity, "signals": rec.signals,
+            "warnings": rec.warnings[:5], "spend": rec.spend.model_dump(), "error": (rec.error or "")[:300] or None}
+
+
+def _after(rec):
+    return {"stage": rec.stage, "status": rec.status, "reason": rec.reason, "launch_no": rec.launch_no}
+
+
+class CampaignLog:
+    def __init__(self, workdir, mode, echo=False):
+        self.workdir, self.mode, self.echo = workdir, mode, echo
+        self.t0 = time.time()
+        self.decisions = []
+
+    def _append(self, filename, text):
+        with open(self.workdir / filename, "a") as f:
+            f.write(text)
+
+    def _stamp(self):
+        return f"[{time.time() - self.t0:6.1f}s] "
+
+    # ---- lines ----
+    def event(self, lines):
+        """Short status lines (started, moved, finished, each with its reason): events.txt, and the screen with echo."""
+        stamp = self._stamp()
+        text = "".join(stamp + line + "\n" for line in ([lines] if isinstance(lines, str) else lines))
+        if text:
+            self._append("events.txt", text)
+            if self.echo:
+                print(text, end="", flush=True)
+
+    def say(self, lines):
+        """Detailed lines: decisions.txt. A line that starts with four spaces goes under the one above."""
+        stamp, text = self._stamp(), ""
+        for line in ([lines] if isinstance(lines, str) else lines):
+            text += (" " * len(stamp) + line.strip() if line.startswith("    ") else stamp + line) + "\n"
+        self._append("decisions.txt", text)
+
+    def both(self, text):
+        self.say(text)
+        self.event(text)
+
+    # ---- decisions ----
+    def record(self, row):
+        """Keep a decision row, in memory and in decisions.jsonl, without a line for it."""
+        row = {"ts": round(time.time(), 3), "mode": self.mode, **row}
+        self.decisions.append(row)
+        self._append("decisions.jsonl", json.dumps(row, default=str) + "\n")
+        return row
+
+    def _decision(self, row):
+        row = self.record(row)
+        self.say(narrate(row))
+        self.event(simple_lines(row))
+
+    def action(self, st, rec, action, decider=None):
+        """What the rules or the code decided after a stage."""
+        self._decision({"design_id": st.job.design_id, "after": _after(rec), "snapshot": _stats(st, rec),
+                        "action": _primary_action((), action), **({"decider": decider} if decider else {})})
+
+    def llm(self, st, rec, call, reply, err, decider, applied, rejected, action=None):
+        """What the cloud model decided (st, rec and call can each be None)."""
+        if call is not None:                      # what the model did, before the decision it led to
+            if reply is not None:
+                self.event(f"LLM: answered call {call['id']} in {reply.seconds:.1f}s "
+                           f"({reply.input_tokens} tokens in, {reply.output_tokens} out, ${reply.usd:.4f})")
+            else:
+                self.event(f"LLM: call {call['id']} gave no usable answer ({err})")
+        self._decision({
+            "design_id": st.job.design_id if st is not None else None,
+            "after": _after(rec) if rec is not None else None,
+            "snapshot": _stats(st, rec) if rec is not None else None,
+            "action": _primary_action(applied, action), "decider": decider,
+            "proposed": call["raw"] if call is not None else None, "applied": applied, "rejected": rejected,
+            "rules_would": call["rules_would"] if call is not None else None,
+            "controller": self._call_usage(call, reply, err) if call is not None else None, "error": err})
+
+    def _call_usage(self, call, reply, err):
+        """What a model call cost, and the file that holds its full snapshot and reply."""
+        folder = self.workdir / "controller"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{call['id']:03d}_{call['kind']}.json"
+        path.write_text(json.dumps({
+            "id": call["id"], "kind": call["kind"],
+            "design_id": call["st"].job.design_id if call["st"] is not None else "-",
+            "seconds": round(time.time() - call["t0"], 2), "snapshot": call["snapshot"],
+            "reply": reply.text if reply is not None else None, "error": err}, indent=1, default=str))
+        usage = {"call": call["id"], "kind": call["kind"], "file": str(path)}
+        if reply is not None:
+            usage.update(seconds=round(reply.seconds, 2), input_tokens=reply.input_tokens,
+                         output_tokens=reply.output_tokens, usd=round(reply.usd, 6))
+        return usage

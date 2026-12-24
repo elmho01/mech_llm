@@ -177,7 +177,7 @@ def review(criteria, outcomes, *, round_no, rounds, end_reason, notes=(), earlie
             "Designs of all rounds:", json.dumps([summary_row(o, criteria) for o in outcomes])]
     for title, items in (("Notes from the campaign controller:", notes),
                          ("Feedback given before earlier rounds:", earlier),
-                         ("Tips and messages from the user (follow them):", tips)):
+                         ("Tips from the user (follow them):", tips)):
         if items:
             user += ["", title] + [f"- {x}" for x in items]
     if draft is not None:

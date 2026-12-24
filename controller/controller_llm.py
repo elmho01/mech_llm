@@ -36,13 +36,12 @@ from core import scoring
 MAX_ACTIONS = P.MAX_ACTIONS
 MAX_ADVICE = P.MAX_ADVICE
 MAX_WHY = P.MAX_WHY
-MAX_MESSAGE = P.MAX_MESSAGE
 FIX_MAX_VIOLATION = 0.30        # a solved design that misses the limits by up to this much (summed, as a fraction) is
                                 # shown as a fix candidate; a starting value, not tuned
 FIDELITY_RANK = {"coarse": 0, "medium": 1, "fine": 2}
 NEAR_METRICS = ("displacement", "safety_factor")     # the limits refine_near_limit (settings/modes.csv) watches
 REFINE_MARGIN = 0.10                                  # when the value table has no rules.refine_margin
-INT_SETTINGS = ("design_attempts", "setup_attempts", "seed", "timeout_s", "solver_threads", "cad_review_rounds",
+INT_SETTINGS = ("design_attempts", "setup_attempts", "seed", "timeout_s", "cad_review_rounds",
                 "node_budget")
 UNITS = {"mass": "g", "displacement": "mm", "stiffness": "N/mm", "safety_factor": ""}
 
@@ -50,7 +49,7 @@ UNITS = {"mass": "g", "displacement": "mm", "stiffness": "N/mm", "safety_factor"
 DEFAULT_BOUNDS = {
     "design_attempts": [1, 2], "design_temperature": [0.0, 1.0],
     "setup_attempts": [1, 2], "setup_temperature": [0.0, 1.0],
-    "seed": [0, 2147483647], "timeout_s": [60, 600], "solver_threads": [1, 16],
+    "seed": [0, 2147483647], "timeout_s": [60, 600],
     "cad_review_rounds": [0, 3],     # offered to the model only when the mode says cad_review llm
 }
 DEFAULT_CONTROLLER = {
@@ -62,7 +61,7 @@ DEFAULT_CONTROLLER = {
 MOVED_TO_MODES = {"llm_control": "gone: --mode llm always has full control, --mode mixed is the capped one",
                   "mixed_routine": "gone: settings/modes.csv row routine_failures_to_rules"}
 DEFAULT_GOAL = {"feasible_designs": 3}
-DEFAULT_ROUNDS = {"max_rounds": 3, "design_failure_limit": 4, "cloud_reserve_usd": 0.005, "stop_grace_s": 60,
+DEFAULT_ROUNDS = {"max_rounds": 3, "design_failure_limit": 4, "cloud_reserve_usd": 0.005,
                   "round_check_every": 0}
 
 
@@ -94,13 +93,12 @@ class SettingsIn(BaseModel):
     seed: Optional[int] = None
     fidelity: Optional[Literal["coarse", "medium", "fine"]] = None
     timeout_s: Optional[int] = None
-    solver_threads: Optional[int] = None
     cad_review_rounds: Optional[int] = None
 
 
 class ActionIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["keep", "rerun", "refine", "launch_variant", "cancel", "stop", "end_round"]
+    action: Literal["keep", "rerun", "refine", "launch_variant", "cancel", "end_round"]
     design_id: Optional[str] = None       # keep, rerun, refine, cancel
     # mode must stay ahead of parent_id: the model fills the reply in this order, writes the mode first and, with
     # parent_id listed before it, never added the parent (every fix in the first real runs was rejected)
@@ -117,7 +115,6 @@ class ReplyIn(BaseModel):
     """The answer at a decision point. Sent as the response schema."""
     model_config = ConfigDict(extra="forbid")
     actions: list[ActionIn]
-    message: Optional[str] = None         # a short answer to an operator message, shown in the operator's terminal
 
 
 class DefaultsIn(BaseModel):
@@ -231,15 +228,6 @@ def parse_reply(text):
     return raw, None
 
 
-def reply_message(text):
-    """The model's short answer to the operator, or None."""
-    try:
-        m = _load_obj(text).get("message")
-    except ValueError:
-        return None
-    return m.strip()[:MAX_MESSAGE] if isinstance(m, str) and m.strip() else None
-
-
 def parse_start(text, bounds, prepared=False):
     """(defaults {stage: settings dict}, note). A stage whose settings do not validate is left out of the defaults
     and named in the note; unparsable text gives ({}, error)."""
@@ -299,8 +287,6 @@ def _reasons(a, view, variants_so_far=0):
     if view.get("ended"):
         return ["the campaign has ended"]
     out = []
-    if kind == "stop":
-        return [] if view["kind"] == "user" else ["stop is only allowed when the operator typed a message"]
     if kind == "end_round":
         return [] if view.get("end_round") else ["end_round is not available now"]
     if kind == "launch_variant":
@@ -311,7 +297,7 @@ def _reasons(a, view, variants_so_far=0):
             out.append(f"max_designs {caps['max_designs']} reached")
         if not view["budget_left"]:
             out.append("the compute budget cannot afford another launch")
-        if view["kind"] != "user" and not view.get("gpu_free", True) and capped:
+        if not view.get("gpu_free", True) and capped:
             out.append("no GPU slot is free: a new design would only wait in the queue")
         parent = designs.get(pid) if pid else None
         if mode == "from_parent":
@@ -464,8 +450,6 @@ def legal_actions(view):
     if parents:
         variants.append({"from_parent": parents})
     legal = {"designs": out, "launch_variant": variants}
-    if not _reasons({"action": "stop"}, view):
-        legal["stop"] = True
     if not _reasons({"action": "end_round"}, view):
         legal["end_round"] = True
     return legal
@@ -543,9 +527,9 @@ def fix_candidates(rows, limits, ranked, legal, n=3):
 
 
 def build_snapshot(*, kind, focus, rows, limits, priorities, goal_k, budget, resources, legal, bounds, brief,
-                   user=None, round_info=None):
+                   round_info=None):
     """The state at a decision point, as a plain dictionary (compact JSON is about 2,000 to 3,500 tokens).
-    kind: "failure", "solve", "idle", "user" or "round". user: the operator's messages so far, oldest first. focus: what the trigger is about (see StageController._focus)."""
+    kind: "failure", "solve", "idle" or "round". focus: what the trigger is about (see StageController._focus)."""
     ranked = scoring.rank(rows, limits, priorities)
     scores = []
     for d in ranked:
@@ -571,8 +555,6 @@ def build_snapshot(*, kind, focus, rows, limits, priorities, goal_k, budget, res
     fixes = fix_candidates(rows, limits, ranked, legal)
     if fixes:
         snap["fix_candidates"] = fixes
-    if user:
-        snap["operator_messages"] = user
     if round_info:
         snap["round"] = round_info
     return snap

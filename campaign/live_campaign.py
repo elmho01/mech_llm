@@ -14,8 +14,8 @@ round_share), and AuCaM enforces them for the round. Because each round is a new
 user approves between rounds holds from the next one with no special handling.
 
 What lives where:
-  LiveCampaign.run_round   builds a round's controller, scheduling policy and CampaignSpec, runs the campaign,
-                           gives stages that outlive it the grace period, and returns the CampaignRun
+  LiveCampaign.run_round   builds a round's controller, scheduling policy and CampaignSpec, runs the campaign, and
+                           returns the CampaignRun
   LiveCampaign.model_calls the plain model calls between rounds
   ledger.py                the books: every AuCaM result and every plain call, one row each
 """
@@ -37,14 +37,14 @@ from controller.start_policy import LLMStartPolicy
 from core import meter, runlog
 from core.value_table import load_table
 
-DRAIN_EXTRA_S = 30        # past the grace period, how long a stage thread may still take to leave
+THREADS_EXIT_S = 30        # how long the stage threads of an ended round may take to leave
 
 
-async def _drain(switch, grace_s):
-    """A round can end while stage threads still run: they get the grace period and are then stopped."""
+async def _wait_for_threads(switch):
+    """A round can end while stage threads still run: they are stopped, and given a moment to leave."""
     if switch.busy:
-        switch.arm("the round is over", grace_s)
-    deadline = time.time() + grace_s + DRAIN_EXTRA_S
+        switch.stop_now("the round is over")
+    deadline = time.time() + THREADS_EXIT_S
     while switch.busy and time.time() < deadline:
         await asyncio.sleep(0.5)
 
@@ -92,11 +92,14 @@ class LiveCampaign:
         return ledger.spending(self.book.rows())
 
     # ---- a round ----
-    def run_round(self, jobs, *, workdir, name, table=None, spending=None, echo=False, user_feed=None,
-                  variant_planner=None, round_info=None, first_hints=None, paused=None):
-        """One round over `jobs`, as its own AuCaM campaign; returns an exec_campaign.CampaignRun. The arguments are
-        exec_campaign.run_campaign_sync's. spending: this round's limits. round_info: campaign_controller.RoundInfo.
-        paused: the threading.Event that is set while the user has the session paused."""
+    def run_round(self, jobs, *, workdir, name, table=None, spending=None, echo=False, stop=None,
+                  variant_planner=None, round_info=None, first_hints=None):
+        """One round over `jobs` (schemas.JobSpec), as its own AuCaM campaign; returns an exec_campaign.CampaignRun.
+
+        table: a value table (None: the session's). spending: this round's limits. echo: print the event lines.
+        stop: the threading.Event that is set when the user types stop. variant_planner: (history, advice) -> PlanItem
+        for fresh variants (planner.variant_planner). round_info: campaign_controller.RoundInfo. first_hints: design_id
+        -> the hint of its first CAD launch."""
         table = load_table(self.table if table is None else table)
         round_no = round_info.number if round_info is not None else 1
         controller = StageController(jobs, mode=self.rules, table=table, workdir=workdir, name=name,
@@ -104,9 +107,9 @@ class LiveCampaign:
                                      round_info=round_info, first_hints=first_hints)
         table = controller.table            # with what the mode puts over it (value_table.for_mode)
         controller.costs.ledger = self.book
-        if paused is not None:
-            controller.paused = paused
-        self._listen(controller, user_feed)
+        if stop is not None:
+            controller.stop = stop
+            controller.log.event("type stop (or q) and press Enter to end the run")
         # live_view.py: where this round's session is, and the limits of the round
         (controller.workdir / "run.json").write_text(json.dumps(
             {"run_id": name, "session": str(self.workdir), "round": round_no, "spending": controller.costs.limits}))
@@ -119,14 +122,6 @@ class LiveCampaign:
             controller.shutdown()
         return self._result(controller, round_no, round_info is not None)
 
-    def _listen(self, controller, user_feed):
-        """The lines you type go to the controller."""
-        if user_feed is None:
-            return
-        controller.user_feed = user_feed
-        also = ", or any other message to the cloud model," if controller.rules.operator_messages else ""
-        controller._event(f"you can type stop (or q), pause or resume{also} at any time and press Enter")
-
     async def _campaign(self, controller, table, name, spending):
         """AuCaM's campaign of one round."""
         policy = LLMStartPolicy(controller) if self.rules.launch_scheduler == "llm" else FIFOSchedulingPolicy()
@@ -137,7 +132,7 @@ class LiveCampaign:
             with X.asyncflow_dir(self.workdir / "asyncflow"):
                 outcome = await CampaignManager(install_signal_handlers=False).run(spec)
             controller.broker.close("the round is over")      # no workflow will make another call
-            await _drain(controller.switch, table["rounds"]["stop_grace_s"])
+            await _wait_for_threads(controller.switch)
             return outcome
         except BaseException:                    # Ctrl+C or a crash: nothing is waited for
             controller.switch.stop_now("interrupted")
@@ -154,12 +149,12 @@ class LiveCampaign:
             controller.close_unfinished(exit_reason)
         end_reason = X._end_reason(controller, exit_reason, unfinished)
         shown = controller.costs.limits or ("cpu_hours", "gpu_hours", "usd")
-        controller._event(f"AuCaM: {'round' if is_round else 'campaign'} over ({end_reason}; spent "
+        controller.log.event(f"AuCaM: {'round' if is_round else 'campaign'} over ({end_reason}; spent "
                           f"{ {k: round(spent.get(k, 0), 4) for k in shown} })")
         designs = controller.designs
         return X.CampaignRun(outcome=self.outcome, results={d: s.result for d, s in designs.items()},
                              stages={d: list(s.records) for d, s in designs.items()},
-                             decisions=list(controller.decisions), controller=controller,
+                             decisions=list(controller.log.decisions), controller=controller,
                              dispositions={d: s.disposition for d, s in designs.items()},
                              remaining=controller.costs.remaining(spent), end_reason=end_reason,
                              fallbacks=controller.fallbacks)

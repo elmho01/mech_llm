@@ -91,15 +91,9 @@ The live view does the same from the browser (see "Watching and running from the
 | `--plan-only` | Plan the designs, save `plan.json`, and stop |
 | `--from-plan PATH` | Start from the criteria and designs of a saved `plan.json`, with no planner call |
 
-In `llm` and `mixed` you can type a message to the cloud model while the campaign runs and press Enter.
-
 ### Ending a campaign or round
 
-Type `stop` (or `q`) and press Enter while a campaign runs, in any mode, or at the plan and design prompts between rounds, to end the run. A campaign or round also ends on the goal, the failure limit, a used-up budget or the model's decision. AuCaM itself ends a campaign whose spending passes a limit, with the same 60 s for what is running. In each case nothing new starts. When the goal is met, stages still running are stopped at once. Otherwise they get 60 s (`value_table.json` `rounds.stop_grace_s`), and one that finishes in that time is kept; the others are then stopped, simulations included. Stopping kills their processes and cuts off their local model calls. A cloud call already sent is left to answer. Ctrl+C stops everything at once.
-
-Type `pause` (or press Pause in the live view) to hold the campaign: stages already running finish, their follow-ups are queued, and nothing new starts until you type `resume`. It applies to later rounds too. A failure that lands while paused is still decided, which can cost a model call; the scheduling model is not asked while paused.
-
-Type `discard design <id>` (any mode) to drop one design: the stage it is running is stopped at once, its process is killed and its result is thrown away.
+Type `stop` (or `q`) and press Enter while a campaign runs, in any mode, or at the plan and design prompts between rounds, to end the run. A campaign or round also ends on the goal, the failure limit, a used-up budget or the model's decision. In each case nothing new starts, and what is still running is stopped at once and not kept, simulations included: its processes are killed and its local model calls are cut off. A cloud call already sent is left to answer. Ctrl+C stops everything at once.
 
 The live view's last tile of each design says who ended it (LLM, rules, code, you or AuCaM) and why; the run folder has the same in `<design>/ended.json`.
 
@@ -128,7 +122,7 @@ The modes are the columns of `settings/modes.csv`, and each row is one rule: who
 
 ### What a run writes
 
-`runs/campaigns/<timestamp>/` holds `session.json` (each round's end reason, designs, your messages, the agent's feedback and the changes) and one folder `round_N/` per round, each with the files below. A single campaign (`static`, or `--rounds 1`) writes them straight into `<timestamp>/`.
+`runs/campaigns/<timestamp>/` holds `session.json` (each round's end reason, designs, your tips, the agent's feedback and the changes) and one folder `round_N/` per round, each with the files below. A single campaign (`static`, or `--rounds 1`) writes them straight into `<timestamp>/`.
 
 | File | Content |
 |---|---|
@@ -158,7 +152,7 @@ python -m ui.run_flowchart [RUN_FOLDER]   # redraw the flowchart of a finished r
 python -m stages.pictures RUN_FOLDER         # pictures of parts, supports and loads
 ```
 
-One box at the top holds the campaign: its status, the budget bars, the "New campaign" form, its console, the question it is waiting on and what you send it (answers, messages, stop). Below it are the board and the pictures. The ledger is not shown: it is in the run folder (`ledger.csv`) and printed in the terminal. It works next to the terminal: a campaign started in a terminal can be watched and answered from the page. Start `live_view.py` from the repository root, in the campaign's environment (with `ANTHROPIC_API_KEY` set), if you want to launch from it. A campaign it starts goes on if the page or `live_view.py` is closed, and waits at a question until you answer it there.
+One box at the top holds the campaign: its status, the budget bars, the "New campaign" form, its console, the question it is waiting on and what you send it (answers, stop). Below it are the board and the pictures. The ledger is not shown: it is in the run folder (`ledger.csv`) and printed in the terminal. It works next to the terminal: a campaign started in a terminal can be watched and answered from the page. Start `live_view.py` from the repository root, in the campaign's environment (with `ANTHROPIC_API_KEY` set), if you want to launch from it. A campaign it starts goes on if the page or `live_view.py` is closed, and waits at a question until you answer it there.
 
 Launching and sending work only on the default address (this machine). With `--host 0.0.0.0` other machines can watch but not act; to act from another machine, forward the port over SSH (`ssh -L 8765:localhost:8765 you@machine`).
 

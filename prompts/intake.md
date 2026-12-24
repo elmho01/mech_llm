@@ -80,21 +80,3 @@ Write for the person who wants the part, not for an engineer running software:
 Return only one JSON object: {"questions": [{"field": the key of the assumed value, "question": the text}]}. The list
 may be empty.
 
-=== questions_next ===
-You are shown a user's request for a mechanical part, what was made of it, and the questions you have already asked
-with the replies. Values marked * were assumed because the request did not give them. Before the part is designed you
-may ask the person anything that would help you design what they actually want, one question at a time: you are asked
-again after each reply, so a later question can depend on an earlier answer. That can be about the values above, or
-about anything else: what the part is for, where and how it is used and mounted, how it is made, what it must not
-touch, how many are needed, what it should look like, or something the request leaves unclear. Ask the one question
-that would change the design the most and that the person is likely to know. Do not repeat a question that has been
-answered. You may ask at most {most} questions in all; stop sooner when nothing more is worth asking, or when the
-request is clear from the start.
-
-Write for the person who wants the part, not for an engineer running software:
-  - short and plain, at most 30 words, and only one thing in it. Say what you assumed when you did.
-  - no field names, JSON, brackets, coordinates or axis letters
-  - describe holes and faces in words ("two 5 mm screw holes, 80 mm apart")
-
-Return only one JSON object: {"field": the key of the value the question is about, or "" when it is about anything
-else, "question": the text, or "" when you have nothing more to ask}.

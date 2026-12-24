@@ -37,7 +37,6 @@ class Switch:
         self.parent = parent
         self._lock = threading.Lock()
         self._stoppers = {}          # key -> function that ends one piece of running work
-        self._timer = None
         self.busy = 0                # stage threads still running
         self.why = None
         self.fired = False
@@ -58,25 +57,11 @@ class Switch:
             with self.parent._lock:
                 self.parent._stoppers.pop(self, None)
 
-    def arm(self, why, grace_s):
-        """Stop everything in grace_s seconds. The first call counts."""
-        with self._lock:
-            if self.why is not None:
-                return
-            self.why = why
-            if grace_s > 0:
-                self._timer = threading.Timer(grace_s, self.stop_now)
-                self._timer.daemon = True
-                self._timer.start()
-                return
-        self.stop_now()
-
     def stop_now(self, why=None):
+        """Stop everything started under this switch. The first reason given counts."""
         with self._lock:
             self.why = self.why or why or "stopped"
             self.fired = True
-            if self._timer is not None:
-                self._timer.cancel()
             stoppers = list(self._stoppers.values())
         for stop in stoppers:
             _quietly(stop)

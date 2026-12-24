@@ -3,7 +3,7 @@ prompts/scheduler.md (what the Builder is told on a controller's behalf: prompts
 it and joins it.
 
   system_prompt(free)   the system prompt of every controller decision (the first launch, a failure, a solve, an idle
-                        resource, an operator message). free=True when the mode says prompt "free" (--mode
+                        resource). free=True when the mode says prompt "free" (--mode
                         llm), where the model also starts the launches.
   SCHEDULE_PROMPT       the system prompt of the separate scheduling call (launch_scheduler "llm" only)
   START_REPLY_HINT      the reply instruction inside the first-launch snapshot
@@ -18,10 +18,9 @@ from core import loading
 MAX_ACTIONS = 4
 MAX_WHY = 200               # characters
 MAX_ADVICE = 400
-MAX_MESSAGE = 400           # the reply to an operator message
 
 _TABLE = json.loads((pathlib.Path(__file__).parent.parent / "settings" / "value_table.json").read_text())
-_NUMBERS = {"max_actions": MAX_ACTIONS, "max_why": MAX_WHY, "max_advice": MAX_ADVICE, "max_message": MAX_MESSAGE,
+_NUMBERS = {"max_actions": MAX_ACTIONS, "max_why": MAX_WHY, "max_advice": MAX_ADVICE,
             "fix_cap": _TABLE["controller"]["fix_cap"],
             "refine_margin_pct": round(100 * _TABLE["rules"].get("refine_margin", 0.10)),
             "cad_review_rounds": _TABLE["settings"]["cad_review_rounds"]}
@@ -52,9 +51,6 @@ RUN_GOAL = _c("run_goal")
 RUN_DECISION_POINTS = _c("run_decision_points")
 RUN_RANKING = _c("run_ranking")
 
-# ---------------- the system prompt: operator messages ----------------
-OPERATOR_MESSAGES = _c("operator_messages")
-
 # ---------------- the system prompt: the reply and the actions ----------------
 REPLY_FORMAT = _c("reply_format")
 ACTION_KEEP = _c("action_keep")
@@ -65,7 +61,6 @@ FROM_STAGES_FREE = _c("from_stages_free")
 ACTION_REFINE = _c("action_refine")
 ACTION_VARIANT = _c("action_variant")
 ACTION_CANCEL = _c("action_cancel")
-ACTION_STOP = _c("action_stop")
 
 # only in a mode whose round_end has "llm", while rounds are on
 ACTION_END_ROUND = _c("action_end_round")
@@ -129,9 +124,8 @@ def system_prompt(free=False, end_round=False, cad_review=False, refine_near_lim
         ROLE,
         "\n".join([HEAD_RUNS, runs, RUN_GOAL, RUN_DECISION_POINTS,
                    RUN_RANKING_PREPARED if prepared else RUN_RANKING]),
-        OPERATOR_MESSAGES,
         "\n".join([REPLY_FORMAT, ACTION_KEEP, rerun, ACTION_REFINE_PREPARED if prepared else ACTION_REFINE,
-                   ACTION_VARIANT, ACTION_CANCEL, ACTION_STOP,
+                   ACTION_VARIANT, ACTION_CANCEL,
                    *([ACTION_END_ROUND] if end_round else []),
                    variant_rule, PREFER_FIX_RULE_FREE if free else PREFER_FIX_RULE,
                    FAILED_RESOLVE_RULE_PREPARED if prepared else FAILED_RESOLVE_RULE,

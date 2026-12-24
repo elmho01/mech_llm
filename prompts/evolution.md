@@ -23,4 +23,4 @@ Return only one JSON object:
   change          what to change in that script, at most {change_max} characters, or null
 
 === revise_plan ===
-The plan you just gave, which the user read before writing the newest of their messages above. Return the complete plan again, revised as that message asks. Keep what it does not touch:
+The plan you just gave, which the user read before writing the newest of their tips above. Return the complete plan again, revised as that tip asks. Keep what it does not touch:

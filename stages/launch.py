@@ -253,8 +253,8 @@ class Launch:
                            result=cancelled_result(self.job, stage, why, design_rec), **extra)
 
     def stopped(self, design_rec=None, why=None, **extra):
-        """The record of a launch cut off while it ran: the campaign ended and the grace period ran out, AuCaM
-        cancelled the launch, or one of its model calls could not be made (`why`)."""
+        """The record of a launch cut off while it ran: the campaign ended, AuCaM cancelled the
+        launch, or one of its model calls could not be made (`why`)."""
         stage = RESULT_STAGE[self.stage]
         why = f"stopped during {stage}: {why or 'the campaign had ended'}"
         result = cancelled_result(self.job, stage, why, design_rec).model_copy(update={"error": why})

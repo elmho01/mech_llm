@@ -39,20 +39,21 @@ from campaign import ledger
 from agents import planner
 from core import runlog
 from campaign.budget import NEAR_LIMIT
-from controller.campaign_controller import STOP_WORDS, RoundInfo
+from controller.campaign_controller import RoundInfo
+
+STOP_WORDS = ("stop", "q")
 
 # round end reasons after which another round may follow; "compute_exhausted" too, when the round had only a share
 NEXT_ROUND_AFTER = ("llm_end_round", "no_further_work", "all_finished")
 
 
 class Keyboard:
-    """The one reader of what you type. Lines come from the terminal and, with a session folder, from the live view
-    (<folder>/inbox.jsonl, one {"text": ...} per line); the question waiting for an answer is in
-    <folder>/prompt.json, which the live view shows. The rounds read operator messages from the same queue, and the
-    questions between rounds are answered from it, so no old reader can swallow an answer.
+    """The one reader of what you type: answers to the questions between rounds, and "stop" (or "q") at any time.
 
-    "pause" and "resume" are not queued and answer no question: they set and clear `paused`, which the running round
-    and every later one reads. <folder>/paused is there while it is set (the live view reads it)."""
+    Lines come from the terminal and, with a session folder, from the live view (<folder>/inbox.jsonl, one
+    {"text": ...} per line). The question waiting for an answer is in <folder>/prompt.json, which the live view shows.
+    `stop` is an Event that is set for good once stop was typed: the running round ends at once, and every later
+    question is answered "q"."""
 
     def __init__(self, folder=None, from_view=False):
         self.folder = pathlib.Path(folder) if folder else None
@@ -60,36 +61,13 @@ class Keyboard:
         self.lines = queue.Queue()
         self.threads = None
         self.closed = False                  # the terminal's input is closed
-        self.stopped = False                 # "stop" or "q" was typed or sent at some point
-        self.paused = threading.Event()
-        self._mark_paused(False)             # a file left by an earlier run in this folder
-
-    def _mark_paused(self, paused):
-        if paused:
-            self.paused.set()
-        else:
-            self.paused.clear()
-        if self.folder is None:
-            return
-        try:
-            if paused:
-                (self.folder / "paused").write_text("")
-            else:
-                (self.folder / "paused").unlink(missing_ok=True)
-        except OSError:
-            pass
+        self.stop = threading.Event()
 
     def _put(self, line):
         line = line.strip()
         runlog.write("typed", text=line)
-        if line.lower() in ("pause", "resume"):
-            paused = line.lower() == "pause"
-            self._mark_paused(paused)
-            print("paused: no new stage starts until you type resume" if paused else "resumed", flush=True)
-            return
         if line.lower() in STOP_WORDS:
-            self.stopped = True
-            self._mark_paused(False)
+            self.stop.set()
         self.lines.put(line)
 
     def _read_terminal(self):
@@ -153,10 +131,9 @@ class Keyboard:
             path.write_text(json.dumps({"question": question.strip(), "asked": time.time()}))
 
     def ask(self, prompt):
-        """The next line typed or sent. Raises EOFError when nothing can answer. After "stop" every later question is
-        answered "q", also when the stop line itself was taken off the queue by drain()."""
+        """The next line typed or sent. Raises EOFError when nothing can answer. After stop the answer is always "q"."""
         self.feed()
-        if self.stopped:
+        if self.stop.is_set():
             print(prompt + "q (stopped)", flush=True)
             runlog.write("answer", question=prompt.strip(), answer="q", by="code: stopped earlier")
             return "q"
@@ -349,7 +326,7 @@ def run_session(criteria, jobs, *, campaign, rules, table, workdir, name, spendi
     multi = rounds > 1
     keyboard = keyboard or Keyboard()
     interactive = sys.stdin.isatty() if interactive is None else interactive
-    keyboard.feed()                     # from here on every line typed goes through one queue
+    keyboard.feed()
     n, cfg, goal = len(jobs), table["rounds"], table["goal"]["feasible_designs"]
     request = criteria.brief.request
     session = Session(criteria=criteria)
@@ -371,7 +348,7 @@ def run_session(criteria, jobs, *, campaign, rules, table, workdir, name, spendi
 
     k = 1
     while True:
-        if keyboard.stopped:
+        if keyboard.stop.is_set():
             session.end_reason = "stopped_by_user"
             break
         if budget_used_up(spending, spent_on(spending or {}, campaign)):    # the plan or an earlier round took it
@@ -390,8 +367,7 @@ def run_session(criteria, jobs, *, campaign, rules, table, workdir, name, spendi
             print(f"\n=== round {k} of at most {rounds} ===" + (f"  budget {share}" if share else ""))
         run = campaign.run_round(
             jobs, workdir=folder, table=this_table, name=run_id, spending=share, echo=echo,
-            user_feed=keyboard.feed(),                   # "stop" works in every mode
-            paused=keyboard.paused,                      # and so does "pause"
+            stop=keyboard.stop,
             variant_planner=planner.variant_planner(session.criteria, profile=profile, feedback=feedback)
             if rules.planner_variants else None,
             round_info=RoundInfo(k, rounds, feedback or "") if multi else None,
@@ -422,13 +398,10 @@ def run_session(criteria, jobs, *, campaign, rules, table, workdir, name, spendi
             break
 
         # ---- between rounds ----
-        messages = [note["text"] for note in run.controller.user_notes]
-        if interactive:
-            messages += keyboard.drain()     # typed during the round and not read by the campaign
-            if any(x.lower() in STOP_WORDS for x in messages):
-                session.end_reason = "stopped_by_user"
-                break
-        tips += messages
+        if keyboard.stop.is_set():
+            session.end_reason = "stopped_by_user"
+            break
+        messages = []                               # what the user typed about this plan
         stopped, draft = False, None
         while True:                                 # again for each piece of feedback on the plan
             with campaign.model_calls("evolution", k + 1):

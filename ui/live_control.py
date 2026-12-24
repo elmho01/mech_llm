@@ -8,7 +8,6 @@ terminal and one started here:
     <run>/console.txt            everything the campaign prints
     <run>/prompt.json            the question waiting for an answer, if any (session.Keyboard)
     <run>/inbox.jsonl            what was typed here; the campaign reads it like a line typed in its terminal
-    <run>/paused                 there while the campaign is paused (session.Keyboard)
     <run>/ledger.csv, budget.json, session.json
 
 A campaign started here is a process of its own: it goes on when live_view.py is closed.
@@ -138,7 +137,6 @@ class Control:
         return {"session": str(session), "running": running, "console": without_ledger(console),
                 "prompt": (prompt or {}).get("question"), "asked": (prompt or {}).get("asked"),
                 "budget": self._budget(session, rows),
-                "paused": running and (session / "paused").exists(),
                 "session_end": (_json(session / "session.json") or {}).get("end_reason") or None}
 
     def _budget(self, session, rows):

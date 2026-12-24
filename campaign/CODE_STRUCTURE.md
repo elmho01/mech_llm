@@ -22,7 +22,7 @@ run_campaign.py  ──►  session.run_session            the rounds of one req
 ```
 
 AuCaM does: start workflows when what they claim is free, charge them (claimed cores/GPUs × run time, plus what
-they report), enforce each launch's limit and the round's limits, send CANCEL / PAUSE / RESUME, cancel a silent
+they report), enforce each launch's limit and the round's limits, send CANCEL, cancel a silent
 workflow (`stale_timeout_s`), end the campaign when the limit is spent.
 
 The code here does only what AuCaM has no object for: choosing what to launch (the controller), the model calls'
@@ -35,7 +35,7 @@ waiting threads (the broker), the stage functions, and the books (the ledger).
 |---|---|
 | `session.py` | `run_session`: the rounds, the questions between rounds (evolution agent, plan, approvals), `Keyboard` (the one reader of what you type), the budget helpers (`round_share`, `budget_used_up`, `next_step`). |
 | `live_campaign.py` | `LiveCampaign`: `run_round` builds a round's controller, policy and spec and runs the campaign; `model_calls` is the plain-call context for between rounds; `spent()` reads the ledger. |
-| `exec_campaign.py` | The workflows: `_run_stage`, `_run_call`, the shared `_watch` loop (heartbeat, pause, cancel); `build_spec` (the `CampaignSpec`); `register_round`; `CampaignRun`; `run_campaign_sync` (one round, no session). |
+| `exec_campaign.py` | The workflows: `_run_stage`, `_run_call`, the shared `_watch` loop (the heartbeat); `build_spec` (the `CampaignSpec`); `register_round`; `CampaignRun`. |
 | `flow_bridge.py` | `FlowBridge.run`: a stage's subprocess as an AsyncFlow task of its workflow, so cancelling the stage kills the process tree. |
 | `calls.py` | Model calls inside a round: `Broker` (the waiting threads), `Request` (what a call workflow runs), `through` / `run_in` (route a thread's calls through the broker). |
 | `ledger.py` | The books: `Ledger.file` (an AuCaM result), `Ledger.book` (plain calls), `spending(rows)`; `ledger.csv`, `budget.json`. |
@@ -44,7 +44,7 @@ waiting threads (the broker), the stage functions, and the books (the ledger).
 ### controller/ — what to launch and what follows
 | File | What it holds |
 |---|---|
-| `campaign_controller.py` | `StageController`: the round's AuCaM controller. `decide` (every poll), `on_complete` (a finished stage → next step), `_stage_signals` (CANCEL, PAUSE, RESUME), `cancel_reason`, the per-design failure count (`_failure_limit_hit`), `_end` and its reasons. |
+| `campaign_controller.py` | `StageController`: the round's AuCaM controller. `decide` (every poll), `on_complete` (a finished stage → next step), `_cancel_discarded` (CANCEL), `cancel_reason`, the per-design failure count (`_failure_limit_hit`), `_end` and its reasons. |
 | `start_policy.py` | `LLMStartPolicy`: in mode `llm` the model picks which waiting launch starts (AuCaM's `refresh` / `select`). Other modes use AuCaM's own `FIFOSchedulingPolicy`. |
 | `mode_rules.py` | `ModeRules`: one column of `settings/modes.csv` (who decides what). |
 | `controller_llm.py`, `controller_prompts.py`, `controller_calls.py` | The cloud controller: snapshots, reply schemas, prompts, the calls. |
@@ -73,7 +73,7 @@ switch), `loading.py` (prompts and materials), `schemas.py` (every record, `RunS
 2. `run_round` makes a `StageController` for the jobs, registers it (`exec_campaign.register_round`), builds the
    `CampaignSpec` (`build_spec`) and runs `CampaignManager.run` on this thread.
 3. Every poll AuCaM calls `StageController.decide`: it hands back launch requests (the first design stages, the
-   queued reruns, the model calls waiting in the broker) and decisions (CANCEL for a discarded design, PAUSE/RESUME).
+   queued reruns, the model calls waiting in the broker) and decisions (CANCEL for a design the model cancelled).
 4. AuCaM starts a launch when what it claims is free (design and setup: 1 CPU and 1 GPU, a setup that only meshes
    again no GPU; solve: its threads) and
    runs the workflow block (`design_block` …) → `_run_stage`, which runs the stage function on a thread and
@@ -83,7 +83,7 @@ switch), `loading.py` (prompts and materials), `schemas.py` (every record, `RunS
 6. When a workflow ends, AuCaM calls `on_complete`: the result is filed in the ledger (`Ledger.file`), the stage
    record is read, and `_advance` decides the next launch, or ends the design.
 7. The campaign ends when every design is finished, the goal is met, the round's budget is spent, the model ends the
-   round, or you stop. Stages still running get `rounds.stop_grace_s` seconds (`LiveCampaign._campaign` → `_drain`).
+   round, or you stop. Stages still running are stopped at once (`StageController._end`).
 8. `_result` fills the `CampaignRun` from the ledger and the controller; `run_session` goes on to the next round.
 
 ## Where a setting lives
@@ -105,7 +105,7 @@ Every round reads these again when it starts, so a change you approve between ro
 | `StageController` (what follows a stage) | The decision logic is the project. AuCaM's controller is the place it plugs in. |
 | `Broker` and `calls.py` | A stage's own thread waits for a model call. AuCaM has no "call from inside a workflow". |
 | Stage functions and `launch.py` | The work itself. |
-| `FlowBridge` | The stage code is plain threads; the bridge hands each subprocess to AsyncFlow, so AuCaM's cancel and the grace period work on it. |
+| `FlowBridge` | The stage code is plain threads; the bridge hands each subprocess to AsyncFlow, so AuCaM's cancel works on it. |
 | `LLMStartPolicy` | The scheduling by a model; AuCaM's policy is the hook. |
 | `Ledger` | AuCaM reports per workflow; the ledger puts a stage and its model calls on one row, and holds the plain calls. |
 | `session.py` | The rounds, the user's questions between them and the evolution agent. |

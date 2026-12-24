@@ -1,5 +1,5 @@
 """Live view of a campaign in the browser, and a second way to run one next to the terminal: start a campaign,
-answer its questions, send it messages, stop it, and watch it: one row per design, one tile per step, new tiles
+answer its questions, stop it, and watch it: one row per design, one tile per step, new tiles
 added on the right.
 
     python -m ui.live_view                       follow the newest run under runs/ (start it before or during a run)
@@ -645,12 +645,11 @@ PAGE = """<!doctype html>
  <pre id="console"></pre>
  <div id="question"></div>
  <div class="form">
-  <input id="say" placeholder="Answer the question, or send the campaign a message">
+  <input id="say" placeholder="Answer the question">
   <button class="btn main" id="send">Send</button>
   <button class="btn" id="enter">Accept (Enter)</button>
   <button class="btn" id="yesbtn">y</button>
   <button class="btn" id="nobtn">n</button>
-  <button class="btn" id="pause">Pause</button>
   <button class="btn stop" id="stop">Stop campaign</button>
  </div>
  <div class="muted" id="sendnote" style="margin-top:4px"></div>
@@ -679,8 +678,7 @@ function header(){
   const h = $("head"); h.replaceChildren();
   if(!state.run){ h.append(el("div", "muted", state.message)); return; }
   const L = state.limits;
-  const held = state.ui && state.ui.paused;      // no new stage starts until resume
-  let line = state.status.toUpperCase() + (held ? " (PAUSED)" : "") + " | " + state.clock + " s | "
+  let line = state.status.toUpperCase() + " | " + state.clock + " s | "
            + state.rows.length + " designs | " + state.meets + " meeting every limit";
   if(state.busy.length) line += " | LLM thinking about " + state.busy.join(", ");
   h.append(el("div", "", line));
@@ -758,8 +756,7 @@ function talk(){
   if(U.asked !== askedAt){ askedAt = U.asked; $("sendnote").textContent = ""; }
   $("alive").textContent = U.running ? "running" : U.session_end ? "over (" + U.session_end + ")" : "not running";
   const canDo = U.running && !state.readonly;
-  for(const id of ["say", "send", "pause", "stop"]) $(id).disabled = !canDo;
-  $("pause").textContent = U.paused ? "Resume" : "Pause";
+  for(const id of ["say", "send", "stop"]) $(id).disabled = !canDo;
   for(const id of ["enter", "yesbtn", "nobtn"]) $(id).disabled = !canDo || !U.prompt;
   $("go").disabled = !!U.running || !!state.readonly;
   if(state.readonly) $("launchnote").textContent = "Read-only: the live view is not on this machine's own address.";
@@ -781,8 +778,7 @@ $("say").onkeydown = e => { if(e.key === "Enter" && ($("say").value.trim() || (s
 $("enter").onclick = () => send("");
 $("yesbtn").onclick = () => send("y");
 $("nobtn").onclick = () => send("n");
-$("pause").onclick = () => send((state.ui || {}).paused ? "resume" : "pause");
-$("stop").onclick = () => { if(confirm("Stop the campaign? Running stages get a moment to finish.")) send("stop"); };
+$("stop").onclick = () => { if(confirm("Stop the campaign? Running stages are stopped at once.")) send("stop"); };
 $("go").onclick = async () => {
   const body = {};
   for(const id of ["request", "mode", "n", "rounds", "goal", "profile", "spending"]) body[id] = $(id).value;

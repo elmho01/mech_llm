@@ -5,8 +5,8 @@ FlowBridge.run, which makes it an AsyncFlow executable task and waits for it. As
 own code used to do by hand: it starts the process in its own process group, and when the task is cancelled it
 stops the whole group (SIGTERM, then SIGKILL after its term_grace, 5 s).
 
-What cancels a task: the stage's Switch (processes.py: the grace period of a round end or of AuCaM's cancel is over,
-or the design was discarded) and the call's own time limit. A cancelled call raises
+What cancels a task: the stage's Switch (processes.py: the round ended, or AuCaM cancelled the launch) and the call's own
+time limit. A cancelled call raises
 concurrent.futures.CancelledError on the thread (processes.run_process turns it into processes.Stopped).
 
 The command's output goes to files, not to the task: a process that writes a lot cannot block on a pipe, and nothing

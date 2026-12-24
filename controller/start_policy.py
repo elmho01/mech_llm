@@ -72,8 +72,6 @@ class LLMStartPolicy(FIFOSchedulingPolicy):
 
     # ---- AuCaM asks which waiting launches start ----
     def select(self, candidates, ctx):
-        if self.c.holding():                 # paused: nothing starts until you resume
-            return []
         waiting = {launch_key(r): r for r in candidates}
         self.approved |= {k for k, r in waiting.items() if self.c.cancel_reason(r.context["design_id"])}
         if self.settled and waiting and not self.approved.intersection(waiting) and not self._running(ctx):
@@ -102,8 +100,8 @@ class LLMStartPolicy(FIFOSchedulingPolicy):
     def _worth_asking(self, waiting, ctx):
         """Ask when something could start (a model place is free, or a solve waits) and the picture changed or
         RECHECK_S passed. Never without budget for the call."""
-        if self.c.holding() or not self.c.costs.has_room():
-            return False                   # paused, or no budget for the call (the stuck rule in select() takes over)
+        if not self.c.costs.has_room():
+            return False                   # the stuck rule in select() takes over
         if self._model_slots(ctx) <= 0 and not any(r.workflow_type == "solve" for r in waiting.values()):
             return False
         state = (frozenset(waiting), tuple(ctx.running_by_type.get(s, 0) for s in STAGES))
@@ -174,4 +172,4 @@ class LLMStartPolicy(FIFOSchedulingPolicy):
             f.write(json.dumps({"ts": round(time.time(), 3), "start": start, "why": why, "error": error,
                                 "snapshot": snap}, default=str) + "\n")
         what = "start " + ", ".join(start) if start else "wait"
-        self.c._event(f"LLM: {what} ({why})" if error is None else f"no scheduling answer ({error}): {what}")
+        self.c.log.event(f"LLM: {what} ({why})" if error is None else f"no scheduling answer ({error}): {what}")

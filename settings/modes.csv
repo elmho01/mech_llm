@@ -8,7 +8,6 @@ after_solve,keep,keep,llm,llm,keep | llm. What follows a successful solve
 refine_near_limit,off,code,code,llm,"off | code | llm. Who asks for a finer solve when deflection or safety factor is within rules.refine_margin (10%) of its limit, either side, and no other limit is missed"
 no_answer_on_failure,stop,stop,rules,stop,stop | rules. When the model gives no usable answer on a failure
 rerun_temperature_step,none,after_any_rerun,rule_reruns,none,none | rule_reruns | after_any_rerun. When a rerun gets a higher temperature
-operator_messages,false,false,true,true,true/false. Lines you type go to the model
 planner_variants,false,false,true,true,true/false. A fresh variant asks the planner for a new design
 launch_scheduler,fifo,fifo,fifo,llm,fifo | llm. Who decides which queued launch starts
 prompt,standard,standard,standard,free,standard | free. Which controller system prompt is used
@@ -16,7 +15,5 @@ caps,true,true,true,false,"true/false. Rerun, refine and fix caps, and the GPU-s
 stop_repeats,true,true,true,false,true/false. Stop a repeated script or face choice; refuse an identical launch
 rerun_from_solve,false,false,true,true,true/false. A rerun may start from the solve
 setup_prepares,false,false,false,true,"true/false. A cloud model also checks the faces, and picks and judges the mesh. No fidelity levels"
-model_sets_solver_threads,never,never,never,never,never | after_operator_message | always
 cad_review,off,table,llm,llm,table | llm | off. Who sets cad_review_rounds; off: no picture review and no rebuild
 round_end,none,budget_share,llm,llm,"what ends a round: llm, budget_share (; between them); none = one campaign"
-free_questions,false,false,false,false,"true/false. --active: the model may ask any question, one at a time; either way up to 4"

@@ -44,7 +44,7 @@ Every round is one AuCaM campaign (live_campaign.py): AuCaM starts every stage a
 the ledger (ledger.csv in the run folder, one row per stage) is the only book. The planner and the evolution agent
 between rounds are plain calls, booked in the same ledger.
 
-The live view (python -m ui.live_view) can also launch a campaign, answer its questions and send it messages. It
+The live view (python -m ui.live_view) can also launch a campaign, answer its questions and stop it. It
 starts this script with --ui.
 
 The cloud models need ANTHROPIC_API_KEY. Output goes to runs/campaigns/.
@@ -66,8 +66,9 @@ from ui import run_flowchart
 from core import runlog
 from campaign import session
 from campaign.budget import limits_from_option
-from campaign.exec_campaign import MODES, load_mode, load_table
+from controller.mode_rules import load_mode, mode_names
 from core.schemas import Brief, BriefFields, JobSpec, Tagged
+from core.value_table import load_table
 
 OUT = pathlib.Path("runs/campaigns")
 
@@ -112,12 +113,12 @@ def read_request(args):
 
 
 # ---------------- setting up the run ----------------
-def plan_jobs(request, args, rules, keyboard):
+def plan_jobs(request, args, keyboard):
     """(criteria, jobs) from the planner, with the user's approval. None when the user aborts; exits when the
     request cannot be planned. Its model calls are plain calls, counted and booked in the ledger when it runs inside
     campaign.model_calls."""
     return planner.prepare(request, args.n, active=args.active, approve=not args.yes, profile=args.profile,
-                           ask=keyboard.ask, answers_file=args.answers, free=rules.free_questions)
+                           ask=keyboard.ask, answers_file=args.answers)
 
 
 def make_table(args):
@@ -180,13 +181,13 @@ def load_plan(path):
     return criteria, [JobSpec.model_validate(j) for j in saved["jobs"]]
 
 
-def read_intake(request, args, rules, keyboard):
+def read_intake(request, args, keyboard):
     """What --intake-only saves: the criteria, or why there are none."""
     try:
         criteria = planner.understand(request, profile=args.profile)
         first = criteria.as_dict()                  # before any question
-        answers = planner.ask_assumed(criteria, keyboard.ask, saved=args.answers, profile=args.profile,
-                                      free=rules.free_questions) if args.active else []
+        answers = planner.ask_assumed(criteria, keyboard.ask, saved=args.answers,
+                                      profile=args.profile) if args.active else []
         if answers:
             criteria = planner.understand(request, answers, criteria, profile=args.profile)
     except planner.Unsupported as e:
@@ -279,7 +280,7 @@ def parse_args(argv=None):
     ap = argparse.ArgumentParser(description="Run one design campaign from a natural-language request.")
     ap.add_argument("request", nargs="?", help="the design request, in quotes")
     ap.add_argument("--prompt", action="store_true", help="type or paste the request when asked")
-    ap.add_argument("--mode", default="llm", help=f"one of {', '.join(MODES)} (the columns of settings/modes.csv)")
+    ap.add_argument("--mode", default="llm", help=f"one of {', '.join(mode_names())} (the columns of settings/modes.csv)")
     ap.add_argument("-n", type=int, default=planner.DEFAULT_DESIGNS, help="designs to start with")
     ap.add_argument("--yes", action="store_true", help="launch without asking for approval")
     ap.add_argument("--active", action="store_true", help="ask the questions that matter most before planning")
@@ -354,13 +355,13 @@ def drive(campaign, request, args, rules, table, workdir, name, spending, rounds
     try:
         if args.intake_only:
             with campaign.model_calls("plan", 1):
-                intake = read_intake(request, args, rules, keyboard)
+                intake = read_intake(request, args, keyboard)
             campaign.spent()                        # waits until the last call is in the ledger
             (workdir / "intake.json").write_text(json.dumps(intake, indent=1))
             return 0
         if planned is None:
             with campaign.model_calls("plan", 1):
-                planned = plan_jobs(request, args, rules, keyboard)
+                planned = plan_jobs(request, args, keyboard)
     except planner.Unsupported as e:
         print("\nAborted: the request needs a test this system cannot run:")
         for item in e.items:
@@ -372,7 +373,7 @@ def drive(campaign, request, args, rules, table, workdir, name, spending, rounds
     except calls.CallRefused as e:
         print("AuCaM did not make the planner's model call:", e)
         return 1
-    if planned is None or keyboard.stopped:
+    if planned is None or keyboard.stop.is_set():
         print("aborted, nothing launched")
         return 0
     criteria, jobs = planned
