@@ -1,6 +1,6 @@
 """The parts of the LLM controller that need no AuCaM.
 
-The controller of mixed and llm (campaign_controller.py) calls these; nothing here imports AuCaM, reads a
+LLMMode (llm_mode.py) and MixedMode call these; nothing here imports AuCaM, reads a
 stage record or calls a model: every function works on plain dictionaries.
 
   limits_from_job, brief_from_job     the limits and the brief the controller reads, from job.requirements
@@ -15,8 +15,8 @@ A "row" is one design: {design_id, state, status ("success" when it has a solve 
 ResultRecord metrics, field names as in schemas.Metrics), discarded, warnings (a count), parent}.
 
 A "view" is the state validation needs: {kind ("failure", "solve", "idle"), trigger (design_id or None), ended,
-n_designs, budget_left, gpu_free, caps_apply and rerun_from_solve (the mode's caps and rerun_from_solve),
-end_round (may the model end the round now),
+n_designs, budget_left, gpu_free, caps_apply (the mode's capped),
+mesh_settings (may the mesh numbers be set: llm), end_round (may the model end the round now),
 caps {rerun_cap, refine_cap, fix_cap, max_designs}, bounds, designs {design_id: {state, solved,
 discarded, terminal, deciding, inflight, has_design, has_choice, reruns, refines, local_tokens, fixes}}}.
 """
@@ -39,36 +39,10 @@ MAX_WHY = P.MAX_WHY
 FIX_MAX_VIOLATION = 0.30        # a solved design that misses the limits by up to this much (summed, as a fraction) is
                                 # shown as a fix candidate; a starting value, not tuned
 FIDELITY_RANK = {"coarse": 0, "medium": 1, "fine": 2}
-NEAR_METRICS = ("displacement", "safety_factor")     # the limits refine_near_limit (settings/modes.csv) watches
-REFINE_MARGIN = 0.10                                  # when the value table has no rules.refine_margin
+NEAR_METRICS = ("displacement", "safety_factor")     # the limits a finer solve could settle
 INT_SETTINGS = ("design_attempts", "setup_attempts", "seed", "timeout_s", "cad_review_rounds",
                 "node_budget")
 UNITS = {"mass": "g", "displacement": "mm", "stiffness": "N/mm", "safety_factor": ""}
-
-# Starting values, not tuned. value_table.json "bounds" and "controller" and "goal" override them key by key.
-DEFAULT_BOUNDS = {
-    "design_attempts": [1, 2], "design_temperature": [0.0, 1.0],
-    "setup_attempts": [1, 2], "setup_temperature": [0.0, 1.0],
-    "seed": [0, 2147483647], "timeout_s": [60, 600],
-    "cad_review_rounds": [0, 3],     # offered to the model only when the mode says cad_review llm
-}
-DEFAULT_CONTROLLER = {
-    "decide_timeout_s": 45, "max_decisions": 300, "max_designs": 50,
-    "plan_timeout_s": 90, "plan_failure_cap": 3,       # the planner call for a fresh variant
-    "refine_cap": 2, "fix_cap": 2, "idle_cooldown_s": 60,
-}
-# gone from the value table: a table that still has them is refused (who decides what is in settings/modes.csv)
-MOVED_TO_MODES = {"llm_control": "gone: --mode llm always has full control, --mode mixed is the capped one",
-                  "mixed_routine": "gone: settings/modes.csv row routine_failures_to_rules"}
-DEFAULT_GOAL = {"feasible_designs": 3}
-DEFAULT_ROUNDS = {"max_rounds": 3, "design_failure_limit": 4, "cloud_reserve_usd": 0.005,
-                  "round_check_every": 0}
-
-
-def clean(block):
-    """A value-table block without its _note style keys."""
-    return {k: v for k, v in (block or {}).items() if not str(k).startswith("_")}
-
 
 # ---------------- the brief and the limits ----------------
 def limits_from_job(job):
@@ -104,7 +78,7 @@ class ActionIn(BaseModel):
     # parent_id listed before it, never added the parent (every fix in the first real runs was rejected)
     mode: Optional[Literal["fresh", "from_parent"]] = None      # launch_variant
     parent_id: Optional[str] = None       # launch_variant: the design to fix (from_parent) or to copy the brief of (fresh)
-    from_stage: Optional[Literal["design", "setup", "solve"]] = None     # rerun ("solve": rerun_from_solve only)
+    from_stage: Optional[Literal["design", "setup", "solve"]] = None     # rerun
     advice: Optional[str] = None          # a short note for the next design or setup model call
     settings: Optional[SettingsIn] = None
     priority: Optional[Literal["high", "normal", "low"]] = None
@@ -117,41 +91,29 @@ class ReplyIn(BaseModel):
     actions: list[ActionIn]
 
 
-class DefaultsIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    design: Optional[SettingsIn] = None
-    setup: Optional[SettingsIn] = None
-    solve: Optional[SettingsIn] = None
-
-
-class StartIn(BaseModel):
-    """The answer at the start of a campaign (first_launch_settings llm): first-launch settings per stage."""
-    model_config = ConfigDict(extra="forbid")
-    defaults: DefaultsIn
-    why: str = ""
-
-
-# setup_prepares (settings/modes.csv): the settings also hold the mesh numbers. Separate forms, so that the other
-# modes are sent the same response schema as before. ActionInPrepared only checks actions: the reply that holds them
-# is sent with no schema (campaign_controller._reply_form)
-class SettingsInPrepared(SettingsIn):
+class LLMSettingsIn(SettingsIn):
+    """In llm mode the settings also hold the mesh numbers."""
     elements_across: Optional[float] = None
     node_budget: Optional[int] = None
     size_floor_mm: Optional[float] = None
 
 
-class ActionInPrepared(ActionIn):
-    settings: Optional[SettingsInPrepared] = None
+class LLMActionIn(ActionIn):
+    settings: Optional[LLMSettingsIn] = None
 
 
-class DefaultsInPrepared(DefaultsIn):
-    design: Optional[SettingsInPrepared] = None
-    setup: Optional[SettingsInPrepared] = None
-    solve: Optional[SettingsInPrepared] = None
+class DefaultsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    design: Optional[LLMSettingsIn] = None
+    setup: Optional[LLMSettingsIn] = None
+    solve: Optional[LLMSettingsIn] = None
 
 
-class StartInPrepared(StartIn):
-    defaults: DefaultsInPrepared
+class StartIn(BaseModel):
+    """The answer at the start of a campaign (llm): first-launch settings per stage."""
+    model_config = ConfigDict(extra="forbid")
+    defaults: DefaultsIn
+    why: str = ""
 
 
 def _without_null(node):
@@ -167,16 +129,16 @@ def _without_null(node):
     return {k: _without_null(v) for k, v in node.items()}
 
 
-def prepared_schema(form):
-    """The response schema of a prepared form. An optional field may only be left out, not also be null: the API
-    limits how many "or null" fields a schema has and refused the form (400 Schema is too complex). fidelity, which
-    these modes do not have, is left out."""
-    schema = form.model_json_schema()
-    schema["$defs"]["SettingsInPrepared"]["properties"].pop("fidelity")
+def start_schema():
+    """The response schema of StartIn. An optional field may only be left out, not also be null: the API limits how many
+    "or null" fields a schema has and refused the form (400 Schema is too complex). fidelity, which llm mode does not
+    have, is left out."""
+    schema = StartIn.model_json_schema()
+    schema["$defs"]["LLMSettingsIn"]["properties"].pop("fidelity")
     return _without_null(schema)
 
 
-# ---------------- launch_scheduler llm: the model starts the launches ----------------
+# ---------------- llm: the model starts the launches ----------------
 class ScheduleIn(BaseModel):
     """Which waiting launches start now."""
     model_config = ConfigDict(extra="forbid")
@@ -194,7 +156,7 @@ def _load_obj(text):
 
 
 class RoundCheckIn(BaseModel):
-    """The answer to the round check (rounds.round_check_every): end this round now, or go on."""
+    """The answer to the round check (round_check_every): end this round now, or go on."""
     model_config = ConfigDict(extra="forbid")
     end_round: bool
     why: str = ""
@@ -228,7 +190,7 @@ def parse_reply(text):
     return raw, None
 
 
-def parse_start(text, bounds, prepared=False):
+def parse_start(text, bounds):
     """(defaults {stage: settings dict}, note). A stage whose settings do not validate is left out of the defaults
     and named in the note; unparsable text gives ({}, error)."""
     try:
@@ -243,7 +205,7 @@ def parse_start(text, bounds, prepared=False):
         if not d.get(stage):
             continue
         try:
-            s = (SettingsInPrepared if prepared else SettingsIn).model_validate(d[stage]).model_dump(exclude_none=True)
+            s = LLMSettingsIn.model_validate(d[stage]).model_dump(exclude_none=True)
         except ValidationError as e:
             notes.append(f"{stage}: {_one_line(e)}")
             continue
@@ -322,8 +284,8 @@ def _reasons(a, view, variants_so_far=0):
         stage = a.get("from_stage")
         if not (trig and view["kind"] == "failure"):
             out.append("rerun applies only to the design whose failure is being decided")
-        if stage not in (("design", "setup", "solve") if view.get("rerun_from_solve") else ("design", "setup")):
-            out.append("rerun needs from_stage design or setup")
+        if stage not in ("design", "setup", "solve"):
+            out.append("rerun needs from_stage design, setup or solve")
         elif stage == "solve" and not d["has_choice"]:
             out.append("there is no face choice to solve again")
         elif stage == "setup" and not d["has_design"]:
@@ -397,7 +359,7 @@ def validate_actions(raw, view):
     valid, rejected, seen, variants, taken = [], [], set(), 0, set()
     for i, item in enumerate(raw):
         try:
-            a = (ActionInPrepared if view.get("prepared") else ActionIn).model_validate(item)
+            a = (LLMActionIn if view.get("mesh_settings") else ActionIn).model_validate(item)
         except ValidationError as e:
             rejected.append({"index": i, "action": str(item)[:200], "reasons": [_one_line(e)]})
             continue
@@ -529,7 +491,7 @@ def fix_candidates(rows, limits, ranked, legal, n=3):
 def build_snapshot(*, kind, focus, rows, limits, priorities, goal_k, budget, resources, legal, bounds, brief,
                    round_info=None):
     """The state at a decision point, as a plain dictionary (compact JSON is about 2,000 to 3,500 tokens).
-    kind: "failure", "solve", "idle" or "round". focus: what the trigger is about (see ModelController._focus)."""
+    kind: "failure", "solve", "idle" or "round". focus: what the trigger is about (see LLMMode._focus)."""
     ranked = scoring.rank(rows, limits, priorities)
     scores = []
     for d in ranked:

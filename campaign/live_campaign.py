@@ -1,6 +1,6 @@
 """A session on AuCaM: every round is its own AuCaM campaign, built from the settings as they are when it starts.
 
-    campaign = LiveCampaign(name="campaign_llm_...", workdir=folder, table=table, spending=limits)
+    campaign = LiveCampaign(name="campaign_llm_...", workdir=folder, mode=LLMMode, spending=limits)
     campaign.run(drive)                       # calls drive(campaign) on this thread
 
     inside drive(campaign):
@@ -27,17 +27,10 @@ import threading
 import time
 
 from aucam import CampaignManager
-from aucam.scheduler import FIFOSchedulingPolicy
 
 from campaign import exec_campaign as X
 from campaign import ledger
-from controller.campaign_controller import ModelController
-from controller.mode_rules import load_mode
-from controller.rules_mode import RulesMode
-from controller.start_policy import LLMStartPolicy
-from controller.static_mode import StaticMode
 from core import meter, runlog
-from core.value_table import load_table
 
 THREADS_EXIT_S = 30        # how long the stage threads of an ended round may take to leave
 
@@ -52,20 +45,20 @@ async def _wait_for_threads(switch):
 
 
 class LiveCampaign:
-    def __init__(self, *, name, workdir, table=None, mode="rules", spending=None, policy_interval_s=1.0,
-                 summary_path=None):
-        """spending: the limits of the whole session. mode: one for every round."""
+    def __init__(self, *, name, workdir, mode, spending=None, settings=None, round_check_every=None,
+                 policy_interval_s=1.0, summary_path=None):
+        """mode: the mode's class (controller/), one for every round. spending: the limits of the whole session.
+        settings, round_check_every: what the command line changes of the mode's (base.StageController)."""
         self.name = name
         self.workdir = pathlib.Path(workdir).resolve()
-        self.table = load_table(table)
-        self.rules = load_mode(mode)
+        self.mode, self.settings, self.round_check_every = mode, settings or {}, round_check_every
         self.spending = {k: v for k, v in (spending or {}).items() if v}
         self.policy_interval_s, self.summary_path = policy_interval_s, summary_path
         self.book = ledger.Ledger(self.workdir)
         self.outcome = None                    # the AuCaM outcome of the last round
         self.dead = threading.Event()          # set when run() is over
         runlog.start(self.workdir)
-        runlog.write("run_start", name=name, mode=self.rules.name, rules=vars(self.rules), table=self.table,
+        runlog.write("run_start", name=name, mode=mode.mode, mode_settings=mode.all_settings(), changed=self.settings,
                      spending=self.spending)
 
     def run(self, drive):
@@ -94,25 +87,19 @@ class LiveCampaign:
         return ledger.spending(self.book.rows())
 
     # ---- a round ----
-    def run_round(self, jobs, *, workdir, name, table=None, spending=None, echo=False, stop=None,
+    def run_round(self, jobs, *, workdir, name, goal=None, spending=None, echo=False, stop=None,
                   variant_planner=None, round_info=None, first_hints=None):
         """One round over `jobs` (schemas.JobSpec), as its own AuCaM campaign; returns an exec_campaign.CampaignRun.
 
-        table: a value table (None: the session's). spending: this round's limits. echo: print the event lines.
+        goal: designs that must meet every limit (None: the mode's). spending: this round's limits. echo: print the event lines.
         stop: the threading.Event that is set when the user types stop. variant_planner: (history, advice) -> PlanItem
         for fresh variants (planner.variant_planner). round_info: base.RoundInfo. first_hints: design_id
         -> the hint of its first CAD launch."""
-        table = load_table(self.table if table is None else table)
         round_no = round_info.number if round_info is not None else 1
-        options = dict(table=table, workdir=workdir, name=name, spending=spending, echo=echo, round_info=round_info,
-                       first_hints=first_hints)
-        if self.rules.name == "static":
-            controller = StaticMode(jobs, **options)
-        elif self.rules.name == "rules":
-            controller = RulesMode(jobs, **options)
-        else:
-            controller = ModelController(jobs, mode=self.rules, variant_planner=variant_planner, **options)
-        table = controller.table            # with what the mode puts over it (value_table.for_mode)
+        controller = self.mode(
+            jobs, workdir=workdir, name=name, goal=goal, settings=self.settings,
+            round_check_every=self.round_check_every, spending=spending, echo=echo, variant_planner=variant_planner,
+            round_info=round_info, first_hints=first_hints)
         controller.costs.ledger = self.book
         if stop is not None:
             controller.stop = stop
@@ -120,20 +107,18 @@ class LiveCampaign:
         # live_view.py: where this round's session is, and the limits of the round
         (controller.workdir / "run.json").write_text(json.dumps(
             {"run_id": name, "session": str(self.workdir), "round": round_no, "spending": controller.costs.limits}))
-        X.register_round(name, controller, table, round_no)
+        X.register_round(name, controller, round_no)
         try:
-            self.outcome = asyncio.run(self._campaign(controller, table, name, spending))
+            self.outcome = asyncio.run(self._campaign(controller, name, spending))
         finally:
             controller.switch.stop_now()                # whatever is left, such as a dropped planner call
             X.unregister_round(name)
             controller.shutdown()
         return self._result(controller, round_no, round_info is not None)
 
-    async def _campaign(self, controller, table, name, spending):
+    async def _campaign(self, controller, name, spending):
         """AuCaM's campaign of one round."""
-        policy = LLMStartPolicy(controller) if self.rules.launch_scheduler == "llm" else FIFOSchedulingPolicy()
-        spec = X.build_spec(controller, table, name=name, rules=self.rules,
-                            spending={k: v for k, v in (spending or {}).items() if v}, policy=policy,
+        spec = X.build_spec(controller, name=name, spending={k: v for k, v in (spending or {}).items() if v},
                             policy_interval_s=self.policy_interval_s, summary_path=self.summary_path)
         try:
             with X.asyncflow_dir(self.workdir / "asyncflow"):

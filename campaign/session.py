@@ -1,8 +1,7 @@
 """A session: one request run as rounds, each its own AuCaM campaign (live_campaign.py).
 
-    campaign = live_campaign.LiveCampaign(name=..., workdir=..., table=..., mode=rules, spending=spending)
-    campaign.run(lambda c: run_session(criteria, jobs, campaign=c, rules=..., table=..., workdir=..., name=...,
-                                       spending=spending))
+    campaign = live_campaign.LiveCampaign(name=..., workdir=..., mode=LLMMode, spending=spending)
+    campaign.run(lambda c: run_session(criteria, jobs, campaign=c, workdir=..., name=..., spending=spending))
 
 Each round has its own controller (controller/). When a round ends and the session goes on:
 
@@ -14,17 +13,15 @@ Each round has its own controller (controller/). When a round ends and the sessi
 
 Every question can be answered in the terminal or in the live view (Keyboard).
 
-What ends a round is the mode's round_end list (llm, budget_share); a mode with an empty list runs one round.
-A design that fails too often is stopped on its own (rounds.design_failure_limit): that never ends a round.
-The session ends when goal.feasible_designs designs of all rounds meet every limit, the budget is used
-up, value_table.json rounds.max_rounds rounds have run, or the user stops it.
+A design that fails too often is stopped on its own (failure_limit): that never ends a round.
+The session ends when `goal` designs of all rounds meet every limit, the budget is used up, `rounds` rounds have run, or
+the user stops it.
 
 Budget. The spending limits are for the whole session, and the ledger (ledger.py) is what counts: it holds what
 AuCaM charged every round and what the plain calls between rounds cost. A round is a campaign whose limits are
-what is left, divided by the rounds left with budget_share, otherwise all of it. While rounds remain,
-rounds.cloud_reserve_usd is held back for the calls between rounds. Every call counts, the first plan included.
+what is left, divided by the rounds left when the mode says splits_budget, otherwise all of it. While rounds remain,
+cloud_reserve_usd is held back for the calls between rounds. Every call counts, the first plan included.
 """
-import copy
 import json
 import pathlib
 import queue
@@ -219,13 +216,13 @@ def round_share(limits, spent, rounds_left, split, reserve_usd):
     return share
 
 
-def next_step(end_reason, rules, round_no, rounds, met, goal, used_up):
+def next_step(end_reason, mode, round_no, rounds, met, goal, used_up):
     """Why the session ends after this round, or None when another round follows."""
     if met >= goal:
         return "requirements_met"
     # "requirements_met" with too few here: the campaign counted a design that repeats an earlier round's script
     goes_on = end_reason in NEXT_ROUND_AFTER + ("requirements_met",) or (
-        end_reason == "compute_exhausted" and "budget_share" in rules.round_end)
+        end_reason == "compute_exhausted" and mode.splits_budget)
     if not goes_on:
         return end_reason
     if used_up:
@@ -315,19 +312,20 @@ def next_jobs(criteria, session, advice, feedback, *, round_no, n, profile, appr
 
 
 # ---------------- the session ----------------
-def run_session(criteria, jobs, *, campaign, rules, table, workdir, name, spending=None, rounds=1, profile=None,
+def run_session(criteria, jobs, *, campaign, workdir, name, goal=None, spending=None, rounds=1, profile=None,
                 approve=True, save=None, report=None, keyboard=None, interactive=None, echo=True):
     """Run the rounds of one request in `campaign` (a live_campaign.LiveCampaign; call this from the function
     its run() calls) and return a Session.
 
-    criteria, jobs: the first round's, already approved. rules: a mode_rules.ModeRules. spending: the campaign's
-    limits. rounds: the most rounds to run (1 for a mode without round_end). save(folder, request, criteria, jobs):
+    criteria, jobs: the first round's, already approved. goal: designs that must meet every limit, over all rounds
+    (None: the mode's). spending: the campaign's limits. rounds: the most rounds to run. save(folder, request, criteria, jobs):
     writes a round's plan.json. report(run, run_id, folder): prints a round's results."""
     multi = rounds > 1
     keyboard = keyboard or Keyboard()
     interactive = sys.stdin.isatty() if interactive is None else interactive
     keyboard.feed()
-    n, cfg, goal = len(jobs), table["rounds"], table["goal"]["feasible_designs"]
+    n, mode = len(jobs), campaign.mode
+    goal = goal or mode.goal
     request = criteria.brief.request
     session = Session(criteria=criteria)
     tips, earlier = [], []
@@ -359,17 +357,14 @@ def run_session(criteria, jobs, *, campaign, rules, table, workdir, name, spendi
         if save:
             save(folder, request, session.criteria, jobs)
         share = round_share(spending, spent_on(spending or {}, campaign), rounds - k + 1,
-                            "budget_share" in rules.round_end, cfg["cloud_reserve_usd"])   # what the plan cost is off
+                            mode.splits_budget, mode.cloud_reserve_usd)      # what the plan cost is off
         kept = len(session.meeting())
-        this_table = copy.deepcopy(table)
-        this_table["goal"]["feasible_designs"] = max(1, goal - kept)     # designs of earlier rounds count
         if multi:
             print(f"\n=== round {k} of at most {rounds} ===" + (f"  budget {share}" if share else ""))
         run = campaign.run_round(
-            jobs, workdir=folder, table=this_table, name=run_id, spending=share, echo=echo,
-            stop=keyboard.stop,
-            variant_planner=planner.variant_planner(session.criteria, profile=profile, feedback=feedback)
-            if rules.planner_variants else None,
+            jobs, workdir=folder, name=run_id, spending=share, echo=echo, stop=keyboard.stop,
+            goal=max(1, goal - kept),                   # designs of earlier rounds count
+            variant_planner=planner.variant_planner(session.criteria, profile=profile, feedback=feedback),
             round_info=RoundInfo(k, rounds, feedback or "") if multi else None,
             first_hints=hints)
         session.outcomes += collect(run, k)
@@ -390,7 +385,7 @@ def run_session(criteria, jobs, *, campaign, rules, table, workdir, name, spendi
             return session
 
         met = len(session.meeting())
-        why = next_step(run.end_reason, rules, k, rounds, met, goal,
+        why = next_step(run.end_reason, mode, k, rounds, met, goal,
                         budget_used_up(spending, spent_on(spending or {}, campaign)))
         print(f"\nround {k} ended: {run.end_reason}; {met} of {goal} designs needed meet every limit")
         if why:

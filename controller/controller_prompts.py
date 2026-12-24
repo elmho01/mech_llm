@@ -2,16 +2,12 @@
 prompts/scheduler.md (what the Builder is told on a controller's behalf: prompts/builder.md); this file only loads
 it and joins it.
 
-  system_prompt(free)   the system prompt of every controller decision (the first launch, a failure, a solve, an idle
-                        resource). free=True when the mode says prompt "free" (--mode
-                        llm), where the model also starts the launches.
-  SCHEDULE_PROMPT       the system prompt of the separate scheduling call (launch_scheduler "llm" only)
+  system_prompt()       the system prompt of every controller decision (the first launch, a failure, a solve, an idle
+                        resource); llm mode has its own wording for some parts
+  SCHEDULE_PROMPT       the system prompt of the separate scheduling call (llm mode)
   START_REPLY_HINT      the reply instruction inside the first-launch snapshot
   CONTROLLER_NOTE, SEED_*, VARIANT_*   the texts of a hint that a launched design receives
 """
-import json
-import pathlib
-
 from core import loading
 
 # limits on a controller reply, also written into its prompt
@@ -19,19 +15,15 @@ MAX_ACTIONS = 4
 MAX_WHY = 200               # characters
 MAX_ADVICE = 400
 
-_TABLE = json.loads((pathlib.Path(__file__).parent.parent / "settings" / "value_table.json").read_text())
-_NUMBERS = {"max_actions": MAX_ACTIONS, "max_why": MAX_WHY, "max_advice": MAX_ADVICE,
-            "fix_cap": _TABLE["controller"]["fix_cap"],
-            "refine_margin_pct": round(100 * _TABLE["rules"].get("refine_margin", 0.10)),
-            "cad_review_rounds": _TABLE["settings"]["cad_review_rounds"]}
+_LIMITS = {"max_actions": MAX_ACTIONS, "max_why": MAX_WHY, "max_advice": MAX_ADVICE}
 
 
 def _c(name):
-    return loading.fill(loading.prompt("controller", name), **_NUMBERS)
+    return loading.fill(loading.prompt("controller", name), **_LIMITS)
 
 
 def _s(name):
-    return loading.fill(loading.prompt("scheduler", name), **_NUMBERS)
+    return loading.fill(loading.prompt("scheduler", name), **_LIMITS)
 
 
 def _b(name):
@@ -45,8 +37,6 @@ ROLE = _c("role")
 HEAD_RUNS = _c("head_runs")
 RUN_LAUNCHES = _c("run_launches")
 RUN_GPU = _c("run_gpu")
-# the free prompt (prompt "free" in settings/modes.csv): the model also starts the launches, so the scheduling
-# rules are told to it differently
 RUN_GOAL = _c("run_goal")
 RUN_DECISION_POINTS = _c("run_decision_points")
 RUN_RANKING = _c("run_ranking")
@@ -54,7 +44,7 @@ RUN_RANKING = _c("run_ranking")
 # ---------------- the system prompt: the reply and the actions ----------------
 REPLY_FORMAT = _c("reply_format")
 ACTION_KEEP = _c("action_keep")
-# {from_stages} is filled in by system_prompt(): FROM_STAGES, or FROM_STAGES_FREE in the free prompt
+# {from_stages} is filled in by system_prompt(): FROM_STAGES, or FROM_STAGES_FREE in llm mode
 ACTION_RERUN = _c("action_rerun")
 FROM_STAGES = _c("from_stages")
 FROM_STAGES_FREE = _c("from_stages_free")
@@ -62,18 +52,17 @@ ACTION_REFINE = _c("action_refine")
 ACTION_VARIANT = _c("action_variant")
 ACTION_CANCEL = _c("action_cancel")
 
-# only in a mode whose round_end has "llm", while rounds are on
+# only while rounds are on
 ACTION_END_ROUND = _c("action_end_round")
 
 # ---------------- the system prompt: rules for the actions ----------------
-# Rule 1 is two sentences: the slot sentence is left out in the free prompt (the model sees the GPU itself)
+# Rule 1 is two sentences: the slot sentence is left out in llm mode (the model sees the GPU itself)
 VARIANT_SLOT_RULE = _c("variant_slot_rule")
 VARIANT_PARENT_RULE = _c("variant_parent_rule")
-# Rule 2: prefer a fix to a fresh variant (the caps differ in the free prompt)
+# Rule 2: prefer a fix to a fresh variant (llm mode has no caps)
 PREFER_FIX_RULE = _c("prefer_fix_rule")
 PREFER_FIX_RULE_FREE = _c("prefer_fix_rule_free")
 FAILED_RESOLVE_RULE = _c("failed_resolve_rule")
-REFINE_NEAR_LIMIT_RULE = _c("refine_near_limit_rule")
 OPTIONAL_SETTINGS = _c("optional_settings")
 
 # ---------------- the system prompt: reading the state ----------------
@@ -82,7 +71,7 @@ READ_SUCCESS = _c("read_success")
 READ_FACES = _c("read_faces")
 READ_RERUN = _c("read_rerun")
 READ_REPEAT_STOPPED = _c("read_repeat_stopped")
-# (READ_REPEAT_STOPPED is left out in the free prompt)
+# (READ_REPEAT_STOPPED is left out in llm mode)
 READ_ENVELOPE = _c("read_envelope")
 READ_SPEND = _c("read_spend")
 READ_ESTIMATES = _c("read_estimates")
@@ -91,10 +80,10 @@ READ_CAD_REVIEW = _c("read_cad_review")
 # sent with ACTION_END_ROUND: what "round" in the state holds
 READ_ROUND = _c("read_round")
 
-# the whole system prompt of the round check (rounds.round_check_every), which asks only whether to end the round
+# the whole system prompt of the round check (round_check_every), which asks only whether to end the round
 ROUND_CHECK = _c("round_check")
 
-# modes with setup_prepares: setup meshes, so re-solves are new meshes and there are no fidelity levels
+# llm mode: the model picks the mesh numbers, so re-solves are new meshes and there are no fidelity levels
 RUN_LAUNCHES_PREPARED = _c("run_launches_prepared")
 RUN_GPU_FREE_PREPARED = _c("run_gpu_free_prepared")
 ACTION_REFINE_PREPARED = _c("action_refine_prepared")
@@ -108,39 +97,37 @@ PRIORITY_SPEED = _c("priority_speed")
 BE_ECONOMICAL = _c("be_economical")
 
 
-def system_prompt(free=False, end_round=False, cad_review=False, refine_near_limit=False, prepared=False):
-    """The system prompt of the controller. free (prompt "free" in settings/modes.csv): the model also starts the
-    launches. end_round: the model may end the round. cad_review (cad_review "llm"): the model sets the picture
-    review rounds, so the setting is described to it. refine_near_limit (refine_near_limit "llm"): the model is
-    the one to ask for the finer solve. prepared (setup_prepares): setup meshes the part."""
-    launches, gpu = RUN_LAUNCHES, RUN_GPU
-    if prepared:
-        launches, gpu = RUN_LAUNCHES_PREPARED, RUN_GPU_FREE_PREPARED if free else RUN_GPU
-    runs = launches + " " + gpu
-    rerun = ACTION_RERUN.replace("{from_stages}", FROM_STAGES_FREE if free else FROM_STAGES)
-    variant_rule = "- " + ("" if free else VARIANT_SLOT_RULE + " ") + VARIANT_PARENT_RULE
-    read_rerun = READ_RERUN + ("" if free else " " + READ_REPEAT_STOPPED)
-    return "\n\n".join([
+def system_prompt(llm, rounds, **numbers):
+    """The system prompt of the controller. llm: llm mode, where the model has full control (else mixed). rounds: this
+    is a round of a session, which the model may end. numbers: fix_cap, refine_margin_pct and cad_review_rounds of the
+    mode, which the text quotes."""
+    rerun = ACTION_RERUN.replace("{from_stages}", FROM_STAGES_FREE if llm else FROM_STAGES)
+    if llm:
+        runs = RUN_LAUNCHES_PREPARED + " " + RUN_GPU_FREE_PREPARED
+        ranking, refine, reading = RUN_RANKING_PREPARED, ACTION_REFINE_PREPARED, READ_ESTIMATES_PREPARED
+        rules = ["- " + VARIANT_PARENT_RULE, PREFER_FIX_RULE_FREE, FAILED_RESOLVE_RULE_PREPARED,
+                 REFINE_NEAR_LIMIT_RULE_PREPARED]
+        read_rerun = READ_RERUN
+    else:
+        runs = RUN_LAUNCHES + " " + RUN_GPU
+        ranking, refine, reading = RUN_RANKING, ACTION_REFINE, READ_ESTIMATES
+        rules = ["- " + VARIANT_SLOT_RULE + " " + VARIANT_PARENT_RULE, PREFER_FIX_RULE, FAILED_RESOLVE_RULE]
+        read_rerun = READ_RERUN + " " + READ_REPEAT_STOPPED
+    end_round, read_round = ([ACTION_END_ROUND], [READ_ROUND]) if rounds else ([], [])
+    text = "\n\n".join([
         ROLE,
-        "\n".join([HEAD_RUNS, runs, RUN_GOAL, RUN_DECISION_POINTS,
-                   RUN_RANKING_PREPARED if prepared else RUN_RANKING]),
-        "\n".join([REPLY_FORMAT, ACTION_KEEP, rerun, ACTION_REFINE_PREPARED if prepared else ACTION_REFINE,
-                   ACTION_VARIANT, ACTION_CANCEL,
-                   *([ACTION_END_ROUND] if end_round else []),
-                   variant_rule, PREFER_FIX_RULE_FREE if free else PREFER_FIX_RULE,
-                   FAILED_RESOLVE_RULE_PREPARED if prepared else FAILED_RESOLVE_RULE,
-                   *([REFINE_NEAR_LIMIT_RULE_PREPARED if prepared else REFINE_NEAR_LIMIT_RULE]
-                     if refine_near_limit else []),
+        "\n".join([HEAD_RUNS, runs, RUN_GOAL, RUN_DECISION_POINTS, ranking]),
+        "\n".join([REPLY_FORMAT, ACTION_KEEP, rerun, refine, ACTION_VARIANT, ACTION_CANCEL, *end_round, *rules,
                    OPTIONAL_SETTINGS]),
-        "\n".join([HEAD_READING, READ_SUCCESS, READ_FACES, read_rerun, READ_ENVELOPE, READ_SPEND,
-                   READ_ESTIMATES_PREPARED if prepared else READ_ESTIMATES]
-                  + ([READ_CAD_REVIEW] if cad_review else []) + ([READ_ROUND] if end_round else [])),
+        "\n".join([HEAD_READING, READ_SUCCESS, READ_FACES, read_rerun, READ_ENVELOPE, READ_SPEND, reading,
+                   READ_CAD_REVIEW, *read_round]),
         PRIORITY_SPEED,
         BE_ECONOMICAL,
     ])
+    return loading.fill(text, **numbers)
 
 
-# ---------------- the scheduling prompt (launch_scheduler "llm") ----------------
+# ---------------- the scheduling prompt (llm mode) ----------------
 SCHEDULE_ROLE = _s("role")
 SCHEDULE_PRIORITY = _s("priority")
 SCHEDULE_CLOSEST = _s("closest")

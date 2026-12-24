@@ -44,10 +44,9 @@ waiting threads (the broker), the stage functions, and the books (the ledger).
 ### controller/ — what to launch and what follows
 | File | What it holds |
 |---|---|
-| `campaign_controller.py` | `ModelController`: mixed and llm, where the cloud model decides (`_cancel_discarded`, the calls, the actions). |
+| `llm_mode.py` | `LLMMode`: the cloud model decides (`_cancel_discarded`, the calls, the actions). `LLMStartPolicy`: it also picks which waiting launch starts (AuCaM's `refresh` / `select`); other modes use AuCaM's own `FIFOSchedulingPolicy`. |
+| `mixed_mode.py` | `MixedMode`: what differs from `LLMMode`. |
 | `base.py` | `StageController`: what every mode shares, the round's AuCaM controller. `decide` (every poll), `on_complete` (a finished stage → next step), `cancel_reason`, the per-design failure count (`_failure_limit_hit`), `_end` and its reasons. |
-| `start_policy.py` | `LLMStartPolicy`: in mode `llm` the model picks which waiting launch starts (AuCaM's `refresh` / `select`). Other modes use AuCaM's own `FIFOSchedulingPolicy`. |
-| `mode_rules.py` | `ModeRules`: one column of `settings/modes.csv` (who decides what). |
 | `controller_llm.py`, `controller_prompts.py`, `controller_calls.py` | The cloud controller: snapshots, reply schemas, prompts, the calls. |
 | `static_mode.py`, `rules_mode.py` | What those modes do after a failure and after a solve. `rules_action` is also used by mixed. |
 | `campaign_log.py` | The plain-language lines (`decisions.txt`, `events.txt`). |
@@ -91,9 +90,9 @@ switch), `loading.py` (prompts and materials), `schemas.py` (every record, `RunS
 
 | Setting | File |
 |---|---|
-| Who decides what, per mode | `settings/modes.csv` (explained in `settings/modes.md`) |
-| Claims, parallel, limits per stage; rounds; failure limit | `settings/value_table.json` |
-| Limits on a controller reply; scheduler interval; default spending | the top of `controller_prompts.py`, `start_policy.py`, `budget.py` |
+| Who decides what, per mode | the mode files in `controller/` |
+| Claims, parallel, limits per stage | `settings/value_table.json` |
+| Limits on a controller reply; scheduler interval; default spending | the top of `controller_prompts.py`, `llm_mode.py`, `budget.py` |
 | Thresholds and limits of an agent | the top of its file in `agents/` |
 | Spending limits | `--spending` of `run_campaign.py` |
 

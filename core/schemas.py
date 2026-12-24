@@ -276,8 +276,8 @@ def result_from_records(job: JobSpec, design_rec: dict, sim_rec: dict | None = N
 
 # ---------------- one stage launch ----------------
 class RunSettings(Strict):
-    """How one launch is carried out. They come from settings/value_table.json; in llm mode the controller model sets some
-    of them per launch."""
+    """How one launch is carried out. They come from run_settings at the top of the mode's file (controller/);
+    in mixed and llm the controller model sets some of them per launch."""
     design_attempts: int = Field(1, ge=1)         # Builder attempts in one design launch
     design_temperature: float = Field(0.4, ge=0)
     seed: int | None = None                       # None: the job spec's seed
@@ -292,7 +292,7 @@ class RunSettings(Strict):
     cad_review_rounds: int = Field(0, ge=0)       # rebuilds the picture review may ask for (0: no review)
     # llm mode: a model checks the faces and picks the mesh. The three numbers below are None where it picks them, inside
     # MESH_RANGES (agents/setup_llm.py); fidelity is not used then.
-    setup_prepares: bool = False
+    model_checks_setup: bool = False
     elements_across: float | None = Field(None, gt=0)    # elements across the shortest edge of the part
     node_budget: int | None = Field(None, ge=1)          # about how many nodes the whole part may come to
     size_floor_mm: float | None = Field(None, gt=0)      # smallest element size

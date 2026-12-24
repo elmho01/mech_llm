@@ -15,7 +15,7 @@ The limits are a dict per dimension, for example {"usd": 0.05, "cpu_hours": 1, "
 Who uses it
   run_campaign.py       limits_from_option: the default limits and the --spending option
   live_campaign.py      remaining: what is left at the end
-  campaign_controller   one Budget per round (controller.costs): has_room() before every launch and model call
+  controller/base.py    one Budget per round (controller.costs): has_room() before every launch and model call
 """
 import json
 
@@ -24,7 +24,7 @@ NEAR_LIMIT = 0.98       # a dimension counts as used up at this share of its lim
 
 
 def limits_from_option(text, needs_budget):
-    """The --spending JSON; else the default limits when the mode needs a budget (cloud_controller); else None."""
+    """The --spending JSON; else the default limits when the run needs a budget; else None."""
     if text:
         return json.loads(text)
     return dict(DEFAULT_LIMITS) if needs_budget else None

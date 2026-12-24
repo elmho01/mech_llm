@@ -17,24 +17,23 @@ What happens:
      see what the evolution agent will send before it is sent. The criteria stay the same in every round.
 
 Options:
-  --mode NAME                      who controls the campaign: static, rules, mixed or llm (default llm),
-                                   one column each in settings/modes.csv (see settings/modes.md)
+  --mode NAME                      who controls the campaign: static, rules, mixed or llm (default llm). Each is a
+                                   file in controller/ with its settings at the top
   -n N                             designs to start with
   --yes                            launch without asking for approval
   --active                         ask the few questions that matter most, all at once (any mode); the planner
                                    reads the replies
   --answers PATH                   with --active: reuse the answers saved here, or ask and save them
   --goal N                         stop early when N designs meet every limit
-  --cad-review N                   rebuilds the CAD picture review may ask for (0: no review; default value_table.json
-                                   settings.cad_review_rounds). No effect in static mode. In llm mode the model may
+  --cad-review N                   rebuilds the CAD picture review may ask for (0: no review; default: the mode's
+                                   cad_review_rounds). No effect in static mode. In llm mode the model may
                                    change it per design
-  --round-check N                  llm mode: ask the model whether to end the round after every N failed designs
-                                   (0: never; default value_table.json rounds.round_check_every)
-  --rounds N                       the most rounds to run (default value_table.json rounds.max_rounds; 1: no rounds)
+  --round-check N                  mixed, llm: ask the model whether to end the round after every N failed designs
+                                   (0: never; default: the mode's round_check_every)
+  --rounds N                       the most rounds to run (default: the mode's max_rounds; 1: no rounds)
   --spending JSON                  cap for all rounds together, planning included,
                                    e.g. '{"usd": 0.05, "cpu_hours": 1, "gpu_hours": 1}'
   --profile P                      model placement: hybrid, all_cloud or all_local
-  --table PATH                     a value table other than value_table.json
   --workdir DIR                    where the run is written (default runs/campaigns/<timestamp>)
   --intake-only                    only read the request into criteria, save them to intake.json, and stop
   --plan-only                      plan the designs, save plan.json, and stop
@@ -66,11 +65,14 @@ from ui import run_flowchart
 from core import runlog
 from campaign import session
 from campaign.budget import limits_from_option
-from controller.mode_rules import load_mode, mode_names
+from controller.llm_mode import BOUNDS, LLMMode
+from controller.mixed_mode import MixedMode
+from controller.rules_mode import RulesMode
+from controller.static_mode import StaticMode
 from core.schemas import Brief, BriefFields, JobSpec, Tagged
-from core.value_table import load_table
 
 OUT = pathlib.Path("runs/campaigns")
+MODES = {"static": StaticMode, "rules": RulesMode, "mixed": MixedMode, "llm": LLMMode}
 
 
 # ---------------- the request ----------------
@@ -121,45 +123,41 @@ def plan_jobs(request, args, keyboard):
                            ask=keyboard.ask, answers_file=args.answers)
 
 
-def make_table(args):
-    table = load_table(args.table)
+def changed_settings(args, mode):
+    """The run settings the command line changes. Checks the numbers, and says which options the mode has no use for."""
+    if args.rounds is not None and args.rounds < 1:
+        raise SystemExit("--rounds must be at least 1")
+    if args.round_check is not None and args.round_check < 0:
+        raise SystemExit("--round-check must be 0 or more")
+    if args.round_check is not None and not mode.model_decides:
+        print(f"--round-check is ignored: {mode.mode} mode does not use it")
+    changed = {}
     if args.profile:
-        table["settings"]["profile"] = args.profile
-    if args.goal:
-        table["goal"]["feasible_designs"] = args.goal
+        changed["profile"] = args.profile
     if args.cad_review is not None:
-        low, high = table["bounds"]["cad_review_rounds"]
+        low, high = BOUNDS["cad_review_rounds"]
         if not low <= args.cad_review <= high:
             raise SystemExit(f"--cad-review must be from {low} to {high}")
-        table["settings"]["cad_review_rounds"] = args.cad_review
-    if args.round_check is not None:
-        if args.round_check < 0:
-            raise SystemExit("--round-check must be 0 or more")
-        table["rounds"]["round_check_every"] = args.round_check
-    return table
+        changed["cad_review_rounds"] = args.cad_review
+        if not mode.picture_review:
+            print(f"--cad-review is ignored: {mode.mode} mode has no CAD picture review")
+    return changed
 
 
-def asks_round_check(rules):
-    """Is the model asked outright whether to end a round (rounds.round_check_every)? Only where nothing but the
-    model ends one on failures."""
-    return "llm" in rules.round_end and "failures" not in rules.round_end
-
-
-def describe_checks(rules, table, rounds):
+def describe_checks(mode, changed, goal, rounds, round_check):
     """What this run checks and how far it may go, printed before anything is spent."""
-    n = table["settings"]["cad_review_rounds"]
-    if rules.cad_review == "off":
-        review = f"off ({rules.name} mode has none)"
-    elif rules.cad_review == "llm":
+    n = {**mode.run_settings, **changed}["cad_review_rounds"]
+    if not mode.picture_review:
+        review = f"off ({mode.mode} mode has none)"
+    elif mode.model_decides:
         review = f"starts at {n} rebuild(s) per design (0: no review); the model may change it per design"
     else:
         review = f"on, up to {n} rebuild(s) per design" if n else "off (cad_review_rounds is 0)"
     lines = ["Every design is checked before it is simulated: CAD gate, mass limit, envelope and keep-out.",
              f"CAD picture review: {review}.",
-             f"Goal: {table['goal']['feasible_designs']} designs that meet every limit; rounds: at most {rounds}."]
-    if asks_round_check(rules) and rounds > 1:
-        every = table["rounds"]["round_check_every"]
-        lines.append(f"Round check: the model is asked after every {every} failed designs." if every else
+             f"Goal: {goal} designs that meet every limit; rounds: at most {rounds}."]
+    if mode.model_decides and rounds > 1:
+        lines.append(f"Round check: the model is asked after every {round_check} failed designs." if round_check else
                      "Round check: off (--round-check N turns it on).")
     return "\n".join(lines)
 
@@ -280,7 +278,7 @@ def parse_args(argv=None):
     ap = argparse.ArgumentParser(description="Run one design campaign from a natural-language request.")
     ap.add_argument("request", nargs="?", help="the design request, in quotes")
     ap.add_argument("--prompt", action="store_true", help="type or paste the request when asked")
-    ap.add_argument("--mode", default="llm", help=f"one of {', '.join(mode_names())} (the columns of settings/modes.csv)")
+    ap.add_argument("--mode", default="llm", choices=list(MODES), help="who controls the campaign")
     ap.add_argument("-n", type=int, default=planner.DEFAULT_DESIGNS, help="designs to start with")
     ap.add_argument("--yes", action="store_true", help="launch without asking for approval")
     ap.add_argument("--active", action="store_true", help="ask the questions that matter most before planning")
@@ -289,11 +287,10 @@ def parse_args(argv=None):
     ap.add_argument("--cad-review", type=int, metavar="N",
                     help="rebuilds the CAD picture review may ask for (0: no review); no effect in static mode")
     ap.add_argument("--round-check", type=int, metavar="N",
-                    help="llm mode: ask whether to end the round after every N failed designs (0: never)")
+                    help="mixed, llm: ask whether to end the round after every N failed designs (0: never)")
     ap.add_argument("--rounds", type=int, help="the most rounds to run (1: a single campaign)")
     ap.add_argument("--spending", help='JSON cap, for example \'{"usd": 0.05, "cpu_hours": 1, "gpu_hours": 1}\'')
     ap.add_argument("--profile", choices=list(llm.config()["profiles"]))
-    ap.add_argument("--table", help="a value table JSON file (default: value_table.json)")
     ap.add_argument("--workdir", help="where the run is written")
     ap.add_argument("--ui", action="store_true",
                     help="started by the live view: questions are answered there, not in a terminal")
@@ -305,24 +302,22 @@ def parse_args(argv=None):
 
 def main(argv=None):
     args = parse_args(argv)
-    rules = load_mode(args.mode)                # checked before the planner spends anything
-    table = make_table(args)
-    if args.rounds is not None and args.rounds < 1:
-        raise SystemExit("--rounds must be at least 1")
-    rounds = (args.rounds or table["rounds"]["max_rounds"]) if rules.round_end else 1
-    if args.cad_review is not None and rules.cad_review == "off":
-        print(f"--cad-review is ignored: {rules.name} mode has no CAD picture review")
-    if args.round_check is not None and not asks_round_check(rules):
-        print(f"--round-check is ignored: {rules.name} mode does not use it")
+    mode = MODES[args.mode]
+    changed = changed_settings(args, mode)
+    goal = args.goal or mode.goal
+    rounds = args.rounds or mode.max_rounds
+    if mode.max_rounds == 1:
+        rounds = 1                              # the mode runs no rounds
+    round_check = mode.round_check_every if args.round_check is None else args.round_check
     saved = load_plan(args.from_plan) if args.from_plan else None
     if saved and args.active:
         print("--active is ignored with --from-plan: the plan is already made")
     request = saved[0].brief.request if saved else read_request(args)
     stamp = datetime.datetime.now().strftime("%m%d_%H%M%S")
-    name = f"campaign_{rules.name}_{stamp}"
+    name = f"campaign_{mode.mode}_{stamp}"
     workdir = pathlib.Path(args.workdir) if args.workdir else OUT / stamp
     workdir.mkdir(parents=True, exist_ok=True)
-    spending = limits_from_option(args.spending, rules.cloud_controller or rounds > 1)
+    spending = limits_from_option(args.spending, mode.model_decides or rounds > 1)
 
     keyboard = session.Keyboard(workdir, from_view=args.ui)
     console = None
@@ -332,15 +327,15 @@ def main(argv=None):
         sys.stdout = _Tee(sys.stdout, console)
     announce(workdir)
     if not (args.intake_only or args.plan_only):
-        print(describe_checks(rules, table, rounds))
+        print(describe_checks(mode, changed, goal, rounds, round_check))
     campaign = live_campaign.LiveCampaign(
-        name=name, workdir=workdir, table=table, mode=rules, spending=spending,
+        name=name, workdir=workdir, mode=mode, spending=spending, settings=changed, round_check_every=round_check,
         summary_path=str(OUT / f"{name}_summary.txt"))
     interactive = args.ui or sys.stdin.isatty()
     runlog.write("request", request=request, options=vars(args), interactive=interactive)
     try:
-        return campaign.run(lambda c: drive(c, request, args, rules, table, workdir, name, spending, rounds,
-                                            keyboard, interactive, saved))
+        return campaign.run(lambda c: drive(c, request, args, workdir, name, goal, spending, rounds, keyboard,
+                                            interactive, saved))
     finally:
         (workdir / "prompt.json").unlink(missing_ok=True)
         if console is not None:
@@ -348,7 +343,7 @@ def main(argv=None):
             console.close()
 
 
-def drive(campaign, request, args, rules, table, workdir, name, spending, rounds, keyboard, interactive, saved=None):
+def drive(campaign, request, args, workdir, name, goal, spending, rounds, keyboard, interactive, saved=None):
     """What happens inside the AuCaM campaign: plan, then the rounds. Returns the exit code."""
     keyboard.feed()
     planned = saved
@@ -383,7 +378,7 @@ def drive(campaign, request, args, rules, table, workdir, name, spending, rounds
         return 0
 
     session.run_session(
-        criteria, jobs, campaign=campaign, rules=rules, table=table, workdir=workdir, name=name, spending=spending,
+        criteria, jobs, campaign=campaign, workdir=workdir, name=name, goal=goal, spending=spending,
         rounds=rounds, profile=args.profile, approve=not args.yes, save=save_plan, keyboard=keyboard,
         interactive=interactive,
         report=lambda run, run_id, folder: print_report(run, run_id, folder, campaign.book))

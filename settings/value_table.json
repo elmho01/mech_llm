@@ -1,31 +1,5 @@
 {
-  "_note": "Fixed values for the Tier 3 run settings, read by every controller mode. Starting values chosen by Claude, not tuned: change them freely, and write the table you used into the experiment record. Who decides what in each mode (the rules, the model, which caps apply, who starts the launches) is not in this table: it is in modes.csv, explained in modes.md. This table holds the numbers those modes use. capacity: all CPU work of a round shares cpus (16) threads, and gpus (2) are the GPU streams of the local model. A launch waits until what it claims is free, and its subprocesses are told to use no more than it claims. claims: design and setup each claim 1 GPU (the local model, through Ollama; OLLAMA_NUM_PARALLEL=2) and 1 CPU, so at most two of them run at once, and the local model calls they ask for claim nothing more. A local call that no stage asked for claims 1 GPU itself, so two local model calls run at once in all. A solve runs on the CPU and claims settings.solver_threads CPUs (4 by default, the same as claims.solve), whatever its size. parallel: how many launches of a stage AuCaM runs at once (max_running of its workflow); with launch_scheduler llm the model decides which launches start and parallel.solve is the ceiling. AuCaM charges a launch what it claimed times its run time (0.35 cpu_hours is 315 s at 4 threads; gpu_hours 0.15 is 540 s), and a model call its reported GPU time, tokens and dollars. limits: the spending limit of each launch; AuCaM cancels a launch past it. Local tokens are not limited (no rules.design_token_cap, no local_tokens in limits; a table that has either is refused): they are only tracked, and live_view.py shows them with an electricity cost estimate next to the API price of the same tokens (local_cost.py, settings in llm_config.json local_power). A runaway local model is still stopped by the stage's gpu_hours limit and timeout_s. Both limits of design and setup are time on the clock (one CPU and one GPU held for the whole launch), so keep them a little above the longest launch you allow: 0.10 h is 360 s, 0.15 h is 540 s (setup also meshes). Measured in 2026-12-20 runs: a design took 82 to 175 s, a setup 14 to 50 s, and a solve 16 to 49 s (0.04 to 0.054 cpu_hours at 4 threads). The solve limit stays above timeout_s (300 s) times its threads (4) = 0.33 cpu_hours, or AuCaM would cancel a solve before its own timeout. AuCaM also holds each running launch's limit against the round's budget, so with a small --spending cap these limits decide how many launches may run together.",
-  "settings": {
-    "design_attempts": 1,
-    "design_temperature": 0.4,
-    "seed": null,
-    "setup_attempts": 1,
-    "setup_temperature": 0.1,
-    "view": true,
-    "timeout_s": 300,
-    "fidelity": "coarse",
-    "max_nodes": null,
-    "profile": null,
-    "solver_threads": 4,
-    "cad_review_rounds": 3
-  },
-  "setup_prepares": {
-    "_note": "Used over the blocks above in modes with setup_prepares (settings/modes.csv), where setup also asks a cloud model about the faces and the mesh.",
-    "settings": {"setup_attempts": 2}
-  },
-  "rerun": {
-    "design_temperature_step": 0.0,
-    "setup_temperature_step": 0.2
-  },
-  "rules": {
-    "rerun_cap": 2,
-    "refine_margin": 0.10
-  },
+  "_note": "The machine, and what each stage takes of it. The settings of a mode are at the top of its file in controller/. parallel: launches of a stage at once (in llm mode the model decides instead). capacity: cpus is the threads all CPU work of a round shares, gpus the streams of the local model (OLLAMA_NUM_PARALLEL=2). claims: what a launch holds while it runs; a solve claims its solver_threads. A launch waits until what it claims is free. limits: AuCaM cancels a launch that uses more. A launch is charged what it claimed times its run time, so 0.10 gpu_hours is 360 s of a design. The solve limit must stay above timeout_s times solver_threads (300 s x 4 = 0.33 cpu_hours), or AuCaM cancels a solve before its own timeout.",
   "parallel": {"design": 2, "setup": 2, "solve": 4},
   "capacity": {"gpus": 2, "cpus": 16},
   "claims": {
@@ -37,34 +11,5 @@
     "design": {"cpu_hours": 0.10, "gpu_hours": 0.10},
     "setup":  {"cpu_hours": 0.15, "gpu_hours": 0.15},
     "solve":  {"cpu_hours": 0.35}
-  },
-  "bounds": {
-    "_note": "What the LLM controller may set per launch. [low, high], both ends allowed. Starting values, not tuned. fidelity is one of coarse, medium, fine. view and profile are not settable by the controller.",
-    "design_attempts": [1, 3],
-    "design_temperature": [0.0, 1.0],
-    "setup_attempts": [1, 3],
-    "setup_temperature": [0.0, 1.0],
-    "seed": [0, 2147483647],
-    "timeout_s": [60, 600]
-  },
-  "controller": {
-    "_note": "Guards of the LLM controller (modes with cloud_controller true: mixed, llm). decide_timeout_s: how long a decision may take before the fallback runs. max_decisions: per campaign; past it, decisions take the fallback. The cloud dollar cap of the controller is the key usd in the campaign spending (set by run_campaign.py, default 0.05 USD, with the other limits there), not here; once it is used up the campaign ends like any other spent budget. max_designs: runaway guard on designs per campaign, variants included. refine_cap: extra solves per design. fix_cap: from_parent fixes per parent design. idle_cooldown_s: least time between idle decisions while something is still running. llm_control and mixed_routine are gone (--mode llm always has full control, mixed is the capped mode; routine failures: modes.csv routine_failures_to_rules); a table that still has them is refused.",
-    "decide_timeout_s": 45,
-    "max_decisions": 300,
-    "max_designs": 50,
-    "refine_cap": 2,
-    "fix_cap": 2,
-    "idle_cooldown_s": 15
-  },
-  "goal": {
-    "_note": "The campaign ends early when this many designs meet every limit (best-fidelity result, not discarded). Otherwise it ends when compute runs out.",
-    "feasible_designs": 3
-  },
-  "rounds": {
-    "_note": "A session runs a request in up to max_rounds rounds (session.py), in the modes whose round_end list is not empty; each round is its own AuCaM campaign. design_failure_limit: failure events (a failed stage, or a solve that misses a limit) after which one design gets no further launches; counted for the design's whole life, and a fix of a design starts at zero. round_check_every: in a mode where the model ends a round (\"llm\"), ask it outright whether to end it after every this many failed or missed designs (0: never ask; the answer decides either way). cloud_reserve_usd: held back from a round's dollars while another round remains, for the evolution agent and the next plan (never more than half of what is left). The goal counts designs of all rounds.",
-    "max_rounds": 3,
-    "design_failure_limit": 4,
-    "cloud_reserve_usd": 0.005,
-    "round_check_every": 0
   }
 }

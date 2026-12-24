@@ -71,11 +71,12 @@ def asyncflow_dir(path):
 
 
 # ---------------- one round's entry in the tables the workflows read ----------------
-def register_round(name, controller, table, round_no):
+def register_round(name, controller, round_no):
     """Make a round's controller visible to its workflows (AuCaM calls the blocks with only a context)."""
     _BROKERS[name] = controller.broker
-    _RUNS[name] = {"run_id": name, "event": controller.log.event, "switch": controller.switch, "broker": controller.broker,
-                   "limits": table["limits"], "claims": table["claims"], "round": round_no,
+    _RUNS[name] = {"run_id": name, "event": controller.log.event, "switch": controller.switch,
+                   "broker": controller.broker, "limits": controller.table["limits"],
+                   "claims": controller.table["claims"], "round": round_no,
                    "cancel_reason": controller.cancel_reason}
 
 
@@ -111,7 +112,7 @@ def _start_text(stage, ctx, settings):
     waited = time.time() - ctx.get("requested_at", time.time())
     detail = ""
     if stage == "solve":
-        level = "" if settings.setup_prepares else f"{settings.fidelity} fidelity, "
+        level = "" if settings.model_checks_setup else f"{settings.fidelity} fidelity, "
         detail = f" ({level}{settings.solver_threads} solver thread(s))"
     elif stage == "setup" and ctx.get("choice"):
         detail = " (same faces, another mesh)"
@@ -142,7 +143,7 @@ async def _watch(task, reporter, score, meter, each=None, gpu=False):
 async def _run_stage(stage, reporter, ctx, flow):
     run = _RUNS[ctx["campaign"]]
     design_id, launch_no = ctx["design_id"], ctx.get("launch_no", 1)
-    key = f"{design_id}/{stage}/{launch_no}"                    # start_policy.launch_key
+    key = f"{design_id}/{stage}/{launch_no}"                    # llm_mode.launch_key
     meter, broker = Meter(), run["broker"]
     switch = run["switch"].child()                              # AuCaM cancelling this launch stops it alone
     row = [run["round"], stage, design_id, launch_no]           # its ledger row
@@ -243,11 +244,12 @@ CALL_BLOCKS = {calls.LOCAL_CALL: local_call_block, calls.CLOUD_CALL: cloud_call_
 
 
 # ---------------- the campaign spec ----------------
-def build_spec(controller, table, *, name, rules, spending, policy, policy_interval_s=1.0, summary_path=None):
+def build_spec(controller, *, name, spending, policy_interval_s=1.0, summary_path=None):
     """The AuCaM CampaignSpec of one round: a workflow type per stage and per kind of model call.
     spending: the round's limits, which AuCaM enforces. idle_exit_s is None: a round waits for a model's answer."""
-    llm = rules.launch_scheduler == "llm"       # the model says what starts: the table's caps are out of its way
-    caps = {s: LLM_MAX_RUNNING if llm else table["parallel"][s] for s in STAGES}
+    table = controller.table
+    # where the model says what starts, the table's caps are out of its way
+    caps = {s: LLM_MAX_RUNNING if controller.model_starts_launches else table["parallel"][s] for s in STAGES}
     # model calls at once: the local model's, which the GPUs limit (a call no stage asked for claims one), and the
     # cloud's, which only wait on the network
     caps[calls.LOCAL_CALL], caps[calls.CLOUD_CALL] = 2 * local_model_limit(table), calls.CLOUD_CALLS_AT_ONCE
@@ -264,7 +266,7 @@ def build_spec(controller, table, *, name, rules, spending, policy, policy_inter
                             capacity={**table["capacity"], "cpus": cpus}, spending=dict(spending),
                             target_utilization=None)
     return CampaignSpec(name=name, budget=budget, controller=controller, workflows=flows,
-                        policy_interval_s=policy_interval_s, idle_exit_s=None, scheduling_policy=policy,
+                        policy_interval_s=policy_interval_s, idle_exit_s=None, scheduling_policy=controller.start_policy(),
                         summary_path=summary_path, shutdown_timeout_s=60)
 
 

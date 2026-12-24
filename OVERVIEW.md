@@ -35,7 +35,7 @@ exec_campaign.py       a round inside it: one workflow per stage (design, setup,
       │
 controller/base.py     AuCaM polls it; it launches every design, reads each stage record as it
       │                finishes, queues the next stage and decides what follows a failure or a solve
-      │                who decides is set by the mode's column in settings/modes.csv (static, rules, mixed, llm)
+      │                who decides is the mode, one file each in controller/ (static, rules, mixed, llm)
       │                  (controller_calls.py asks the model; prompts/controller.md is what it is told,
       │                   controller_llm.py what it reads and may do)
       │
@@ -52,7 +52,7 @@ The output of a run is in `runs/campaigns/<timestamp>/` (see README, "What a run
 
 1. `run_campaign.py`: the command, from request to printed report.
 2. `live_campaign.py` and `exec_campaign.py`: how a campaign is put together and run.
-3. `settings/modes.csv` and `settings/modes.md`: what each mode does, rule by rule, side by side. Then the docstring at the top of `base.py`: what the controller may do. The code under it is long; read it by section (launching, results, logging, reading the state, decision points, applying actions).
+3. `controller/static_mode.py`, `rules_mode.py`, `mixed_mode.py` and `llm_mode.py`: what each mode does, with its settings at the top. Then the docstring at the top of `base.py`: what they share. The code under it is long; read it by section (launching, results, logging, reading the state, decision points, applying actions).
 4. `launch.py`: the three stages.
 5. `budget.py` and `ledger.py`: the costs, below.
 
@@ -70,7 +70,7 @@ The output of a run is in `runs/campaigns/<timestamp>/` (see README, "What a run
 | The limits of a campaign (enforced by AuCaM), what AuCaM says is spent, whether there is room for more | `budget.py`, `exec_campaign.build_spec` |
 | The default limits (`campaign/budget.py`, `DEFAULT_LIMITS`) and the `--spending` option | `run_campaign.py` |
 | The limits AuCaM enforces per stage | `settings/value_table.json`, block `limits` |
-| What the cloud controller is told about the budget | `campaign_controller._budget()` |
+| What the cloud controller is told about the budget | `llm_mode._budget()` |
 
 ## Where to change things
 

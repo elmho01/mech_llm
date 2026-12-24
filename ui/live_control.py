@@ -26,7 +26,6 @@ import threading
 from campaign import ledger
 from core import llm
 from campaign.budget import DEFAULT_LIMITS
-from controller.mode_rules import mode_names
 from ui.run_flowchart import _json
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
@@ -76,6 +75,9 @@ def _touched(session):
         except OSError:
             pass
     return max(times)
+
+
+MODES = ("static", "rules", "mixed", "llm")
 
 
 class Control:
@@ -154,7 +156,7 @@ class Control:
     @staticmethod
     def options():
         """What the launch form offers."""
-        return {"modes": list(mode_names()), "profiles": list(llm.config()["profiles"]),
+        return {"modes": list(MODES), "profiles": list(llm.config()["profiles"]),
                 "spending": DEFAULT_LIMITS}
 
     # ---- what the page does ----
@@ -189,8 +191,8 @@ class Control:
         if not request:
             raise ValueError("type a design request first")
         mode = str(data.get("mode") or "llm")
-        if mode not in mode_names():
-            raise ValueError(f"mode is one of {', '.join(mode_names())}")
+        if mode not in MODES:
+            raise ValueError(f"mode is one of {', '.join(MODES)}")
         args = ["--mode", mode]
         for key, flag in (("n", "-n"), ("rounds", "--rounds"), ("goal", "--goal")):
             text = str(data.get(key) or "").strip()

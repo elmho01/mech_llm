@@ -1,6 +1,6 @@
 """How the controller calls the cloud model: the guards, and the calls in flight.
 
-ModelCalls is a mixin of ModelController (campaign_controller.py). It is the plumbing only; what an answer means is
+ModelCalls is a mixin of LLMMode (llm_mode.py). It is the plumbing only; what an answer means is
 decided by the controller's _resolve_* methods.
 
 A call is a dict: id, kind (start, idle, stage, round or plan), st and rec (the design and its stage record, or None),
@@ -23,8 +23,8 @@ from controller.campaign_log import stage_word
 class ModelCalls:
     def _can_call(self):
         """A reason the model may not be called now, or None."""
-        if self.n_calls >= self.cfg["max_decisions"]:
-            return f"max_decisions {self.cfg['max_decisions']} reached"
+        if self.n_calls >= self.max_decisions:
+            return f"max_decisions {self.max_decisions} reached"
         if not self.costs.has_room():
             return "the compute budget (cloud dollars included) is used up"
         return None
@@ -32,16 +32,13 @@ class ModelCalls:
     def _worker(self, call):
         """Runs on a pool thread. AuCaM charges the call; it is on the round's controller row, not a design's."""
         design_id = call["st"].job.design_id if call["st"] is not None else None
-        system = (P.ROUND_CHECK if call["kind"] == "round" else
-                  P.system_prompt(self.rules.free_prompt, "llm" in self.round_triggers,
-                                  self.rules.cad_review == "llm", self.rules.refine_near_limit == "llm",
-                                  self.rules.setup_prepares))
+        system = P.ROUND_CHECK if call["kind"] == "round" else self._system_prompt()
         with runlog.about(round=self.round_no, design_id=design_id, controller_call=call["id"]), \
                 calls.through(self.broker, abandoned=lambda: call["dropped"],
                               row=(self.round_no, "controller", "", 0)):
             return llm.complete(
                 "controller", [{"role": "system", "content": system}, {"role": "user", "content": call["text"]}],
-                profile=self.settings.profile, schema=call["schema"], timeout_s=self.cfg["decide_timeout_s"])
+                profile=self.settings.profile, schema=call["schema"], timeout_s=self.decide_timeout_s)
 
     def _start_call(self, kind, st, snapshot, schema, rec=None):
         """(call, None) with a model call started on the pool, or (None, why) when a guard stops it."""
@@ -87,7 +84,7 @@ class ModelCalls:
                 except Exception as e:             # an API error, a refusal, a time limit
                     reply, err = None, f"{type(e).__name__}: {e}"[:300]
                 self._resolve(call, reply, err)
-            elif now - call["t0"] > call.get("timeout", self.cfg["decide_timeout_s"]):
+            elif now - call["t0"] > call.get("timeout", self.decide_timeout_s):
                 self._drop_call(call)              # a late answer is never read: nothing reads this future again
                 self._resolve(call, None, "timeout")
 

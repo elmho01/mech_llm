@@ -1,14 +1,13 @@
 CONTROLLER: the cloud model that decides what to retry, refine, vary or drop (modes mixed and llm).
 
 Sections are in the order they are sent, one per paragraph or bullet. controller_prompts.py joins them.
-*_free sections replace the plain one in llm mode (the model also starts the launches); read_cad_review is sent
-only when the mode says cad_review llm; action_end_round and read_round only while rounds are on. round_check is a system
-prompt of its own, for the one question "end this round?". variant_slot_rule and
-read_repeat_stopped are left out in llm mode. start_reply_hint goes in the first-launch message.
-*_prepared sections replace the plain (or *_free) one in modes with setup_prepares (settings/modes.csv).
+*_free and *_prepared sections replace the plain one in llm mode, where the model also starts the launches and picks the
+mesh; variant_slot_rule and read_repeat_stopped are left out there. action_end_round and read_round are sent only while
+rounds are on. round_check is a system prompt of its own, for the one question "end this round?". start_reply_hint goes in
+the first-launch message.
 
 {max_actions}, {max_why}, {max_advice} come from controller/controller_prompts.py;
-{refine_margin_pct} from rules.refine_margin, {fix_cap} from settings/value_table.json (controller.fix_cap), {cad_review_rounds} from its settings block.
+{refine_margin_pct}, {fix_cap} and {cad_review_rounds} from the settings of the mode (controller/).
 
 === role ===
 You are the controller of an automated design-and-simulation campaign for mechanical parts. The operator fixed the problem: requirements, limits, checks and compute budget. You choose how the work goes on: which design to retry, refine, vary or discard, and with which run settings. You cannot change the requirements, the limits, the checks or the budget: none of your actions does that.
@@ -72,9 +71,6 @@ A launch_variant is legal only when a GPU slot is free (a new design would only 
 
 === failed_resolve_rule ===
 - Under "designs", "failed_resolve" shows a design's re-solves that failed since its last good solve (how often, and the last one's fidelity and error): check it before you refine.
-
-=== refine_near_limit_rule ===
-- A result whose deflection or safety factor is within {refine_margin_pct}% of its limit, passing or not, is not settled: the mesh alone could change the verdict. It is listed under "designs" with "needs_finer_solve" (the limits it is close to and the fidelity to use). Refine that design with settings.fidelity set to that level and priority "high", in place of keeping it and before other work on it. Until then it does not count toward the goal. Do not refine a result that misses the mass limit or misses deflection or safety factor by more than that: it fails anyway.
 
 === optional_settings ===
 Optional on every launching action: priority "high", "normal" or "low", and settings inside "setting_bounds". Leave settings out to use the defaults.

@@ -73,18 +73,17 @@ The live view does the same from the browser (see "Watching and running from the
 
 | Option | Meaning |
 |---|---|
-| `--mode NAME` | Who controls the campaign: `static`, `rules`, `mixed` or `llm` (default `llm`), one column each in `settings/modes.csv` |
+| `--mode NAME` | Who controls the campaign: `static`, `rules`, `mixed` or `llm` (default `llm`), one file each in `controller/` |
 | `-n N` | Designs to start with (default 4) |
 | `--yes` | Launch without asking for approval |
 | `--active` | Any mode: the model asks the few questions that matter most, all answered in one reply. The replies set the criteria and are added to the request the planner reads |
 | `--answers PATH` | With `--active`: reuse the answers saved in this file, or ask and save them there |
 | `--goal N` | Stop early when N designs meet every limit (counted across rounds) |
-| `--rounds N` | The most rounds to run (default 3, `settings/value_table.json` `rounds.max_rounds`); 1 turns rounds off. `static` always runs one |
+| `--rounds N` | The most rounds to run (default 3, `max_rounds` in the mode's file); 1 turns rounds off. `static` always runs one |
 | `--cad-review N` | Rebuilds the CAD picture review may ask for, 0 to 3 (0: no review; default 3). No effect in `static`; in `llm` the model may change it per design |
 | `--round-check N` | `llm` only: ask the model whether to end the round after every N failed designs (default 0: never) |
 | `--spending JSON` | Cap for all rounds together, for example `'{"usd": 0.05, "cpu_hours": 1, "gpu_hours": 1}'` (the default in `llm` and `mixed`, and in `rules` when it runs rounds) |
 | `--profile P` | Model placement: `hybrid`, `all_cloud`, `all_local` |
-| `--table PATH` | A value table other than `settings/value_table.json` |
 | `--workdir DIR` | Where the run is written (default `runs/campaigns/<timestamp>`) |
 | `--ui` | Set by the live view when it starts a campaign: questions are answered there, not in a terminal |
 | `--intake-only` | Only read the request into criteria, save them to `intake.json`, and stop |
@@ -105,7 +104,7 @@ In `rules`, `mixed` and `llm` mode a request runs in up to three rounds. A round
 2. You read the plan, then type your feedback. The agent redoes the plan with it and shows it again. Press Enter to accept the plan, `d` to drop its written feedback, or `q` to stop.
 3. The planner writes the next designs and you approve them.
 
-`--yes` skips steps 2 and 3. The criteria stay the same in every round. See `settings/modes.md`, "Rounds".
+`--yes` skips steps 2 and 3. The criteria stay the same in every round.
 
 ### Modes
 
@@ -114,11 +113,11 @@ In `rules`, `mixed` and `llm` mode a request runs in up to three rounds. A round
 | `static` | Nobody: fixed settings, no rerun, no cancel |
 | `rules` | Code: reruns with a hint inside a cap, and stops on a repeated failure. The cloud model still writes the designs' briefs, reviews the CAD pictures and works between rounds |
 | `llm` | The cloud model with full control: every decision, the first-launch settings, which launch starts when; no rerun, refine or fix caps |
-| `mixed` | The cloud model, at every failure and every solve, inside the value table's caps; code starts the launches; the rules answer when the model cannot |
+| `mixed` | The cloud model, at every failure and every solve, inside the caps; code starts the launches; the rules answer when the model cannot |
 
 `static` and `rules` are the baselines. Neither has a cloud controller; `static` also has no CAD picture review, so it differs from `rules` by more than who decides. In every mode a design that leaves the envelope or has material inside a keep-out box fails (`out_of_bounds`) and is not simulated. `llm` and `mixed` need a spending budget, because they end when enough designs meet every limit or compute runs out.
 
-The modes are the columns of `settings/modes.csv`, and each row is one rule: who decides after a failure and after a solve, which caps apply, who starts the launches, which controller prompt is used. `mixed` is the model inside the value table's caps, with code starting the launches; `llm` is the model with full control (it also starts every launch, and the caps are lifted). `settings/modes.md` explains each rule. A new mode is a new column: `--mode my_mode`.
+Each mode is one file in `controller/`, with its settings at the top: who decides after a failure and after a solve, which caps apply, who starts the launches. `mixed` is the model inside the caps, with code starting the launches; `llm` is the model with full control (it also starts every launch, and the caps are lifted). `settings/modes.md` explains each rule. A new mode is a new column: `--mode my_mode`.
 
 ### What a run writes
 
@@ -181,8 +180,8 @@ campaign/                  a session and its AuCaM campaigns (one per round), th
   session.py, live_campaign.py, exec_campaign.py, flow_bridge.py, calls.py, budget.py, ledger.py,
   CODE_STRUCTURE.md
 controller/                what follows each stage, and what starts next
-  base.py, static_mode.py, rules_mode.py, campaign_controller.py (mixed, llm), controller_llm.py,
-  controller_calls.py, controller_prompts.py, mode_rules.py, start_policy.py, campaign_log.py
+  base.py, static_mode.py, rules_mode.py, mixed_mode.py, llm_mode.py, controller_llm.py,
+  controller_calls.py, controller_prompts.py, campaign_log.py
 agents/                    the model-driven agents
   planner.py, builder.py, cad_review.py, setup.py, setup_llm.py, evolution.py
 stages/                    design, setup and solve

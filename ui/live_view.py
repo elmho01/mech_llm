@@ -398,7 +398,7 @@ def solves(design_dir):
             continue
         level = (rec.get("inputs") or {}).get("fidelity") or ""
         nodes = (rec.get("mesh") or {}).get("n_nodes")
-        if not level and nodes:             # no fidelity levels (setup_prepares): the mesh is named by its size
+        if not level and nodes:             # no fidelity levels (llm mode): the mesh is named by its size
             level = f"{nodes:,} nodes"
         out.append({"folder": path.parent, "at": at, "metrics": metrics, "fidelity": level})
     return sorted(out, key=lambda s: s["at"])

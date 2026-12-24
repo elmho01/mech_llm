@@ -5,7 +5,7 @@ rerun_hint      added under the face table when setup is rerun
 everything else sent back in the same chat when its answer is rejected or doubted
                 (only when setup_attempts is more than 1)
 
-Modes with setup_prepares (settings/modes.csv) also ask the setup_check model (settings/llm_config.json):
+llm mode (model_checks_setup) also asks the setup_check model (settings/llm_config.json):
 face_check          system prompt: are the faces right, and how should the part be meshed
 face_check_picture  added when the model is sent the picture
 mesh_check          system prompt: is this mesh and input deck fit to solve

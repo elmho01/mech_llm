@@ -228,7 +228,7 @@ class Launch:
 
     def fidelity(self):
         """The mesh level of this launch. None in llm mode, where a model picks the mesh numbers."""
-        return None if self.settings.setup_prepares else self.settings.fidelity
+        return None if self.settings.model_checks_setup else self.settings.fidelity
 
     def finish(self, status, reason=None, error=None, result=None, **extra):
         """Build the StageRecord with what the launch used, save it and return it. First counts the CPU time of
@@ -342,7 +342,7 @@ def setup_stage(job: JobSpec, settings: RunSettings, workdir, try_dir, *, choice
     """One setup launch on the design saved in try_dir: choose the faces, mesh the part, write the input deck.
 
     choice: keep these faces and only mesh again (a finer re-solve); view_path and setup_warnings are then those of the
-    setup that chose them. With settings.setup_prepares (llm mode) a cloud model checks the faces and picks and judges
+    setup that chose them. With settings.model_checks_setup (llm mode) a cloud model checks the faces and picks and judges
     the mesh; otherwise the mesh is settings.fidelity's level and code judges it.
 
     A failure carries a result record. Its reason is faces, interface_missing, invalid_choice, llm_error, face_review,
@@ -356,7 +356,7 @@ def setup_stage(job: JobSpec, settings: RunSettings, workdir, try_dir, *, choice
             return launch.cancelled(why, design_rec, try_dir=str(tdir))
         setup_dir = fresh(tdir / "setup")
         volume = design_rec["result"]["volume_mm3"]
-        if settings.setup_prepares:
+        if settings.model_checks_setup:
             out = run_checked_setup(job, step, volume, setup_dir, radius_file=tdir / "radius.json", choice=choice,
                                     mesh_numbers={k: getattr(settings, k) for k in MESH_NUMBERS},
                                     max_nodes=settings.max_nodes, **_agent_options(launch))

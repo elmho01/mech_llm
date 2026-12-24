@@ -36,6 +36,8 @@ def rules_action(st, rec, rerun_cap):
 
 class RulesMode(StageController):
     mode = "rules"
+    max_rounds = 3
+    splits_budget = True
 
     def step(self, obs, result):
         super().step(obs, result)
@@ -46,7 +48,7 @@ class RulesMode(StageController):
         return self._hotter(st, stage)
 
     def after_failure(self, st, rec):
-        action = rules_action(st, rec, self.table["rules"]["rerun_cap"])
+        action = rules_action(st, rec, self.rerun_cap)
         self._log(st, rec, action)
         st.closer = ("rules", action.why)
         if action.kind == "rerun":

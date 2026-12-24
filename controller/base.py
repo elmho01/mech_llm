@@ -1,13 +1,13 @@
 """What every mode shares: launching the stages of each design, reading what they report, and ending the round.
 
-A mode is a class of its own: static_mode.py, rules_mode.py, and campaign_controller.py for mixed and llm. When a stage
-ends, this class reads its StageRecord and queues the usual next launch (design, setup, solve). The mode says the rest:
+A mode is a class of its own, in static_mode.py, rules_mode.py, llm_mode.py or mixed_mode.py. When a stage ends, this
+class reads its StageRecord and queues the usual next launch (design, setup, solve). The mode says the rest:
 
     after_failure(st, rec)     a stage of design st failed
     after_solve(st, rec)       a simulation of design st succeeded
     step(obs, result)          what else the mode does on every poll of AuCaM
 
-and it may change the settings at the top of the class. st is the DesignState, rec the StageRecord of the stage that
+and it may change any setting at the top of the class. st is the DesignState, rec the StageRecord of the stage that
 ended. The usual answers are at hand: _keep, _rerun, _solve_finer, _settle.
 
 A round ends (_end) when enough designs meet every limit, the budget is used up, nothing is left to try, or you type
@@ -21,6 +21,7 @@ import time
 from dataclasses import dataclass, field
 
 from aucam import CampaignController, LaunchPriority, LaunchRequest, PolicyResult
+from aucam.scheduler import FIFOSchedulingPolicy
 
 from agents.setup_llm import MESH_NUMBERS
 from campaign import calls
@@ -60,7 +61,7 @@ class Action:
 class RoundInfo:
     """Which round of a session this campaign is."""
     number: int
-    of: int                    # rounds.max_rounds
+    of: int                    # the most rounds of the session
     feedback: str = ""         # what the round before concluded and sent to the planner ("": none)
 
 
@@ -69,7 +70,7 @@ class DesignState:
     job: JobSpec
     launches: dict = field(default_factory=lambda: {s: 0 for s in STAGES})
     reruns: int = 0
-    rule_fixed: set = field(default_factory=set)         # stages the rules have fixed (routine_failures_to_rules)
+    rule_fixed: set = field(default_factory=set)         # stages the rules have rerun once (mixed)
     closer: tuple | None = None                          # (who, why) of the last decision on this design
     records: list = field(default_factory=list)          # StageRecords, oldest first
     design: StageRecord | None = None                    # the valid design the next setup works on
@@ -129,12 +130,34 @@ def read_script(path):
 
 class StageController(CampaignController):
     """The controller of one round. See the module docstring."""
-    # ---- what a mode may change ----
+    # ---- settings: a mode file may change any of these ----
     mode = ""
-    picture_review = True        # may the CAD picture review ask for rebuilds
-    stop_repeats = True          # stop a design whose rerun made the same script or chose the same faces again
-    confirm_near_limit = True    # a result close to a limit needs a finer solve before it counts
+    run_settings = dict(             # of every launch; what each one means is in schemas.RunSettings
+        design_attempts=1, design_temperature=0.4, setup_attempts=1, setup_temperature=0.1, timeout_s=300,
+        fidelity="coarse", solver_threads=4, cad_review_rounds=3, view=True)
+    goal = 3                         # the run ends when this many designs meet every limit (--goal)
+    max_rounds = 1                   # the most rounds of a session (--rounds); 1: the mode runs no rounds
+    rerun_cap = 2                    # reruns of one design
+    failure_limit = 4                # failed stages and missed limits after which a design gets no further launch
+    design_hotter = 0.0              # added to the temperature of a design or setup launch, per rerun
+    setup_hotter = 0.2
+    stop_repeats = True              # stop a design whose rerun made the same script or chose the same faces again
+    picture_review = True            # may the CAD picture review ask for rebuilds
+    confirm_near_limit = True        # a result close to a limit needs a finer solve before it counts
+    refine_margin = 0.10             # what counts as close, as a fraction of the limit
+    model_decides = False            # a cloud model decides what follows a stage; the run then needs a budget
+    splits_budget = False            # each round gets an equal share of what is left, instead of all of it
+    cloud_reserve_usd = 0.005        # held back from a round for the model calls before the next one
+    model_starts_launches = False    # the model says which waiting launch starts, instead of first in, first out
+    round_check_every = 0            # mixed, llm: ask whether to end the round after this many failed designs (0: never)
 
+    @classmethod
+    def all_settings(cls):
+        """Every setting of the mode, for the run log."""
+        kinds = (bool, int, float, str, dict)
+        return {k: getattr(cls, k) for k in dir(cls) if not k.startswith("_") and isinstance(getattr(cls, k), kinds)}
+
+    # ---- what a mode says ----
     def after_failure(self, st, rec):
         raise NotImplementedError
 
@@ -144,21 +167,29 @@ class StageController(CampaignController):
     def step(self, obs, result):
         self._launch_first(result)
 
+    def start_policy(self):
+        """Which waiting launch AuCaM starts next."""
+        return FIFOSchedulingPolicy()
+
     # ---- set up ----
-    def __init__(self, jobs, *, table=None, workdir="runs/campaigns", name="exec", spending=None, echo=False,
-                 round_info=None, first_hints=None):
-        """table: a value table (None: value_table.json). round_info: the RoundInfo of a session's round (None: a
-        campaign on its own). first_hints: design_id -> the hint of its first CAD launch (a design that starts from an
-        earlier round's script)."""
+    def __init__(self, jobs, *, workdir, name, goal=None, settings=None, round_check_every=None, spending=None,
+                 echo=False, variant_planner=None, round_info=None, first_hints=None):
+        """goal, settings, round_check_every: in place of the mode's (settings: only the run settings that change).
+        variant_planner: (history, advice) -> PlanItem for a fresh variant (mixed, llm). round_info: the RoundInfo of a
+        session's round (None: a campaign on its own). first_hints: design_id -> the hint of its first CAD launch (a
+        design that starts from an earlier round's script)."""
         super().__init__(launch=[])
         if len({j.design_id for j in jobs}) != len(jobs):
             raise ValueError("two jobs have the same design_id")
         self.campaign_name = name
-        self.table = load_table(table)
-        self.settings = RunSettings.model_validate(self.table["settings"])
+        self.table = load_table()               # the machine, and what each stage takes of it
+        self.settings = RunSettings.model_validate({**self.run_settings, **(settings or {})})
         if not self.picture_review:
             self.settings = self.settings.model_copy(update={"cad_review_rounds": 0})
-        self.goal = self.table["goal"]
+        self.goal = goal or self.goal
+        if round_check_every is not None:
+            self.round_check_every = round_check_every
+        self.variant_planner = variant_planner
         self.round = round_info
         self.round_no = round_info.number if round_info is not None else 1
         self.costs = Budget(spending, round_no=self.round_no)      # live_campaign gives it the ledger
@@ -194,24 +225,21 @@ class StageController(CampaignController):
 
     # ---- launching ----
     def _launch_settings(self, st, stage):
-        """What the mode adds to the table's settings for a launch."""
+        """What the mode adds to its run settings for a launch."""
         return {}
 
     def _settings_for(self, st, stage, overrides=None):
-        """The run settings of one launch: the table's, then the mode's, then the launch's own."""
+        """The run settings of one launch: the mode's, what it adds now, then the launch's own."""
         changes = {**self._launch_settings(st, stage), **(overrides or {})}
         return RunSettings.model_validate({**self.settings.model_dump(), **changes}) if changes else self.settings
 
     def _hotter(self, st, stage):
-        """The temperature of a rerun: a little higher each time (rerun in value_table.json)."""
+        """The temperature of a rerun: a little higher each time."""
         if not st.reruns or stage == "solve":
             return {}
-        step = self.table["rerun"]
-        if stage == "setup":
-            t = self.settings.setup_temperature + step["setup_temperature_step"] * st.reruns
-            return {"setup_temperature": round(min(t, 1.0), 3)}
-        t = self.settings.design_temperature + step["design_temperature_step"] * st.reruns
-        return {"design_temperature": round(min(t, 1.0), 3)}
+        now, more = ((self.settings.setup_temperature, self.setup_hotter) if stage == "setup" else
+                     (self.settings.design_temperature, self.design_hotter))
+        return {f"{stage}_temperature": round(min(now + more * st.reruns, 1.0), 3)}
 
     def _meshing_needs_gpu(self, settings):
         """Does a setup that only meshes again (the same faces) call a local model?"""
@@ -366,11 +394,11 @@ class StageController(CampaignController):
 
     def _failure_limit_hit(self, st, rec):
         """Count a failure event (a failed stage, or a solve that misses a limit) on this design alone, for its whole
-        life. True once it has had rounds.design_failure_limit of them."""
+        life. True once it has had failure_limit of them."""
         metrics = (rec.result or {}).get("metrics") if rec.stage == "solve" and rec.status == "success" else None
         report = scoring.check(metrics, C.limits_from_job(st.job), rec.fidelity) if metrics else {"limits": []}
         st.failure_events += rec.status == "failed" or not all(c["ok"] for c in report["limits"])
-        return st.failure_events >= self.table["rounds"]["design_failure_limit"]
+        return st.failure_events >= self.failure_limit
 
     def _stop_design(self, st, rec):
         """No further launch for this design: it ends with its best solve (the one just made counts)."""
@@ -493,7 +521,7 @@ class StageController(CampaignController):
         no solve, it is confirmed, or a finer solve failed."""
         if not self.confirm_near_limit or st.best_solve is None or st.finer_failed or self._confirmed(st):
             return None
-        return self.table["rules"].get("refine_margin", C.REFINE_MARGIN)
+        return self.refine_margin
 
     def _near(self, st):
         """The limits the best solve is too close to for a verdict; empty: none."""
@@ -503,7 +531,7 @@ class StageController(CampaignController):
         return C.near_limits((st.best_solve.result or {}).get("metrics") or {}, C.limits_from_job(st.job), margin)
 
     def _solve_finer(self, st, rec):
-        """The same design and faces, one level finer. Not counted against refine_cap."""
+        """The same design and faces, one level finer. Not counted as one of the model's refines."""
         finer = C.next_fidelity(st.best_solve.fidelity)
         why = f"close to the {' and '.join(self._near(st))} limit: solving again at {finer}"
         self._log(st, rec, Action("next", "setup", why=why), decider="code")
@@ -604,8 +632,8 @@ class StageController(CampaignController):
         if self.ended:
             return True
         n = C.goal_count(self._rows(), self.limits, self.priorities)
-        runlog.write("goal_check", round=self.round_no, meet_every_limit=n, needed=self.goal["feasible_designs"])
-        if n >= self.goal["feasible_designs"]:
+        runlog.write("goal_check", round=self.round_no, meet_every_limit=n, needed=self.goal)
+        if n >= self.goal:
             self._end("requirements_met")
             return True
         return False
@@ -627,7 +655,7 @@ class StageController(CampaignController):
         self.switch.stop_now(why)
         word = "Round" if self.round is not None else "Campaign"      # AuCaM's campaign runs all the rounds
         said = {"llm_end_round": "the LLM ended the round.",
-                "requirements_met": f"{self.goal['feasible_designs']} designs meet every limit.",
+                "requirements_met": f"{self.goal} designs meet every limit.",
                 "compute_exhausted": "the budget AuCaM tracks is used up.",
                 "stopped_by_user": "you asked to stop.",
                 "no_further_work": "every design is finished, the goal is not met, and the LLM has nothing more "
