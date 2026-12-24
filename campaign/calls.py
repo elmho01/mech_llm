@@ -2,13 +2,13 @@
 
 llm.complete() asks current() for a Broker. Outside a campaign there is none and the call goes straight to the
 model. Inside one, the calling thread posts a Request and waits; the controller turns it into a `local_call` or
-`cloud_call` workflow (take_new, in decide()), and that workflow makes the call (exec_campaign._run_call). So AuCaM
+`cloud_call` workflow (take_new, in decide()), and that workflow makes the call (aucam_run.call_block). So AuCaM
 starts every model call, holds its budget while it runs and charges what it used.
 
 Who waits on a call
   a design or setup stage   its thread runs under run_in(broker, launch, fn). The stage's workflow claims the GPU
                             its local calls use, so a call it asks for claims none itself (only a sliver of a CPU).
-                            Its GPU-hour limit (value table) is shared by its local calls: each may use what the
+                            Its GPU-hour limit (aucam_run.LIMITS) is shared by its local calls: each may use what the
                             earlier ones left
   the controller, the scheduler, the planner     their pool threads use through(broker, abandoned=...). A local
                             call that no stage asked for claims one GPU itself
@@ -31,7 +31,7 @@ LOCAL_CALL, CLOUD_CALL = "local_call", "cloud_call"
 CALL_CPU_HOURS = 0.01        # limit of one call's own CPU time (its thread only sends and reads)
 CALL_GPU_HOURS = 0.1         # limit of a local call that no stage asked for
 # What a call claims: a cloud call only waits on the network, so it claims a sliver of a CPU, which fits the margin
-# exec_campaign adds to the capacity (stages claim whole CPUs). A local call that a stage asked for does the same:
+# aucam_run adds to the capacity (stages claim whole CPUs). A local call that a stage asked for does the same:
 # the stage's workflow holds the GPU. A local call that nobody asked for claims a GPU itself.
 CPU_SLIVER = 0.01
 LIMITS = {LOCAL_CALL: {"cpu_hours": CALL_CPU_HOURS, "gpu_hours": CALL_GPU_HOURS},
@@ -73,10 +73,10 @@ def run_in(broker, launch, fn):
 
 
 def launch_spent():
-    """(meter totals, number of calls) of the model calls the stage launch on this thread has made."""
+    """What the model calls of the stage launch on this thread have used so far (meter.py)."""
     asked = _CURRENT.get()
     if asked is None or asked[1] is None:
-        return meter.blank(), 0
+        return meter.blank()
     return asked[0].launch_spent(asked[1])
 
 
@@ -88,7 +88,7 @@ class Request:
         self.row = row                        # the ledger row it is filed under
         self.resources = {"gpus": 1} if kind == LOCAL_CALL and launch is None else {"cpus": CPU_SLIVER}
         self.switch = switch                  # cuts this call off (processes.py)
-        self.meter = meter.Meter()            # what this call used: what its workflow reports to AuCaM
+        self.used = meter.blank()             # what this call used: its workflow reports it to AuCaM
         self.reply = self.error = None
         self.why = None                       # why it was failed without waiting for a reply
         self.state = "new"                    # new, queued (handed to AuCaM), running, done
@@ -99,11 +99,11 @@ class Request:
         self._context = contextvars.copy_context()      # the caller's context variables
 
     def run(self):
-        """Make the call, on the call workflow's thread: in the caller's context, booked on this call's meter."""
+        """Make the call, on the call workflow's thread: in the caller's context, counted in self.used."""
         self._context.run(self._run)
 
     def _run(self):
-        meter.CURRENT.set(self.meter)
+        meter.CURRENT.set(self.used)
         _CURRENT.set(None)
         try:
             with self.switch.active():
@@ -126,12 +126,12 @@ class Broker:
     # ---- the stage launches ----
     def stage_started(self, launch, row):
         with self._lock:
-            self._launches[launch] = {"refused": None, "row": row, "spent": meter.blank(), "calls": 0}
+            self._launches[launch] = {"refused": None, "row": row, "spent": meter.blank()}
 
     def launch_spent(self, launch):
         with self._lock:
             state = self._launches.get(launch)
-            return (meter.blank(), 0) if state is None else (dict(state["spent"]), state["calls"])
+            return meter.blank() if state is None else dict(state["spent"])
 
     def stage_ended(self, launch):
         with self._lock:
@@ -235,9 +235,7 @@ class Broker:
         with self._lock:
             state = self._launches.get(req.launch)
             if state is not None:
-                used = req.meter.totals()
-                state["calls"] += 1
-                for k, v in used.items():
+                for k, v in req.used.items():
                     state["spent"][k] += v
             req.why = req.why or why
             req.state = "done"

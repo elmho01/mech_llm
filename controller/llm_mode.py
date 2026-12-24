@@ -18,6 +18,7 @@ from aucam.scheduler import FIFOSchedulingPolicy
 
 from agents.setup_llm import MESH_NUMBERS, MESH_RANGES
 from campaign import calls
+from campaign.aucam_run import CLAIMS, CPUS, GPU_SLOTS, LIMITS, PARALLEL, STAGES
 from controller import controller_llm as C
 from controller import controller_prompts as P
 from controller.base import Action, DesignState, StageController, read_script
@@ -26,7 +27,6 @@ from controller.controller_calls import ModelCalls
 from controller.rules_mode import rules_action
 from core import llm
 from core import scoring
-from core.value_table import STAGES, cpu_threads, local_model_limit
 from stages.launch import design_hint, length_hint, retry_prompt, setup_hint
 
 # what the model may set per launch: [lowest, highest]
@@ -246,10 +246,9 @@ class LLMMode(ModelCalls, StageController):
         """The machine as the model sees it: what is running and the limits."""
         in_flight = {s: sum(1 for d in self.designs.values() if d.inflight == s) for s in STAGES}
         if self.model_starts_launches:           # its prompt speaks of local_model_limit, not gpu_slots
-            return {"in_flight": in_flight, "local_model_limit": local_model_limit(self.table),
-                    "cpu_cores": cpu_threads(self.table)}
-        return {"in_flight": in_flight, "parallel": self.table["parallel"], "claims": self.table["claims"],
-                "gpu_slots": self.table["capacity"].get("gpus"), "cpu_cores": cpu_threads(self.table)}
+            return {"in_flight": in_flight, "local_model_limit": GPU_SLOTS, "cpu_cores": CPUS}
+        return {"in_flight": in_flight, "parallel": PARALLEL, "claims": CLAIMS, "gpu_slots": GPU_SLOTS,
+                "cpu_cores": CPUS}
 
     def _state(self, st):
         if st.terminal:
@@ -479,14 +478,10 @@ class LLMMode(ModelCalls, StageController):
         if not applied and self._quiet():
             self._end("no_further_work")
 
-    def _gpu_slots(self):
-        """How many design or setup launches may run at once: the GPU slots of the machine."""
-        return max(1, int(self.table["capacity"].get("gpus", 1)))
-
     def _gpu_free(self):
         """Is a GPU slot free: fewer design and setup launches running or queued than slots."""
         busy = sum(1 for d in self.designs.values() if d.inflight in ("design", "setup"))
-        return busy + len(self._planning()) < self._gpu_slots()
+        return busy + len(self._planning()) < GPU_SLOTS
 
     # ---- idle trigger and the start call ----
     def _begin(self):
@@ -522,7 +517,7 @@ class LLMMode(ModelCalls, StageController):
             if st.awaiting is not None:
                 return []
             n_gpu += st.inflight in ("design", "setup")
-        if n_gpu < self._gpu_slots() and len(self.designs) + len(self._planning()) < self.max_designs:
+        if n_gpu < GPU_SLOTS and len(self.designs) + len(self._planning()) < self.max_designs:
             return ["gpu"]
         return []
 
@@ -896,8 +891,7 @@ class LLMStartPolicy(FIFOSchedulingPolicy):
         running = [{"design_id": d, "stage": st.inflight} for d, st in self.c.designs.items()
                    if st.inflight and f"{d}/{st.inflight}/{st.launches[st.inflight]}" not in waiting]
         return {"decision_point": "schedule", "waiting": rows, "running": running,
-                "cpu_cores": cpu_threads(self.c.table), "local_model_limit": local_model_limit(self.c.table),
-                "launch_limits": self.c.table["limits"], "budget": self.c._budget()}
+                "cpu_cores": CPUS, "local_model_limit": GPU_SLOTS, "launch_limits": LIMITS, "budget": self.c._budget()}
 
     def _running(self, ctx):
         return sum(ctx.running_by_type.get(s, 0) for s in STAGES)
@@ -905,7 +899,7 @@ class LLMStartPolicy(FIFOSchedulingPolicy):
     def _model_slots(self, ctx):
         """How many more design or setup launches the limit on the local model allows."""
         busy = sum(ctx.running_by_type.get(s, 0) for s in MODEL_STAGES)
-        return max(0, local_model_limit(self.c.table) - busy)
+        return max(0, GPU_SLOTS - busy)
 
     def _record(self, snap, start, why, error):
         with open(self.c.workdir / "schedule.jsonl", "a") as f:

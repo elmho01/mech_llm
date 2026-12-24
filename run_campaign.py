@@ -39,7 +39,7 @@ Options:
   --plan-only                      plan the designs, save plan.json, and stop
   --from-plan PATH                 start from the criteria and designs of a saved plan.json, with no planner call
 
-Every round is one AuCaM campaign (live_campaign.py): AuCaM starts every stage and model call of the round, and
+Every round is one AuCaM campaign (aucam_run.py): AuCaM starts every stage and model call of the round, and
 the ledger (ledger.csv in the run folder, one row per stage) is the only book. The planner and the evolution agent
 between rounds are plain calls, booked in the same ledger.
 
@@ -56,15 +56,14 @@ import pathlib
 import select
 import sys
 
+from campaign import books
 from campaign import calls
-from campaign import ledger
-from campaign import live_campaign
 from core import llm
 from agents import planner
 from ui import run_flowchart
 from core import runlog
 from campaign import session
-from campaign.budget import limits_from_option
+from campaign.aucam_run import AucamSession
 from controller.llm_mode import BOUNDS, LLMMode
 from controller.mixed_mode import MixedMode
 from controller.rules_mode import RulesMode
@@ -239,7 +238,7 @@ def print_report(run, name, workdir, book):
     print(f"\nround {name}: {run.end_reason}")
     round_no = run.controller.round_no
     print("this round in AuCaM's ledger (planning and review included):")
-    print(ledger.table(book.rows(round=round_no)))
+    print(books.table(book.rows(round=round_no)))
     print("plan", workdir / "plan.json", "; log", workdir / "events.txt")
     try:
         print("flowchart", run_flowchart.write_flowchart(workdir))
@@ -317,7 +316,7 @@ def main(argv=None):
     name = f"campaign_{mode.mode}_{stamp}"
     workdir = pathlib.Path(args.workdir) if args.workdir else OUT / stamp
     workdir.mkdir(parents=True, exist_ok=True)
-    spending = limits_from_option(args.spending, mode.model_decides or rounds > 1)
+    spending = books.limits_from_option(args.spending, mode.model_decides or rounds > 1)
 
     keyboard = session.Keyboard(workdir, from_view=args.ui)
     console = None
@@ -328,14 +327,12 @@ def main(argv=None):
     announce(workdir)
     if not (args.intake_only or args.plan_only):
         print(describe_checks(mode, changed, goal, rounds, round_check))
-    campaign = live_campaign.LiveCampaign(
-        name=name, workdir=workdir, mode=mode, spending=spending, settings=changed, round_check_every=round_check,
-        summary_path=str(OUT / f"{name}_summary.txt"))
+    campaign = AucamSession(name=name, workdir=workdir, mode=mode, settings=changed, round_check_every=round_check,
+                            summary_path=str(OUT / f"{name}_summary.txt"))
     interactive = args.ui or sys.stdin.isatty()
-    runlog.write("request", request=request, options=vars(args), interactive=interactive)
+    runlog.write("request", request=request, spending=spending, options=vars(args), interactive=interactive)
     try:
-        return campaign.run(lambda c: drive(c, request, args, workdir, name, goal, spending, rounds, keyboard,
-                                            interactive, saved))
+        return drive(campaign, request, args, workdir, name, goal, spending, rounds, keyboard, interactive, saved)
     finally:
         (workdir / "prompt.json").unlink(missing_ok=True)
         if console is not None:
@@ -344,14 +341,13 @@ def main(argv=None):
 
 
 def drive(campaign, request, args, workdir, name, goal, spending, rounds, keyboard, interactive, saved=None):
-    """What happens inside the AuCaM campaign: plan, then the rounds. Returns the exit code."""
+    """The plan, then the rounds. Returns the exit code."""
     keyboard.feed()
     planned = saved
     try:
         if args.intake_only:
             with campaign.model_calls("plan", 1):
                 intake = read_intake(request, args, keyboard)
-            campaign.spent()                        # waits until the last call is in the ledger
             (workdir / "intake.json").write_text(json.dumps(intake, indent=1))
             return 0
         if planned is None:
@@ -373,7 +369,6 @@ def drive(campaign, request, args, workdir, name, goal, spending, rounds, keyboa
         return 0
     criteria, jobs = planned
     if args.plan_only:
-        campaign.spent()
         save_plan(workdir, criteria.brief.request, criteria, jobs)     # with any --active replies
         return 0
 

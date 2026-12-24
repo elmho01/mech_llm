@@ -137,9 +137,9 @@ At the top of `<timestamp>/`: `ledger.csv` (AuCaM's ledger, one row per stage), 
 
 ### Budget and ledger
 
-Every round is its own AuCaM campaign, built from the settings as they are when the round starts, so a change you approve between rounds holds from the next round. `--spending` is the whole session's cap; `session.py` gives each round what is left of it (`round_share`), and the ledger (`ledger.py`, `ledger.csv`) is what counts. The planner and the evolution agent between rounds are plain model calls: their cost is booked in the ledger and comes off the next round's budget. Inside a round every model call runs as its own `local_call` or `cloud_call` workflow (`calls.py`), and each workflow reports its spend so far every 2 s while it runs (`meter.py`). `ledger.py` files what AuCaM charged into one row per stage of a design (and one each for planning, the controller and the evolution agent of a round).
+Every round is its own AuCaM campaign, built from the settings as they are when the round starts, so a change you approve between rounds holds from the next round. `--spending` is the whole session's cap; `session.py` gives each round what is left of it (`round_share`), and the ledger (`books.py`, `ledger.csv`) is what counts. The planner and the evolution agent between rounds are plain model calls: their cost is booked in the ledger and comes off the next round's budget. Inside a round every model call runs as its own `local_call` or `cloud_call` workflow (`calls.py`), and reports its tokens and dollars (`meter.py`). `books.py` files what AuCaM charged into one row per stage of a design (and one each for planning, the controller and the evolution agent of a round).
 
-AuCaM charges a launch the CPUs and GPUs it claims times its run time (`settings/value_table.json`, block `claims`): design and setup claim 1 CPU and 1 GPU each, so at most `capacity.gpus` (2) local model calls run at once; a solve claims its threads (4) and no GPU; a model call that a stage asks for is held by the stage, and a local call nobody asked for (the controller's, the scheduler's) claims 1 GPU. Each launch also has its own limit (`limits`). A call AuCaM will not start because the budget has no room for it ends the launch that asked for it as cancelled.
+AuCaM charges a launch the CPUs and GPUs it claims times its run time (`CLAIMS` at the top of `campaign/aucam_run.py`): design and setup claim 1 CPU and 1 GPU each, so at most `GPU_SLOTS` (2) local model calls run at once; a solve claims its threads (4) and no GPU; a model call that a stage asks for is held by the stage, and a local call nobody asked for (the controller's, the scheduler's) claims 1 GPU. Each launch also has its own limit (`LIMITS`). A call AuCaM will not start because the budget has no room for it ends the launch that asked for it as cancelled.
 
 Local tokens are tracked, never limited. They are in the `local_in_tokens` and `local_out_tokens` columns of `ledger.csv`; the watts and $/kWh for their electricity cost are in `settings/llm_config.json`, `local_power`.
 
@@ -177,8 +177,7 @@ Run `run_campaign.py` from the top folder. The browser page and the viewers run 
 run_campaign.py            the command: request in, campaign out
 OVERVIEW.md                the map: the flow, what to read first, where to change things
 campaign/                  a session and its AuCaM campaigns (one per round), the budget and ledger
-  session.py, live_campaign.py, exec_campaign.py, flow_bridge.py, calls.py, budget.py, ledger.py,
-  CODE_STRUCTURE.md
+  session.py, aucam_run.py, books.py, calls.py, CODE_STRUCTURE.md
 controller/                what follows each stage, and what starts next
   base.py, static_mode.py, rules_mode.py, mixed_mode.py, llm_mode.py, controller_llm.py,
   controller_calls.py, controller_prompts.py, campaign_log.py
@@ -189,8 +188,7 @@ stages/                    design, setup and solve
 ui/                        the browser page and the flowchart
   live_view.py, live_control.py, run_flowchart.py
 core/                      shared by all of the above
-  llm.py, processes.py, loading.py, schemas.py, scoring.py, meter.py, runlog.py,
-  value_table.py (goes in the next steps)
+  llm.py, processes.py, loading.py, schemas.py, scoring.py, meter.py, runlog.py
 harnesses/                 the subprocess scripts (CAD, faces, mesh, input deck, solver, pictures)
 prompts/                   what each model is told, one file per model
 settings/                  every number, threshold, mode rule and model choice

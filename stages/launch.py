@@ -22,7 +22,6 @@ from agents.setup import fixable_by_setup, run_setup
 from agents.setup_llm import MESH_NUMBERS, run_checked_setup
 from campaign import calls
 from core import loading
-from core import meter
 from core import processes
 from core import runlog
 from core.schemas import (Cost, JobSpec, Metrics, ResultRecord, RunSettings, StageRecord,
@@ -169,15 +168,10 @@ def load_design(job, try_dir):
 
 # ---------------- records ----------------
 def launch_spend():
-    """(Cost, {prompt, completion}, model calls) of the launch on this thread: what its own work measured (the
-    stage's meter) and what its model calls used. AuCaM is charged these figures by the workflows that measured
-    them (exec_campaign); the record only says what they were."""
-    own = meter.current().totals() if meter.current() else meter.blank()
-    asked, n_calls = calls.launch_spent()
-    t = {k: own[k] + asked[k] for k in own}
-    spend = Cost(cloud_tokens=t["cloud_tokens"], local_tokens=t["local_tokens"], cpu_core_s=round(t["cpu_s"], 3),
-                 gpu_s=round(t["gpu_s"], 3), usd=round(t["usd"], 8))
-    return spend, {"prompt": t["input_tokens"], "completion": t["output_tokens"]}, n_calls
+    """(Cost, {prompt, completion}, how many) of the model calls of the launch on this thread."""
+    used = calls.launch_spent()
+    return (Cost(**{k: used[k] for k in Cost.model_fields}),
+            {"prompt": used["input_tokens"], "completion": used["output_tokens"]}, used["calls"])
 
 
 def next_record_path(d, stage):
@@ -220,7 +214,6 @@ class Launch:
         self.hint, self.launch_no, self.run_id = hint, launch_no, run_id
         self.launch_id = uuid.uuid4().hex[:8]
         self.t0 = time.time()
-        self.cpu0 = time.thread_time()   # CPU time of this launch's own thread (glue, checks, metrics)
         self.dir = pathlib.Path(workdir) / job.design_id
         self.dir.mkdir(parents=True, exist_ok=True)
         self.path = next_record_path(self.dir, stage)
@@ -231,11 +224,8 @@ class Launch:
         return None if self.settings.model_checks_setup else self.settings.fidelity
 
     def finish(self, status, reason=None, error=None, result=None, **extra):
-        """Build the StageRecord with what the launch used, save it and return it. First counts the CPU time of
-        the launch's own thread (a subprocess's CPU time is not measured: AuCaM charges the cores the stage claimed
-        times its run time)."""
+        """Build the StageRecord of the launch, save it and return it."""
         seconds = self.seconds if self.seconds is not None else {self.stage: time.time() - self.t0}
-        meter.book_row({"cpu_core_s": time.thread_time() - self.cpu0})
         spend, tokens, n_llm = launch_spend()
         rec = StageRecord(
             design_id=self.job.design_id, stage=self.stage, launch_id=self.launch_id, launch_no=self.launch_no,

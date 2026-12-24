@@ -25,7 +25,8 @@ from aucam.scheduler import FIFOSchedulingPolicy
 
 from agents.setup_llm import MESH_NUMBERS
 from campaign import calls
-from campaign.budget import Budget
+from campaign.aucam_run import CLAIMS, CPUS, LIMITS, STAGES
+from campaign.books import Budget
 from controller import controller_llm as C
 from controller.campaign_log import CampaignLog, check_lines, stage_word
 from core import loading
@@ -33,7 +34,6 @@ from core import processes
 from core import runlog
 from core import scoring
 from core.schemas import JobSpec, ResultRecord, RunSettings, StageRecord
-from core.value_table import STAGES, cpu_threads, load_table
 from stages.launch import RESULT_STAGE, finalize_result
 
 MESH_SETTINGS = MESH_NUMBERS + ("fidelity", "max_nodes")            # changing one of these means another mesh
@@ -182,7 +182,6 @@ class StageController(CampaignController):
         if len({j.design_id for j in jobs}) != len(jobs):
             raise ValueError("two jobs have the same design_id")
         self.campaign_name = name
-        self.table = load_table()               # the machine, and what each stage takes of it
         self.settings = RunSettings.model_validate({**self.run_settings, **(settings or {})})
         if not self.picture_review:
             self.settings = self.settings.model_copy(update={"cad_review_rounds": 0})
@@ -192,7 +191,7 @@ class StageController(CampaignController):
         self.variant_planner = variant_planner
         self.round = round_info
         self.round_no = round_info.number if round_info is not None else 1
-        self.costs = Budget(spending, round_no=self.round_no)      # live_campaign gives it the ledger
+        self.costs = Budget(spending, round_no=self.round_no)      # aucam_run gives it the ledger
         self.workdir = pathlib.Path(workdir).resolve()
         self.workdir.mkdir(parents=True, exist_ok=True)
         self.log = CampaignLog(self.workdir, self.mode, echo)
@@ -248,9 +247,8 @@ class StageController(CampaignController):
     def _request(self, st, stage, hint=None, priority=LaunchPriority.NORMAL, overrides=None, reuse=None):
         """reuse: a stage record whose faces this setup keeps, to mesh them again."""
         settings = self._settings_for(st, stage, overrides)
-        most = cpu_threads(self.table)          # a claim over the capacity would never start
-        if settings.solver_threads > most:
-            settings = settings.model_copy(update={"solver_threads": most})
+        if settings.solver_threads > CPUS:          # a claim over what the machine has would never start
+            settings = settings.model_copy(update={"solver_threads": CPUS})
         st.launches[stage] += 1
         st.inflight = stage
         self.signatures.add(C.launch_signature(st.job.design_id, stage, settings.model_dump(), hint))
@@ -267,14 +265,13 @@ class StageController(CampaignController):
             first = self._setup_of(st, reuse)
             ctx.update(choice=reuse.choice, try_dir=reuse.try_dir, view_path=first.view_path,
                        setup_warnings=first.warnings)
-        resources = dict(self.table["claims"][stage])      # design and setup claim the GPU their local model uses
+        resources = dict(CLAIMS[stage])      # design and setup claim the GPU their local model uses
         if stage == "solve":
             resources["cpus"] = settings.solver_threads        # a solve claims the threads it runs with
         elif reuse is not None and not self._meshing_needs_gpu(settings):
-            resources.pop("gpus", None)                        # it only meshes: no local model call
+            resources["gpus"] = 0       # it only meshes. Left out, AuCaM would fill in the GPU of the stage's claim
         return LaunchRequest.make(stage, priority, context=ctx, requester=f"controller.{self.mode}",
-                                  spending_limit=dict(self.table["limits"][stage]),
-                                  resources=resources)
+                                  spending_limit=dict(LIMITS[stage]), resources=resources)
 
     def _queue(self, st, stage, **kw):
         self.pending.append(self._request(st, stage, **kw))
@@ -293,9 +290,7 @@ class StageController(CampaignController):
     def decide(self, obs):
         """AuCaM's poll: hand over the queued launches and model calls, and say whether to end."""
         obs, result = obs or {}, PolicyResult()
-        self.costs.observe(obs.get("budget"))              # AuCaM's ledger: what has_room() reads
-        if self.costs.ledger is not None and obs.get("budget") is not None:
-            self.costs.ledger.budget(obs["budget"])        # for live_view.py
+        self.costs.observe(obs.get("budget"))              # what has_room() reads
         if self.stop.is_set():
             self._end("stopped_by_user")
         self.step(obs, result)

@@ -9,14 +9,14 @@ has a longer explanation, it is at the top of that file; this page says which fi
 run_campaign.py  ──►  session.run_session            the rounds of one request (campaign/session.py)
                           │  for each round k:
                           │    round_share()          the round's limits: what is left of --spending
-                          │    campaign.run_round()   ONE AuCaM campaign (campaign/live_campaign.py)
+                          │    campaign.run_round()   ONE AuCaM campaign (campaign/aucam_run.py)
                           │       ├─ StageController          decides what to launch and what follows each stage
                           │       ├─ scheduling policy        AuCaM's FIFO, or LLMStartPolicy in mode llm
                           │       └─ workflows (AuCaM runs them)
                           │            design / setup / solve        one stage attempt each
                           │            local_call / cloud_call       one model call each
                           │    evolution.review()  ┐  plain model calls between rounds: counted by a meter,
-                          │    planner.plan()      ┘  booked in the ledger (LiveCampaign.model_calls)
+                          │    planner.plan()      ┘  booked in the ledger (AucamSession.model_calls)
                           ▼
                       Session (session.json, ledger.csv)
 ```
@@ -33,13 +33,10 @@ waiting threads (the broker), the stage functions, and the books (the ledger).
 ### campaign/ — a session and its AuCaM campaigns
 | File | What it holds |
 |---|---|
-| `session.py` | `run_session`: the rounds, the questions between rounds (evolution agent, plan, approvals), `Keyboard` (the one reader of what you type), the budget helpers (`round_share`, `budget_used_up`, `next_step`). |
-| `live_campaign.py` | `LiveCampaign`: `run_round` builds a round's controller, policy and spec and runs the campaign; `model_calls` is the plain-call context for between rounds; `spent()` reads the ledger. |
-| `exec_campaign.py` | The workflows: `_run_stage`, `_run_call`, the shared `_watch` loop (the heartbeat); `build_spec` (the `CampaignSpec`); `register_round`; `CampaignRun`. |
-| `flow_bridge.py` | `FlowBridge.run`: a stage's subprocess as an AsyncFlow task of its workflow, so cancelling the stage kills the process tree. |
+| `session.py` | `run_session`: the rounds, the questions between rounds (evolution agent, plan, approvals), `Keyboard` (the one reader of what you type), `next_step`. |
+| `aucam_run.py` | What the machine has and each stage takes (`CPUS`, `GPU_SLOTS`, `PARALLEL`, `CLAIMS`, `LIMITS`). The workflows: `_run_stage`, `call_block`, `_watch` (the heartbeat), `FlowBridge` (a stage's programs as AsyncFlow tasks). `build_spec`. `AucamSession`: `run_round`, `model_calls` for the calls between rounds, `spent()`. |
 | `calls.py` | Model calls inside a round: `Broker` (the waiting threads), `Request` (what a call workflow runs), `through` / `run_in` (route a thread's calls through the broker). |
-| `ledger.py` | The books: `Ledger.file` (an AuCaM result), `Ledger.book` (plain calls), `spending(rows)`; `ledger.csv`, `budget.json`. |
-| `budget.py` | `Budget`: a round's limits, what AuCaM charged it, `has_room()`. |
+| `books.py` | `Ledger`: `file` (an AuCaM result), `book` (calls between rounds); `ledger.csv`, `budget.json`. `Budget`: a round's limits, what AuCaM charged it, `has_room()`. `round_share`, `used_up`. |
 
 ### controller/ — what to launch and what follows
 | File | What it holds |
@@ -61,7 +58,7 @@ The programs in `harnesses/` do the heavy computing, each in its own process.
 `llm.py` (the one client), `meter.py` (counts a call's or stage's use), `processes.py` (subprocesses, and the stop
 switch), `loading.py` (prompts and materials), `schemas.py` (every record, `RunSettings` and `StageRecord` included),
 `scoring.py` (limits and ranking),
-`value_table.py` (loads `settings/value_table.json`), `runlog.py`.
+`runlog.py`.
 
 ### Others
 `agents/` the model agents (planner, setup, CAD review, evolution) · `ui/live_view.py` the live page ·
@@ -69,8 +66,8 @@ switch), `loading.py` (prompts and materials), `schemas.py` (every record, `RunS
 
 ## The life of a round
 
-1. `run_session` computes the round's limits (`round_share`) and calls `LiveCampaign.run_round`.
-2. `run_round` makes the mode's controller for the jobs, registers it (`exec_campaign.register_round`), builds the
+1. `run_session` computes the round's limits (`round_share`) and calls `AucamSession.run_round`.
+2. `run_round` makes the mode's controller for the jobs, registers it, builds the
    `CampaignSpec` (`build_spec`) and runs `CampaignManager.run` on this thread.
 3. Every poll AuCaM calls `StageController.decide`: it hands back launch requests (the first design stages, the
    queued reruns, the model calls waiting in the broker) and decisions (CANCEL for a design the model cancelled).
@@ -84,15 +81,15 @@ switch), `loading.py` (prompts and materials), `schemas.py` (every record, `RunS
    record is read, and `_advance` decides the next launch, or ends the design.
 7. The campaign ends when every design is finished, the goal is met, the round's budget is spent, the model ends the
    round, or you stop. Stages still running are stopped at once (`StageController._end`).
-8. `_result` fills the `CampaignRun` from the ledger and the controller; `run_session` goes on to the next round.
+8. `_result` fills the `RoundRun` from the ledger and the controller; `run_session` goes on to the next round.
 
 ## Where a setting lives
 
 | Setting | File |
 |---|---|
 | Who decides what, per mode | the mode files in `controller/` |
-| Claims, parallel, limits per stage | `settings/value_table.json` |
-| Limits on a controller reply; scheduler interval; default spending | the top of `controller_prompts.py`, `llm_mode.py`, `budget.py` |
+| Claims, parallel, limits per stage | the top of `aucam_run.py` |
+| Limits on a controller reply; scheduler interval; default spending | the top of `controller_prompts.py`, `llm_mode.py`, `books.py` |
 | Thresholds and limits of an agent | the top of its file in `agents/` |
 | Spending limits | `--spending` of `run_campaign.py` |
 

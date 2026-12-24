@@ -5,7 +5,7 @@
     Switch                           stops everything started under it: programs and local model calls
     Stopped                          raised in the code that was waiting on something that was stopped
 
-Inside a campaign a program is an AsyncFlow task (campaign/flow_bridge.py, through FLOW), so cancelling its stage kills
+Inside a campaign a program is an AsyncFlow task (aucam_run.FlowBridge, through FLOW), so cancelling its stage kills
 it and everything it started. Anywhere else it is a plain subprocess. CURRENT, THREADS and FLOW are context variables:
 they hold for the thread of one stage only.
 """

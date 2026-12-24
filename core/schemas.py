@@ -198,8 +198,6 @@ class Metrics(Strict):
 class Cost(Strict):
     cloud_tokens: int = 0
     local_tokens: int = 0
-    cpu_core_s: float = 0.0
-    gpu_s: float = 0.0
     usd: float = 0.0
 
 

@@ -6,7 +6,7 @@ decided by the controller's _resolve_* methods.
 A call is a dict: id, kind (start, idle, stage, round or plan), st and rec (the design and its stage record, or None),
 t0, snapshot (what the model is shown), text, schema, future, raw, rules_would, dropped.
 
-  _can_call      the guards: max_decisions and the budget (budget.py)
+  _can_call      the guards: max_decisions and the budget (books.py)
   _start_call    checks the guards and submits _worker to the pool
   _collect       on every poll: hands a finished or timed-out call to _resolve
 """

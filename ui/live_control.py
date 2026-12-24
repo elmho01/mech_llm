@@ -23,15 +23,14 @@ import subprocess
 import sys
 import threading
 
-from campaign import ledger
+from campaign import books
 from core import llm
-from campaign.budget import DEFAULT_LIMITS
 from ui.run_flowchart import _json
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 CONSOLE_BYTES = 40_000            # how much of the end of console.txt the page shows
 LIMIT_KEYS = ("usd", "cpu_hours", "gpu_hours", "cloud_tokens", "local_tokens")
-# a line of ledger.table(): its header, a row (round, stage) or the total
+# a line of books.table(): its header, a row (round, stage) or the total
 LEDGER_LINE = re.compile(r"\s*(rnd\s+stage\b|\d*\s+(design|setup|solve|controller|planner|plan|evolution|TOTAL)\b)")
 
 
@@ -135,7 +134,7 @@ class Control:
         except OSError:
             console = ""
         prompt = _json(session / "prompt.json") if running else None
-        rows = ledger.read(session)
+        rows = books.read(session)
         return {"session": str(session), "running": running, "console": without_ledger(console),
                 "prompt": (prompt or {}).get("question"), "asked": (prompt or {}).get("asked"),
                 "budget": self._budget(session, rows),
@@ -149,7 +148,7 @@ class Control:
         limits, spent = view.get("limits") or {}, view.get("spent") or {}
         held = view.get("in_flight") or {}
         shown = [k for k in LIMIT_KEYS if limits.get(k)] or [k for k in ("usd", "cpu_hours", "gpu_hours")]
-        used = ledger.total(rows) if rows else {}
+        used = books.total(rows) if rows else {}
         return [{"key": k, "limit": limits.get(k), "spent": spent.get(k, used.get(k, 0)) or 0,
                  "in_flight": held.get(k, 0) or 0} for k in shown]
 
@@ -157,7 +156,7 @@ class Control:
     def options():
         """What the launch form offers."""
         return {"modes": list(MODES), "profiles": list(llm.config()["profiles"]),
-                "spending": DEFAULT_LIMITS}
+                "spending": books.DEFAULT_LIMITS}
 
     # ---- what the page does ----
     def launch(self, data):

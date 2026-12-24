@@ -22,16 +22,12 @@ File names below are unique, so the folder is left out.
 run_campaign.py        request ──► planner.py ──► criteria + N job specs ──► you approve
       │
 session.py             runs rounds: after each one evolution.py reviews it, you see what it would send
-      │                and approve any change to the criteria or the defaults (defaults.py), and planner.py
-      │                writes the next round's designs
+      │                and planner.py writes the next round's designs
       │
-live_campaign.py       one AuCaM campaign per round, built from the settings as they are when the round starts;
-      │                planning and the evolution agent between rounds are plain calls, booked in the ledger
-      │
-exec_campaign.py       a round inside it: one workflow per stage (design, setup, solve) and one per
-      │                model call (calls.py), the caps from settings/value_table.json, the cost limits from
-      │                budget.py. flow_bridge.py runs each subprocess of a stage as an AsyncFlow task, so a
-      │                cancel kills it. processes.py stops what is still running after a round ends
+aucam_run.py           one AuCaM campaign per round, with a workflow per stage launch and per model call (calls.py).
+      │                What the machine has and what a stage takes of it is at the top of the file.
+      │                books.py holds the ledger and the limits. The planner and the evolution agent
+      │                between rounds are plain calls, booked in the same ledger
       │
 controller/base.py     AuCaM polls it; it launches every design, reads each stage record as it
       │                finishes, queues the next stage and decides what follows a failure or a solve
@@ -51,25 +47,25 @@ The output of a run is in `runs/campaigns/<timestamp>/` (see README, "What a run
 ## Read in this order
 
 1. `run_campaign.py`: the command, from request to printed report.
-2. `live_campaign.py` and `exec_campaign.py`: how a campaign is put together and run.
+2. `aucam_run.py`: how a campaign is put together and run.
 3. `controller/static_mode.py`, `rules_mode.py`, `mixed_mode.py` and `llm_mode.py`: what each mode does, with its settings at the top. Then the docstring at the top of `base.py`: what they share. The code under it is long; read it by section (launching, results, logging, reading the state, decision points, applying actions).
 4. `launch.py`: the three stages.
-5. `budget.py` and `ledger.py`: the costs, below.
+5. `books.py`: the costs, below.
 
 ## Where the costs are
 
 | Thing | File |
 |---|---|
-| What AuCaM charged, one row per stage, in `<run folder>/ledger.csv`, and its totals in `budget.json` | `ledger.py` |
-| CPU and GPU hours of a launch: what it claims (`settings/value_table.json`, block `claims`) times its run time, charged by AuCaM; a local model call nobody asked for reports the GPU time Ollama measured | `value_table.json`, `llm.py`, `meter.py` |
-| Each model call of a campaign run as an AuCaM workflow | `calls.py`, `exec_campaign._run_call` |
-| A running stage's or call's spend so far, reported to AuCaM every 2 s (also its heartbeat) | `meter.py`, `exec_campaign._watch` |
+| What AuCaM charged, one row per stage, in `<run folder>/ledger.csv`, and its totals in `budget.json` | `books.py` |
+| CPU and GPU hours: what a launch claims (`CLAIMS`) times its run time, worked out by AuCaM | `aucam_run.py` |
+| Tokens and dollars of a model call, which only our code sees; its workflow reports them to AuCaM | `llm.py`, `meter.py` |
+| Each model call of a campaign run as an AuCaM workflow | `calls.py`, `aucam_run.call_block` |
 | The price of a cloud call (token prices per model) | `llm.py`, `settings/llm_config.json` |
 | Local tokens: electricity cost (`local_power` watts and $/kWh); never limited | `settings/llm_config.json`, shown by `live_view.py` |
 | Starting, answering and stopping a campaign from the browser | `live_view.py`, `live_control.py` |
-| The limits of a campaign (enforced by AuCaM), what AuCaM says is spent, whether there is room for more | `budget.py`, `exec_campaign.build_spec` |
-| The default limits (`campaign/budget.py`, `DEFAULT_LIMITS`) and the `--spending` option | `run_campaign.py` |
-| The limits AuCaM enforces per stage | `settings/value_table.json`, block `limits` |
+| The limits of a campaign (enforced by AuCaM), what AuCaM says is spent, whether there is room for more | `books.py`, `aucam_run.build_spec` |
+| The default limits (`campaign/books.py`, `DEFAULT_LIMITS`) and the `--spending` option | `run_campaign.py` |
+| The limits AuCaM enforces per stage | `aucam_run.py`, `LIMITS` |
 | What the cloud controller is told about the budget | `llm_mode._budget()` |
 
 ## Where to change things

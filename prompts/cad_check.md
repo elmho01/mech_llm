@@ -1,7 +1,7 @@
 CAD PICTURE REVIEW: the cloud model that looks at four pictures of a new design.
 
 system   the whole instruction. A "fix" verdict sends the findings to the Builder
-         (builder.md, rebuild_after_picture_review). How many rebuilds: settings/value_table.json,
+         (builder.md, rebuild_after_picture_review). How many rebuilds: run_settings in controller/base.py,
          settings.cad_review_rounds (0 turns the review off).
 
 === system ===
