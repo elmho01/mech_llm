@@ -11,13 +11,13 @@ import re
 import time
 
 from core import llm
-from core import files
+from core import loading
 from core import runlog
 from stages.design import build
 
-SYSTEM = files.prompt("builder", "system")
-FIX_SCRIPT = files.prompt("builder", "fix_script_error")
-FIX_GEOMETRY = files.prompt("builder", "fix_geometry_checks")
+SYSTEM = loading.prompt("builder", "system")
+FIX_SCRIPT = loading.prompt("builder", "fix_script_error")
+FIX_GEOMETRY = loading.prompt("builder", "fix_geometry_checks")
 
 
 def sha(path):
@@ -44,8 +44,8 @@ def extract_code(text):
 def make_feedback(res):
     """What the model is told when its script failed: the error or the failed checks."""
     if res["stage"] == "script":
-        return files.fill(FIX_SCRIPT, error=res["error"])
-    return files.fill(FIX_GEOMETRY, problems="; ".join(res["problems"]))
+        return loading.fill(FIX_SCRIPT, error=res["error"])
+    return loading.fill(FIX_GEOMETRY, problems="; ".join(res["problems"]))
 
 
 def _messages(brief, parent_context, last_text, feedback):
@@ -68,7 +68,7 @@ def _attempt_row(design_id, k, had_parent, reply, res, cad_s, script, step, temp
             "finish_reason": reply.finish_reason,
             "prompt_tokens": reply.input_tokens, "completion_tokens": reply.output_tokens,
             "llm_s": round(reply.seconds, 2), "cad_s": round(cad_s, 2),
-            "script_sha": sha(script), "step_sha": sha(step),
+            "script_sha": sha(script),
             "volume_mm3": res.get("volume_mm3"), "bbox_mm": res.get("bbox_mm"),
             "seed": None if seed is None else seed + k}
 

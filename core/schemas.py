@@ -8,7 +8,7 @@ from typing import Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from core.materials import MATERIALS
+from core.loading import MATERIALS
 
 T = TypeVar("T")
 
@@ -82,7 +82,6 @@ class BriefFields(Strict):
             if getattr(self, k).value <= 0:
                 raise ValueError(f"{k} must be positive")
         return self
-
 
 
 
@@ -210,12 +209,9 @@ class ResultRecord(Strict):
     status: Literal["success", "failed", "cancelled"]
     stage: str                                 # last stage reached; for "cancelled", the stage that did not start
     reason: str | None = None                  # short label for failures and cancels, for counting by type
-    resume_at: Literal["design", "setup"] | None = None   # cancelled only: the stage before the one that did not start
-    job_attempts: int = 0                      # designs made (or reused) by the pipeline call that wrote this record
     error: str | None = None                   # excerpt, at most 1500 characters
     attempts: int = 0
     step_path: str | None = None
-    step_sha: str | None = None
     support_faces: list[int] = []
     load_faces: list[int] = []
     mesh: dict | None = None
@@ -224,7 +220,7 @@ class ResultRecord(Strict):
     warnings: list[str] = []
     confirm_margin: float | None = None        # set when a result this close to a limit still needs a finer solve
     view_path: str | None = None               # picture of the supports and loads, if one was drawn
-    seconds: dict[str, float] = {}             # wall time of this pipeline call: design, setup, simulate, total
+    seconds: dict[str, float] = {}             # wall time per stage: design, setup, simulate, total
     cost: Cost = Field(default_factory=Cost)   # what was used on this design_id
 
     @model_validator(mode="after")
@@ -260,8 +256,7 @@ def result_from_records(job: JobSpec, design_rec: dict, sim_rec: dict | None = N
     if design_rec["status"] != "success":
         return ResultRecord(status="failed", stage="design", reason=reason or design_reason(design_rec),
                             error=str(last.get("error") or "no attempts")[-1500:], **out)
-    out.update(step_path=design_rec["script_path"].removesuffix(".py") + ".step",
-               step_sha=last.get("step_sha"))
+    out.update(step_path=design_rec["script_path"].removesuffix(".py") + ".step")
     if sim_rec is None:
         return ResultRecord(status="failed", stage="simulate", reason=reason or "simulation_not_run",
                             error="simulation not run", **out)
@@ -281,27 +276,22 @@ def result_from_records(job: JobSpec, design_rec: dict, sim_rec: dict | None = N
 
 # ---------------- one stage launch ----------------
 class RunSettings(Strict):
-    """How one launch is carried out (Tier 3 of the run settings). Static and rules-only modes
-    take these from value_table.json; the LLM controller chooses them per launch, inside the bounds
-    of controller_llm.DEFAULT_BOUNDS.
-
-    One stage workflow is one attempt, so the attempt counts default to 1.
-    """
+    """How one launch is carried out. They come from settings/value_table.json; in llm mode the controller model sets some
+    of them per launch."""
     design_attempts: int = Field(1, ge=1)         # Builder attempts in one design launch
     design_temperature: float = Field(0.4, ge=0)
     seed: int | None = None                       # None: the job spec's seed
     setup_attempts: int = Field(1, ge=1)          # setup agent answers; 1 also turns its double-check off
     setup_temperature: float = Field(0.1, ge=0)
     view: bool = False                            # draw setup/view.png
-    timeout_s: int = Field(300, ge=1)             # for each model call of design and setup, and each of mesh, input deck and solve
+    timeout_s: int = Field(300, ge=1)             # of each model call of design and setup, of the mesh, the input deck and the solve
     fidelity: Literal["coarse", "medium", "fine"] = "coarse"
     max_nodes: int | None = Field(None, ge=1)  # None: no node limit
     profile: str | None = None                    # hybrid, all_cloud, all_local; None: the default
     solver_threads: int = Field(1, ge=1)          # CPU threads of a solve launch; also its CPU claim
-    cad_review_rounds: int = Field(0, ge=0)       # design: picture review of the new design and at most this many rebuilds (0: off; cad_review.py)
-    # setup_prepares (settings/modes.csv): setup also checks the face choice with the setup_check model, meshes and
-    # writes the input deck, and solve only solves. The three mesh numbers are None where that model picks them;
-    # their ranges are in agents/setup_llm.py (MESH_RANGES). fidelity is not used then.
+    cad_review_rounds: int = Field(0, ge=0)       # rebuilds the picture review may ask for (0: no review)
+    # llm mode: a model checks the faces and picks the mesh. The three numbers below are None where it picks them, inside
+    # MESH_RANGES (agents/setup_llm.py); fidelity is not used then.
     setup_prepares: bool = False
     elements_across: float | None = Field(None, gt=0)    # elements across the shortest edge of the part
     node_budget: int | None = Field(None, ge=1)          # about how many nodes the whole part may come to

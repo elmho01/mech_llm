@@ -12,7 +12,7 @@ from typing import Literal
 
 from agents.cad_review import image_block
 from agents.setup import new_record, run_setup, save_record, user_prompt
-from core import files
+from core import loading
 from core import llm
 from core import processes
 from core.schemas import Strict
@@ -129,8 +129,8 @@ class _CheckedSetup:
                     raise _Ended("face_review", "the check rejected the faces again: " + why) from None
                 self.repicks_left -= 1
                 self.rejected.append(picked)
-                again = files.fill(files.prompt("setup", "repick_hint"), support=picked["support_faces"],
-                                          load=picked["load_faces"], why=why[:800])
+                again = loading.fill(loading.prompt("setup", "repick_hint"), support=picked["support_faces"],
+                                     load=picked["load_faces"], why=why[:800])
                 hint = f"{self.hint}\n\n{again}" if self.hint else again
 
     def _pick(self, hint):
@@ -198,7 +198,7 @@ class _CheckedSetup:
             style = "," if key == "node_budget" else "g"
             slots.update({f"{slot}_low": format(low, style), f"{slot}_high": format(high, style)})
         slots["patch_radius"] = f"{LOAD_PATCH_RADIUS_MM:g}"
-        return files.fill(files.prompt("setup", name), **slots)
+        return loading.fill(loading.prompt("setup", name), **slots)
 
     def _ask(self, tag, system, content, schema):
         """The model's answer, or None when there is no usable one (noted as a warning)."""
@@ -244,7 +244,7 @@ class _CheckedSetup:
                                      self.job.requirements.load)
             if drawn["ok"]:
                 content = [{"type": "text", "text": content + "\n\n"
-                            + files.prompt("setup", "face_check_picture")}, image_block(picture)]
+                            + loading.prompt("setup", "face_check_picture")}, image_block(picture)]
             else:
                 self.out["warnings"].append("the check had no picture: " + str(drawn["error"])[-200:])
         return self._ask(f"face_check{self.picks}", system, content, FaceCheck)

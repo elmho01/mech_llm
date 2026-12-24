@@ -59,9 +59,9 @@ The programs in `harnesses/` do the heavy computing, each in its own process.
 
 ### core/ — shared
 `llm.py` (the one client), `meter.py` (counts a call's or stage's use), `processes.py` (subprocesses, and the stop
-switch), `files.py` (prompt text, run folders), `schemas.py` (every record, `RunSettings` and `StageRecord` included),
-`scoring.py` (limits and ranking), `materials.py` (`settings/materials.csv`), `results.py` (stress and metrics math),
-`value_table.py` (loads `settings/value_table.json`), `checks.py`, `runlog.py`.
+switch), `loading.py` (prompts and materials), `schemas.py` (every record, `RunSettings` and `StageRecord` included),
+`scoring.py` (limits and ranking),
+`value_table.py` (loads `settings/value_table.json`), `runlog.py`.
 
 ### Others
 `agents/` the model agents (planner, setup, CAD review, evolution) · `ui/live_view.py` the live page ·
@@ -92,7 +92,7 @@ switch), `files.py` (prompt text, run folders), `schemas.py` (every record, `Run
 |---|---|
 | Who decides what, per mode | `settings/modes.csv` (explained in `settings/modes.md`) |
 | Claims, parallel, limits per stage; rounds; failure limit | `settings/value_table.json` |
-| Limits of the controller, scheduler and budget | `settings/checks.json` |
+| Limits on a controller reply; scheduler interval; default spending | the top of `controller_prompts.py`, `start_policy.py`, `budget.py` |
 | Thresholds and limits of an agent | the top of its file in `agents/` |
 | Spending limits | `--spending` of `run_campaign.py` |
 

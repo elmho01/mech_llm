@@ -24,8 +24,7 @@ Spend. AuCaM is the only budget tracker: every limit is in the round's spending,
 spent (meter.py): dollars and tokens, and the GPU time of a local call nobody asked for. A launch's CPU and GPU hours
 are what it claimed times its run time (AuCaM's own), not measured. Every workflow reports every REPORT_EVERY_S
 seconds while it runs (_watch); that heartbeat is also what stale_timeout_s follows, and it goes on while the
-workflow is paused. Local tokens are reported but not limited unless --spending names them; live_view.py shows them
-with their electricity cost (local_cost.py).
+workflow is paused. Local tokens are reported but not limited unless --spending names them; live_view.py shows them.
 
 GPU claims. Design and setup claim one GPU each (table claims), so two of them run at once at most; a local model
 call a stage asks for claims none more, and a local call nobody asked for (the controller's, the scheduler's)

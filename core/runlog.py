@@ -1,18 +1,9 @@
-"""trace.jsonl: the one complete record of a run, in the run (session) folder.
+"""trace.jsonl: the complete record of a run, one JSON object per line, in the order things happened.
 
-The other logs (events.txt, decisions.jsonl, controller/, schedule.jsonl, stages/, attempts.jsonl, ledger.csv) stay as
-they are. This file adds what they leave out, one JSON object per line, in the order things happened:
+Every line has its time and `kind`: llm_call (with the full messages and reply), launch, stage_result, the checks on a
+design (cad_gate, mass_check, fit_check, cad_look), setup and simulation, questions and answers, and the choices code
+makes. Pictures are written as their SHA-1 and size, not their data.
 
-    run_start, request          the mode, rules, value table and spending limits the run began with, and the request
-    llm_call                    every model call: role, model, the full messages, the raw reply or the error
-    typed, question, answer     every line you typed and every question you were asked, with what was answered
-    launch, stage_result        every stage launch with its hint and settings, and how it ended
-    cad_gate, mass_check, cad_look, cad_rebuild, cad_review, cad_review_skipped     the checks on a design
-    face_setup, simulation      the setup agent's attempts with what code found; the mesh and solver checks
-    controller_call_dropped, goal_check, design_settled, round_end, session_end     choices code makes on its own
-    evolution_advice, start_design, approvals, reply_rejected, ...                  between rounds and planning
-
-Pictures in a model call are written as their SHA-1 and size, not their data. No key is ever written.
 Writing here never stops a run: a line that cannot be written is reported once on stderr.
 """
 import contextlib

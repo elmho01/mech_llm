@@ -9,7 +9,7 @@ import json
 import math
 import pathlib
 
-from core import files
+from core import loading
 from core import llm
 from core import runlog
 from core.schemas import Strict, load_point_text
@@ -22,7 +22,7 @@ MAX_FACES = 300           # more than this will not fit the local model's contex
 LONG_BORE_RATIO = 4.0     # a chosen hole longer than this many diameters is queried
 FAR_FACTOR = 2.5          # a support farther than this many typical spacings from the others is queried
 
-SYSTEM = files.prompt("setup", "system")
+SYSTEM = loading.prompt("setup", "system")
 
 
 class FaceGroup(Strict):
@@ -163,9 +163,9 @@ def find_doubts(choice, faces):
 
 
 def doubt_message(doubts):
-    parts = [files.fill(files.prompt("setup", f"doubt_{kind}"), faces=doubts[kind])
+    parts = [loading.fill(loading.prompt("setup", f"doubt_{kind}"), faces=doubts[kind])
              for kind in ("unpicked", "long", "far") if kind in doubts]
-    return "\n".join(parts) + "\n" + files.prompt("setup", "doubt_closing")
+    return "\n".join(parts) + "\n" + loading.prompt("setup", "doubt_closing")
 
 
 def doubt_warnings(doubts):
@@ -280,7 +280,7 @@ class _SetupSession:
         if problems:
             row.update(outcome="rejected", problems=problems)
             self.error = "; ".join(problems)[:1500]
-            self.say(files.fill(files.prompt("setup", "rejected_by_code"), problems="\n- ".join(problems)))
+            self.say(loading.fill(loading.prompt("setup", "rejected_by_code"), problems="\n- ".join(problems)))
             return None
 
         doubts = find_doubts(choice, self.faces)
@@ -299,7 +299,7 @@ class _SetupSession:
         except ValueError as e:
             row.update(outcome="unreadable", problems=[str(e)[:500]])
             self.error = f"reply is not in the required form: {str(e)[:1000]}"
-            self.say(files.fill(files.prompt("setup", "unreadable_reply"), error=str(e)[:500]))
+            self.say(loading.fill(loading.prompt("setup", "unreadable_reply"), error=str(e)[:500]))
             return None
 
     def _on_missing(self, choice, row):
@@ -308,7 +308,7 @@ class _SetupSession:
         if self.double_check("missing"):
             self.asked.add("missing")
             self.budget += 1
-            self.say(files.fill(files.prompt("setup", "check_missing"), missing="; ".join(choice.missing)))
+            self.say(loading.fill(loading.prompt("setup", "check_missing"), missing="; ".join(choice.missing)))
             return None
         return self.finish("failed", "interface_missing",
                            "interface not found on the part: " + "; ".join(choice.missing))

@@ -7,7 +7,7 @@ prompt of its own, for the one question "end this round?". variant_slot_rule and
 read_repeat_stopped are left out in llm mode. start_reply_hint goes in the first-launch message.
 *_prepared sections replace the plain (or *_free) one in modes with setup_prepares (settings/modes.csv).
 
-{max_actions}, {max_why}, {max_advice}, {max_message} come from settings/checks.json (block "controller");
+{max_actions}, {max_why}, {max_advice}, {max_message} come from controller/controller_prompts.py;
 {refine_margin_pct} from rules.refine_margin, {fix_cap} from settings/value_table.json (controller.fix_cap), {cad_review_rounds} from its settings block.
 
 === role ===

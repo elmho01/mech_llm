@@ -21,7 +21,7 @@ from agents.cad_review import fit_problems, measure_fit, review_design
 from agents.setup import fixable_by_setup, run_setup
 from agents.setup_llm import MESH_NUMBERS, run_checked_setup
 from campaign import calls
-from core import files
+from core import loading
 from core import meter
 from core import processes
 from core import runlog
@@ -31,14 +31,13 @@ from stages.design import too_heavy
 from stages.prepare import MESH_LEVELS, describe_faces, hole_diameter_mm, prepare_deck, save_prepared
 from stages.solve import solve_deck
 
-RERUN_NO_SOLID = files.prompt("builder", "rerun_no_solid")
-RERUN_OVER_MASS = files.prompt("builder", "rerun_over_mass")
-RERUN_OUT_OF_BOUNDS = files.prompt("builder", "rerun_out_of_bounds")
-RERUN_CUT_OFF = files.prompt("builder", "rerun_reply_cut_off")
-RERUN_SETUP_IMPOSSIBLE = files.prompt("builder", "rerun_setup_impossible")
-SETUP_RERUN = files.prompt("setup", "rerun_hint")
+RERUN_NO_SOLID = loading.prompt("builder", "rerun_no_solid")
+RERUN_OVER_MASS = loading.prompt("builder", "rerun_over_mass")
+RERUN_OUT_OF_BOUNDS = loading.prompt("builder", "rerun_out_of_bounds")
+RERUN_CUT_OFF = loading.prompt("builder", "rerun_reply_cut_off")
+RERUN_SETUP_IMPOSSIBLE = loading.prompt("builder", "rerun_setup_impossible")
+SETUP_RERUN = loading.prompt("setup", "rerun_hint")
 RESULT_STAGE = {"design": "design", "setup": "setup", "solve": "simulate"}   # the stage names of a ResultRecord
-PREVIOUS = {"design": "design", "setup": "design", "simulate": "setup"}      # the stage before each, for resume_at
 MESH_KEYS = ("n_nodes", "n_tets", "shortest_edge_mm", "shortest_edge_at_mm", "size_max_mm", "sicn_min",
              "n_inverted", "volume_err", "mesh_s", "fidelity", "size_budget_mm", "est_nodes") + MESH_NUMBERS
 
@@ -76,7 +75,7 @@ def design_hint(script, why, reason=None):
     """For a design that did not produce a valid solid, or one that is over the mass limit (reason over_mass) or
     does not fit the envelope and keep-out boxes (out_of_bounds)."""
     text = {"over_mass": RERUN_OVER_MASS, "out_of_bounds": RERUN_OUT_OF_BOUNDS}.get(reason, RERUN_NO_SOLID)
-    return files.fill(text, script=script, why=str(why)[:800])
+    return loading.fill(text, script=script, why=str(why)[:800])
 
 
 def size_fault(job, rec):
@@ -101,12 +100,12 @@ def length_hint():
 
 def retry_prompt(script, why):
     """For a valid design that could not be set up or meshed."""
-    return files.fill(RERUN_SETUP_IMPOSSIBLE, script=script, why=str(why)[:800])
+    return loading.fill(RERUN_SETUP_IMPOSSIBLE, script=script, why=str(why)[:800])
 
 
 def setup_hint(why):
     """For a setup answer that was rejected or whose simulation failed."""
-    return files.fill(SETUP_RERUN, why=str(why)[:800])
+    return loading.fill(SETUP_RERUN, why=str(why)[:800])
 
 
 # ---------------- the face table kept next to a STEP file ----------------
@@ -193,13 +192,13 @@ def cancelled_result(job, stage, why, design_rec=None):
     ok = rec.get("status") == "success"
     return ResultRecord(
         design_id=job.design_id, round=job.round, status="cancelled", stage=stage,
-        error=f"cancelled before {stage}: {why}"[:1500], reason="cancelled", resume_at=PREVIOUS[stage],
+        error=f"cancelled before {stage}: {why}"[:1500], reason="cancelled",
         attempts=len(rec.get("attempts", [])),
         step_path=rec["script_path"].removesuffix(".py") + ".step" if ok else None)
 
 
 def finalize_result(base, records):
-    """Add what the whole design took: designs made, seconds per stage, what its launches used.
+    """Add what the whole design took: seconds per stage, what its launches used.
     base: the ResultRecord of the stage that ended the design; records: every StageRecord of it, oldest first.
     The total is the sum of the stage seconds: it leaves out the time a launch waited in the queue."""
     secs = {"design": 0.0, "setup": 0.0, "simulate": 0.0}
@@ -208,7 +207,6 @@ def finalize_result(base, records):
             secs[k] = secs.get(k, 0.0) + v
     secs["total"] = secs["design"] + secs["setup"] + secs["simulate"]
     return base.model_copy(update={
-        "job_attempts": sum(1 for r in records if r.stage == "design" and r.status != "cancelled"),
         "seconds": {k: round(v, 2) for k, v in secs.items()},
         "cost": Cost(**{k: round(sum(getattr(r.spend, k) for r in records), 8) for k in Cost.model_fields})})
 

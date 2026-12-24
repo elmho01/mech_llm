@@ -77,12 +77,11 @@ from controller.failure_rules import Action, read_script, rules_action
 from controller.mode_rules import load_mode, mode_names
 from core.schemas import JobSpec, ResultRecord, RunSettings, StageRecord
 from campaign import calls
-from core import files
+from core import loading
 from core import runlog
 from core import processes
 from core import scoring
-from stages.launch import (PREVIOUS, RESULT_STAGE, design_hint, finalize_result, length_hint, retry_prompt,
-                           setup_hint)
+from stages.launch import RESULT_STAGE, design_hint, finalize_result, length_hint, retry_prompt, setup_hint
 from core.value_table import STAGES, cpu_threads, for_mode, load_table, local_model_limit
 
 MODES = mode_names()            # the columns of settings/modes.csv
@@ -717,7 +716,7 @@ class StageController(ModelCalls, CampaignController):
             return hint
         if "```" in (hint or ""):                   # one script only: the one to work from
             text = re.sub(r"```.*?```\n?", "", first, flags=re.S).strip()
-            first = files.fill(files.prompt("builder", "rerun_earlier_instructions"), instructions=text)
+            first = loading.fill(loading.prompt("builder", "rerun_earlier_instructions"), instructions=text)
         return "\n\n".join(x for x in (first, hint) if x)
 
     def _rerun(self, st, rec, stage, hint, overrides=None, priority=LaunchPriority.NORMAL, rules_step=False):
@@ -778,7 +777,7 @@ class StageController(ModelCalls, CampaignController):
         stage = "design" if st.design is None else ("setup" if st.setup is None else "simulate")
         return ResultRecord(
             design_id=st.job.design_id, round=st.job.round, status="cancelled", stage=stage,
-            reason=f"campaign_{why}", resume_at=PREVIOUS[stage],
+            reason=f"campaign_{why}",
             error=f"the campaign ended ({why}) before {stage}")
 
     def close_unfinished(self, why):

@@ -19,11 +19,8 @@ Who uses it
 """
 import json
 
-from core import checks
-
-_CHECKS = checks.load("budget")
-DEFAULT_LIMITS = _CHECKS["default_limits"]      # per campaign, in modes with the cloud controller
-NEAR_LIMIT = _CHECKS["near_limit"]                      # a dimension counts as used up at this share of its limit
+DEFAULT_LIMITS = {"usd": 0.05, "cpu_hours": 1, "gpu_hours": 1}      # when --spending is not given (mixed, llm, rules with rounds)
+NEAR_LIMIT = 0.98       # a dimension counts as used up at this share of its limit
 
 
 def limits_from_option(text, needs_budget):

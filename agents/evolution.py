@@ -13,14 +13,14 @@ from pydantic import BaseModel, ConfigDict
 
 from controller import controller_llm as C
 from controller import controller_prompts as P
-from core import files
+from core import loading
 from core import llm
 from core import scoring
 from core.schemas import JobSpec, PlanItem, ResultRecord
 
 LIMIT_CHARS = {"diagnosis": 600, "feedback": 1500, "change": 400}      # characters; also written into the prompt
-SYSTEM = files.fill(files.prompt("evolution", "system"), diagnosis_max=LIMIT_CHARS["diagnosis"],
-                    feedback_max=LIMIT_CHARS["feedback"], change_max=LIMIT_CHARS["change"])
+SYSTEM = loading.fill(loading.prompt("evolution", "system"), diagnosis_max=LIMIT_CHARS["diagnosis"],
+                      feedback_max=LIMIT_CHARS["feedback"], change_max=LIMIT_CHARS["change"])
 
 
 class EvolutionReply(BaseModel):
@@ -183,7 +183,7 @@ def review(criteria, outcomes, *, round_no, rounds, end_reason, notes=(), earlie
     if draft is not None:
         plan = {"diagnosis": draft.diagnosis, "feedback": draft.feedback, "start_from": draft.start_from,
                 "change": draft.change}
-        user += ["", files.prompt("evolution", "revise_plan"), json.dumps(plan)]
+        user += ["", loading.prompt("evolution", "revise_plan"), json.dumps(plan)]
     try:
         reply = llm.complete("evolution", [{"role": "system", "content": SYSTEM},
                                            {"role": "user", "content": "\n".join(user)}],

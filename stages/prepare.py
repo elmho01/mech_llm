@@ -12,7 +12,7 @@ import pathlib
 import time
 
 from core import runlog
-from core.materials import MATERIALS
+from core.loading import MATERIALS
 from core.processes import run_harness
 
 # elements_across: elements that fit across the part's shortest edge. node_budget: about how many nodes the whole part

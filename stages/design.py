@@ -1,6 +1,6 @@
 """Design's helpers: run a CAD script and check the shape it makes, and check the part's weight."""
 from core import runlog
-from core.materials import MATERIALS
+from core.loading import MATERIALS
 from core.processes import run_harness
 
 

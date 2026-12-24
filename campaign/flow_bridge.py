@@ -3,7 +3,7 @@
 The stage functions are plain code on a worker thread. processes.py hands every subprocess it would start to
 FlowBridge.run, which makes it an AsyncFlow executable task and waits for it. AsyncFlow then does what the stage's
 own code used to do by hand: it starts the process in its own process group, and when the task is cancelled it
-stops the whole group (SIGTERM, then SIGKILL after its term_grace, 5 s). bench/flow_cancel_test.py checks that.
+stops the whole group (SIGTERM, then SIGKILL after its term_grace, 5 s).
 
 What cancels a task: the stage's Switch (processes.py: the grace period of a round end or of AuCaM's cancel is over,
 or the design was discarded) and the call's own time limit. A cancelled call raises

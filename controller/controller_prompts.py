@@ -12,28 +12,31 @@ it and joins it.
 import json
 import pathlib
 
-from core import checks
-from core import files
+from core import loading
 
-_LIMITS = checks.load("controller")
+# limits on a controller reply, also written into its prompt
+MAX_ACTIONS = 4
+MAX_WHY = 200               # characters
+MAX_ADVICE = 400
+MAX_MESSAGE = 400           # the reply to an operator message
+
 _TABLE = json.loads((pathlib.Path(__file__).parent.parent / "settings" / "value_table.json").read_text())
-_NUMBERS = {"max_actions": _LIMITS["max_actions"], "max_why": _LIMITS["max_why_chars"],
-            "max_advice": _LIMITS["max_advice_chars"], "max_message": _LIMITS["max_message_chars"],
+_NUMBERS = {"max_actions": MAX_ACTIONS, "max_why": MAX_WHY, "max_advice": MAX_ADVICE, "max_message": MAX_MESSAGE,
             "fix_cap": _TABLE["controller"]["fix_cap"],
             "refine_margin_pct": round(100 * _TABLE["rules"].get("refine_margin", 0.10)),
             "cad_review_rounds": _TABLE["settings"]["cad_review_rounds"]}
 
 
 def _c(name):
-    return files.fill(files.prompt("controller", name), **_NUMBERS)
+    return loading.fill(loading.prompt("controller", name), **_NUMBERS)
 
 
 def _s(name):
-    return files.fill(files.prompt("scheduler", name), **_NUMBERS)
+    return loading.fill(loading.prompt("scheduler", name), **_NUMBERS)
 
 
 def _b(name):
-    return files.prompt("builder", name)
+    return loading.prompt("builder", name)
 
 
 # ---------------- the system prompt: who the model is ----------------

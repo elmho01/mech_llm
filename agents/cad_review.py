@@ -25,7 +25,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from agents.builder import run_design
-from core import files
+from core import loading
 from core import llm
 from core import processes
 from core import runlog
@@ -34,7 +34,7 @@ from core.processes import run_harness
 ENVELOPE_TOL_MM = 0.1           # how far a part may reach past its envelope
 KEEP_OUT_TOL_MM3 = 1.0          # how much of it may lie inside a keep-out box (touching a box is 0)
 VIEWS = ["iso", "side", "top", "end"]
-SYSTEM = files.prompt("cad_check", "system")
+SYSTEM = loading.prompt("cad_check", "system")
 
 
 class Issue(BaseModel):
@@ -173,14 +173,14 @@ def rebuild_prompt(script, item, context, over_mass):
     problems = [f"- ({i['severity']}) {i['kind']} at {i['where']}: {i['evidence']}" for i in item["review"]["issues"]]
     problems += fit_problems(item["code"])
     hint = item["review"]["builder_hint"]
-    advice = files.fill(files.prompt("builder", "reviewer_advice_line"), hint=hint) + "\n" if hint else ""
-    parts = [files.fill(files.prompt("builder", "rebuild_after_picture_review"), script=script.read_text(),
-                        problems="\n".join(problems), advice=advice)]
+    advice = loading.fill(loading.prompt("builder", "reviewer_advice_line"), hint=hint) + "\n" if hint else ""
+    parts = [loading.fill(loading.prompt("builder", "rebuild_after_picture_review"), script=script.read_text(),
+                          problems="\n".join(problems), advice=advice)]
     if context:                 # without its script: the Builder must see one script only, the current one
-        parts.insert(0, files.fill(files.prompt("builder", "rebuild_earlier_instructions"),
-                                   instructions=_without_scripts(context)))
+        parts.insert(0, loading.fill(loading.prompt("builder", "rebuild_earlier_instructions"),
+                                     instructions=_without_scripts(context)))
     if over_mass:
-        parts.append(files.fill(files.prompt("builder", "rebuild_over_mass"), why=over_mass))
+        parts.append(loading.fill(loading.prompt("builder", "rebuild_over_mass"), why=over_mass))
     return "\n\n".join(parts)
 
 

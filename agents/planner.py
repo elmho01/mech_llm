@@ -22,9 +22,8 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 from core import llm
-from core import files
+from core import loading
 from core import runlog
-from core import materials
 from core.schemas import Brief, BriefFields, JobSpec, PlanItem, Requirements, Strict, Tagged, load_point_text
 
 ATTEMPTS = 2                      # one answer, and one correction if code rejects it
@@ -38,16 +37,16 @@ LABELS = {
     "min_safety_factor": "minimum safety factor", "priorities": "priorities", "support_dofs": "fixed directions (1=x 2=y 3=z)",
 }
 
-CRITERIA_SYSTEM = files.fill(files.prompt("intake", "system"), materials=", ".join(materials.MATERIALS))
+CRITERIA_SYSTEM = loading.fill(loading.prompt("intake", "system"), materials=", ".join(loading.MATERIALS))
 
 MAX_QUESTIONS = 4                                   # --active asks at most this many, in one go
 NOT_ASKED = ("keep_out", "support_dofs")            # no request states these, so the user is not asked
-QUESTIONS_SYSTEM = files.fill(files.prompt("intake", "questions"), most=MAX_QUESTIONS)
+QUESTIONS_SYSTEM = loading.fill(loading.prompt("intake", "questions"), most=MAX_QUESTIONS)
 MAX_FREE_QUESTIONS = MAX_QUESTIONS                  # free_questions (settings/modes.csv): the most asked, one by one
-QUESTIONS_NEXT_SYSTEM = files.fill(files.prompt("intake", "questions_next"), most=MAX_FREE_QUESTIONS)
+QUESTIONS_NEXT_SYSTEM = loading.fill(loading.prompt("intake", "questions_next"), most=MAX_FREE_QUESTIONS)
 
-PLAN_SYSTEM = files.fill(files.prompt("planner", "system"), intent_max=LIMITS["intent"],
-                                prompt_max=LIMITS["prompt"], setup_prompt_max=LIMITS["setup_prompt"])
+PLAN_SYSTEM = loading.fill(loading.prompt("planner", "system"), intent_max=LIMITS["intent"],
+                           prompt_max=LIMITS["prompt"], setup_prompt_max=LIMITS["setup_prompt"])
 
 
 # what a model writes in "unsupported" when it means there is nothing; not a reason to refuse
@@ -149,8 +148,8 @@ def _ask_model(role, system, user, schema, check, *, profile=None, seed=None, te
             runlog.write("reply_rejected", role=role, problem=problem)
             messages = messages + [
                 {"role": "assistant", "content": reply.text or "(empty reply)"},
-                {"role": "user", "content": files.fill(files.prompt("planner", "correction"),
-                                                              problem=problem)}]
+                {"role": "user", "content": loading.fill(loading.prompt("planner", "correction"),
+                                                         problem=problem)}]
     raise PlannerError(f"no usable answer for role {role!r} after {ATTEMPTS} tries: {problem}")
 
 
@@ -204,7 +203,7 @@ def criteria_text(criteria):
     """The locked criteria as the planner reads them."""
     out = Requirements.from_brief(criteria.brief).model_dump()
     out["fixed_directions"] = [AXES[d - 1] for d in criteria.support_dofs.value]
-    out["material_properties"] = materials.describe(criteria.value("material"))
+    out["material_properties"] = loading.describe_material(criteria.value("material"))
     return json.dumps(out)
 
 
@@ -235,11 +234,11 @@ def plan(criteria, n=DEFAULT_DESIGNS, notes=(), *, feedback=None, history=None, 
     if n < 1:
         raise ValueError("n must be at least 1")
     user = ["The user's request:", criteria.brief.request, "", "Criteria:", criteria_text(criteria), "",
-            files.fill(files.prompt("planner", "all_designs"), n=n)]
+            loading.fill(loading.prompt("planner", "all_designs"), n=n)]
     if history:
         user += ["", "Designs of the earlier rounds:", json.dumps(history)]
     if feedback:
-        user += ["", files.prompt("planner", "follow_feedback"), feedback]
+        user += ["", loading.prompt("planner", "follow_feedback"), feedback]
     if notes:
         user += ["", "The user asked for these changes:"] + [f"- {x}" for x in notes]
     return _ask_model("planner", PLAN_SYSTEM, "\n".join(user), PlanReply, lambda obj: _check_plan(obj, n, []),
@@ -252,7 +251,7 @@ def another(criteria, history, advice=None, *, feedback=None, profile=None, seed
     used = [h.get("intent", "") for h in history]
     user = ["The user's request:", criteria.brief.request, "", "Criteria:", criteria_text(criteria), "",
             "Designs so far:", json.dumps(history), "",
-            files.prompt("planner", "another_design")]
+            loading.prompt("planner", "another_design")]
     if feedback:
         user += ["", "Feedback on the earlier rounds:", feedback]
     if advice:

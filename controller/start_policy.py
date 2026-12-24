@@ -23,14 +23,13 @@ from aucam.scheduler import FIFOSchedulingPolicy
 from campaign import calls
 from controller import controller_llm as C
 from controller import controller_prompts as P
-from core import checks
 from core import llm
 from core import scoring
 from core.value_table import cpu_threads, local_model_limit
 
 MODEL_STAGES = ("design", "setup")
 STAGES = MODEL_STAGES + ("solve",)
-RECHECK_S = checks.load("scheduler")["recheck_s"]     # ask again this often while launches wait and nothing changed
+RECHECK_S = 15     # ask again this often while launches wait and nothing changed
 
 
 def launch_key(req):

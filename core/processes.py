@@ -5,11 +5,9 @@
     Switch                           stops everything started under it: programs and local model calls
     Stopped                          raised in the code that was waiting on something that was stopped
 
-Inside a campaign a program is an AsyncFlow task of its stage's workflow (campaign/flow_bridge.py, through FLOW), so
-cancelling the stage kills it and everything it started. Anywhere else it is a plain subprocess.
-
-The switch of a campaign, and THREADS and FLOW, reach the working threads through context variables, so model calls
-between rounds are never affected by them.
+Inside a campaign a program is an AsyncFlow task (campaign/flow_bridge.py, through FLOW), so cancelling its stage kills
+it and everything it started. Anywhere else it is a plain subprocess. CURRENT, THREADS and FLOW are context variables:
+they hold for the thread of one stage only.
 """
 import concurrent.futures
 import contextlib

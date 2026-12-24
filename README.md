@@ -28,7 +28,7 @@ Run every command from the repository root. Output paths such as `runs/` are rel
 ```bash
 python3 -m venv cad-env
 source cad-env/bin/activate
-pip install cadquery gmsh numpy openai anthropic httpx matplotlib pydantic
+pip install cadquery gmsh numpy pandas anthropic httpx matplotlib pydantic
 ```
 
 You also need the `aucam` package (AuCaM and `radical.asyncflow`) in the same environment.
@@ -148,7 +148,7 @@ Every round is its own AuCaM campaign, built from the settings as they are when 
 
 AuCaM charges a launch the CPUs and GPUs it claims times its run time (`settings/value_table.json`, block `claims`): design and setup claim 1 CPU and 1 GPU each, so at most `capacity.gpus` (2) local model calls run at once; a solve claims its threads (4) and no GPU; a model call that a stage asks for is held by the stage, and a local call nobody asked for (the controller's, the scheduler's) claims 1 GPU. Each launch also has its own limit (`limits`). A call AuCaM will not start because the budget has no room for it ends the launch that asked for it as cancelled.
 
-Local tokens are tracked, never limited. `python -m core.local_cost RUN_FOLDER` prints a run's local tokens, the electricity they used (GPU compute time × the watts and $/kWh in `settings/llm_config.json` `local_power`) and what the same tokens would cost on the cloud API.
+Local tokens are tracked, never limited. They are in the `local_in_tokens` and `local_out_tokens` columns of `ledger.csv`; the watts and $/kWh for their electricity cost are in `settings/llm_config.json`, `local_power`.
 
 ### Watching and running from the browser
 
@@ -196,8 +196,8 @@ stages/                    design, setup and solve
 ui/                        the browser page and the flowchart
   live_view.py, live_control.py, run_flowchart.py
 core/                      shared by all of the above
-  llm.py, processes.py, files.py, schemas.py, scoring.py, materials.py, results.py, meter.py, runlog.py,
-  value_table.py, checks.py, local_cost.py
+  llm.py, processes.py, loading.py, schemas.py, scoring.py, meter.py, runlog.py,
+  value_table.py (goes in the next steps)
 harnesses/                 the subprocess scripts (CAD, faces, mesh, input deck, solver, pictures)
 prompts/                   what each model is told, one file per model
 settings/                  every number, threshold, mode rule and model choice

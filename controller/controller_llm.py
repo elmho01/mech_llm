@@ -29,18 +29,16 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from core import checks
 from controller import controller_prompts as P
-from core import files
+from core import loading
 from core import scoring
 
-_CHECKS = checks.load("controller")
-MAX_ACTIONS = _CHECKS["max_actions"]
-MAX_ADVICE = _CHECKS["max_advice_chars"]
-MAX_WHY = _CHECKS["max_why_chars"]
-MAX_MESSAGE = _CHECKS["max_message_chars"]                   # the model's reply to an operator message
-FIX_MAX_VIOLATION = _CHECKS["fix_max_violation"]            # a solved design that misses by up to this much (summed, as a fraction of the
-                                    # limits) is shown as a fix candidate; 0.30 is a starting value, not tuned
+MAX_ACTIONS = P.MAX_ACTIONS
+MAX_ADVICE = P.MAX_ADVICE
+MAX_WHY = P.MAX_WHY
+MAX_MESSAGE = P.MAX_MESSAGE
+FIX_MAX_VIOLATION = 0.30        # a solved design that misses the limits by up to this much (summed, as a fraction) is
+                                # shown as a fix candidate; a starting value, not tuned
 FIDELITY_RANK = {"coarse": 0, "medium": 1, "fine": 2}
 NEAR_METRICS = ("displacement", "safety_factor")     # the limits refine_near_limit (settings/modes.csv) watches
 REFINE_MARGIN = 0.10                                  # when the value table has no rules.refine_margin
@@ -597,7 +595,7 @@ def snapshot_text(kind, snap):
 # ---------------- hints ----------------
 def compose_hint(base, advice):
     """The code-built hint plus the model's short note. None when both are empty."""
-    note = files.fill(P.CONTROLLER_NOTE, advice=advice.strip()) if advice and advice.strip() else None
+    note = loading.fill(P.CONTROLLER_NOTE, advice=advice.strip()) if advice and advice.strip() else None
     return "\n\n".join(x for x in (base, note) if x) or None
 
 
@@ -622,7 +620,7 @@ def variant_hint(mode, script, report, advice):
     base = "\n".join([
         P.VARIANT_PARENT_INTRO,
         "```python", script, "```",
-        files.fill(P.VARIANT_RESULTS, fidelity=report.get("fidelity") or "coarse"),
+        loading.fill(P.VARIANT_RESULTS, fidelity=report.get("fidelity") or "coarse"),
         *limit_lines(report),
         P.VARIANT_TASK])
     return compose_hint(base, advice)

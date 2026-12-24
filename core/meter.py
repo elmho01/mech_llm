@@ -1,23 +1,11 @@
-"""Live spend of one model call or stage launch: what exec_campaign reports to AuCaM while it is running.
+"""Counts what a model call or a stage launch uses: tokens, dollars, CPU and GPU seconds.
 
     m = Meter()
-    rec = await asyncio.to_thread(m.run, stage_function, ...)    # the stage runs with m as its meter
-    m.totals()       # {"local_tokens", "cloud_tokens", "usd", "cpu_s", "gpu_s", "input_tokens",
-                     #  "output_tokens", "calls"}: finished plus still running
+    m.run(stage_function, ...)       runs the stage with m as its meter
+    m.totals()                       what it used so far, work still running included
 
-A meter only measures. Two sources feed it:
-  booked   book_row(), called on the working thread for finished work: a model call (llm.py) and the thread's
-           own CPU time.
-  live     readers registered by work that is still going (live()): the elapsed time of a model call that has not
-           returned yet. When the call ends its reader is removed and its measured figure is booked instead.
-           Elapsed time is an upper bound, so a live total can be a little higher than the final one.
-
-What is reported to AuCaM: dollars, tokens and the local model's GPU seconds. CPU time is not reported: AuCaM charges
-a stage the cores it claimed times its run time (a subprocess's CPU time is not measured).
-
-Inside a campaign every model call is its own AuCaM workflow with its own meter (calls.py). A call outside a
-campaign (the plan and evolution calls between rounds) runs under a meter that campaign.live_campaign.model_calls
-sets, and its totals go to the ledger.
+Finished work is added with book_row(). A local model call that is still running counts with its elapsed time (live()),
+which is an upper bound, until its measured time replaces it.
 """
 import contextlib
 import contextvars
@@ -102,4 +90,3 @@ def live(**readers):
     finally:
         with m._lock:
             m._live.pop(key, None)
-

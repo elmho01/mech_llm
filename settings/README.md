@@ -7,7 +7,7 @@ Edit a value and run again. Keys starting with `_` are notes.
 | Run settings (temperature, fidelity, timeouts, CAD review rounds), parallel runs, per-stage limits | `value_table.json`: `settings`, `parallel`, `claims`, `limits` |
 | Rerun cap, round limit, failure limit, goal, controller caps | `value_table.json`: `rules`, `rounds`, `goal`, `controller` |
 | What the controller may set, and in what range | `value_table.json`: `bounds` |
-| Controller reply lengths, scheduler interval, default spending | `checks.json` |
+| Controller reply lengths, scheduler interval, default spending | the top of `controller/controller_prompts.py`, `controller/start_policy.py`, `campaign/budget.py` |
 | Face-choice doubts, envelope tolerance, setup check ranges, reply lengths of an agent | the top of its file in `agents/` |
 | Mesh levels, stress exclusion radius, load patch | the top of `stages/prepare.py` |
 | Who decides what in each mode | `modes.csv` (rules explained in `modes.md`) |

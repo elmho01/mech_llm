@@ -31,7 +31,7 @@ live_campaign.py       one AuCaM campaign per round, built from the settings as 
 exec_campaign.py       a round inside it: one workflow per stage (design, setup, solve) and one per
       │                model call (calls.py), the caps from settings/value_table.json, the cost limits from
       │                budget.py. flow_bridge.py runs each subprocess of a stage as an AsyncFlow task, so a
-      │                cancel kills it. stopper.py stops what is still running after a round ends
+      │                cancel kills it. processes.py stops what is still running after a round ends
       │
 campaign_controller.py AuCaM polls it; it launches every design, reads each stage record as it
       │                finishes, queues the next stage and decides what follows a failure or a solve
@@ -42,7 +42,7 @@ campaign_controller.py AuCaM polls it; it launches every design, reads each stag
 launch.py              what one stage does, as a plain function:
                          design  builder.py      Builder writes CadQuery, design.py checks the shape
                          setup   setup.py        picks the faces; prepare.py meshes and writes the input deck
-                         solve   solve.py        the solver (CPU, torch-fem) and the metrics (core/results.py)
+                         solve   solve.py        the solver (CPU, torch-fem) and the metrics
                        each stage writes one record (a StageRecord, core/schemas.py); the last one gives the result (schemas.py)
 ```
 
@@ -65,10 +65,10 @@ The output of a run is in `runs/campaigns/<timestamp>/` (see README, "What a run
 | Each model call of a campaign run as an AuCaM workflow | `calls.py`, `exec_campaign._run_call` |
 | A running stage's or call's spend so far, reported to AuCaM every 2 s (also its heartbeat) | `meter.py`, `exec_campaign._watch` |
 | The price of a cloud call (token prices per model) | `llm.py`, `settings/llm_config.json` |
-| Local tokens: electricity cost (`local_power` watts and $/kWh) against the API price of the same tokens; never limited | `local_cost.py`, `settings/llm_config.json`, shown by `live_view.py` |
+| Local tokens: electricity cost (`local_power` watts and $/kWh); never limited | `settings/llm_config.json`, shown by `live_view.py` |
 | Starting, answering and stopping a campaign from the browser | `live_view.py`, `live_control.py` |
 | The limits of a campaign (enforced by AuCaM), what AuCaM says is spent, whether there is room for more | `budget.py`, `exec_campaign.build_spec` |
-| The default limits (`settings/checks.json`, block `budget`) and the `--spending` option | `run_campaign.py` |
+| The default limits (`campaign/budget.py`, `DEFAULT_LIMITS`) and the `--spending` option | `run_campaign.py` |
 | The limits AuCaM enforces per stage | `settings/value_table.json`, block `limits` |
 | What the cloud controller is told about the budget | `campaign_controller._budget()` |
 
