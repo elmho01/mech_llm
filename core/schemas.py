@@ -151,7 +151,7 @@ class JobSpec(PlanItem):
     fidelity: Literal["coarse", "medium", "fine"] = "coarse"
     attempt_budget: int = Field(default=2, ge=1)
     seed: int | None = None
-    request: str = ""      # the user's original request, in their words; the picture reviewer (cad_check.py) reads it
+    request: str = ""      # the user's original request, in their words; the picture reviewer (cad_review.py) reads it
 
     @classmethod
     def from_plan(cls, brief: Brief, item: PlanItem, round: int, **settings):
@@ -292,8 +292,7 @@ class RunSettings(Strict):
     seed: int | None = None                       # None: the job spec's seed
     setup_attempts: int = Field(1, ge=1)          # setup agent answers; 1 also turns its double-check off
     setup_temperature: float = Field(0.1, ge=0)
-    use_schema: bool = True
-    view: bool | None = None                      # draw setup/view.png; None follows MECH_LLM_VIEWS=1
+    view: bool = False                            # draw setup/view.png
     timeout_s: int = Field(300, ge=1)             # for each model call of design and setup, and each of mesh, input deck and solve
     fidelity: Literal["coarse", "medium", "fine"] = "coarse"
     max_nodes: int | None = Field(None, ge=1)  # None: no node limit
@@ -302,7 +301,7 @@ class RunSettings(Strict):
     cad_review_rounds: int = Field(0, ge=0)       # design: picture review of the new design and at most this many rebuilds (0: off; cad_review.py)
     # setup_prepares (settings/modes.csv): setup also checks the face choice with the setup_check model, meshes and
     # writes the input deck, and solve only solves. The three mesh numbers are None where that model picks them;
-    # their ranges are in settings/checks.json (setup_check). fidelity is not used then.
+    # their ranges are in agents/setup_llm.py (MESH_RANGES). fidelity is not used then.
     setup_prepares: bool = False
     elements_across: float | None = Field(None, gt=0)    # elements across the shortest edge of the part
     node_budget: int | None = Field(None, ge=1)          # about how many nodes the whole part may come to

@@ -1,18 +1,15 @@
-"""Reads the prompt text in prompts/*.md, and makes run folders.
+"""Reads the prompt text in prompts/*.md.
 
     prompt("builder", "system")        the text under the line "=== system ===" of prompts/builder.md
     fill(text, script=...)             the text with {script} replaced
-    new_dir("designs")                 makes runs/designs/<MMDD_HHMMSS>
 
 Everything above the first "=== name ===" line of a prompt file is notes and is never sent.
 """
-import datetime
 import functools
 import pathlib
 import re
 
 PROMPTS = pathlib.Path(__file__).parent.parent / "prompts"
-RUNS = pathlib.Path("runs")
 _HEADER = re.compile(r"^=== *(\w+) *===[ \t]*$", re.M)
 _SLOT = re.compile(r"\{(\w+)\}")
 
@@ -38,9 +35,3 @@ def prompt(file, name):
 def fill(text, **values):
     """Braces that are not one of the names (JSON examples) are left alone, and so is anything inside a value."""
     return _SLOT.sub(lambda m: str(values[m[1]]) if m[1] in values else m[0], text)
-
-
-def new_dir(kind):
-    d = RUNS / kind / datetime.datetime.now().strftime("%m%d_%H%M%S")
-    d.mkdir(parents=True, exist_ok=True)
-    return d

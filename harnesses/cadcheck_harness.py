@@ -1,4 +1,4 @@
-"""Pictures of one part for the CAD vision check (cad_check.py).
+"""Pictures of one part for the CAD vision check (agents/cad_review.py).
 
 Argument: a JSON file with step_path, out_dir, views, envelope and keep_out.
         Writes <out_dir>/<view>.png for each view in views (iso, side, top, end) and prints

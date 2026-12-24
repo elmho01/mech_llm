@@ -92,7 +92,8 @@ switch), `files.py` (prompt text, run folders), `schemas.py` (every record, `Run
 |---|---|
 | Who decides what, per mode | `settings/modes.csv` (explained in `settings/modes.md`) |
 | Claims, parallel, limits per stage; rounds; failure limit | `settings/value_table.json` |
-| Guards and thresholds of the checks | `settings/checks.json` |
+| Limits of the controller, scheduler and budget | `settings/checks.json` |
+| Thresholds and limits of an agent | the top of its file in `agents/` |
 | Spending limits | `--spending` of `run_campaign.py` |
 
 Every round reads these again when it starts, so a change you approve between rounds holds from the next round.

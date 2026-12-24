@@ -1,21 +1,21 @@
-"""The Builder repair loop: the model writes a CadQuery script, the CAD gate checks it, and a failure goes back to
-the model as feedback until the script passes or max_attempts is used up."""
+"""The Builder agent. A local model writes a CadQuery script, the CAD check (stages/design.py) builds it, and a failure
+goes back to the model until the script passes or max_attempts is used up.
+
+    record = run_design(brief, workdir=folder, design_id="d1")
+"""
 import datetime
 import hashlib
 import json
 import pathlib
 import re
 import time
-import uuid
 
 from core import llm
 from core import files
 from core import runlog
 from stages.design import build
 
-# the Builder's system prompt: the rules for the CadQuery scripts it writes (prompts/builder.md)
 SYSTEM = files.prompt("builder", "system")
-
 FIX_SCRIPT = files.prompt("builder", "fix_script_error")
 FIX_GEOMETRY = files.prompt("builder", "fix_geometry_checks")
 
@@ -73,15 +73,13 @@ def _attempt_row(design_id, k, had_parent, reply, res, cad_s, script, step, temp
             "seed": None if seed is None else seed + k}
 
 
-def run_design(brief, max_attempts=2, workdir=None, temperature=0.4, parent_context=None, seed=None,
-               design_id=None, profile=None, timeout_s=None):
+def run_design(brief, *, workdir, design_id, max_attempts=2, temperature=0.4, parent_context=None, seed=None,
+               profile=None, timeout_s=None):
     """Make one valid design: a record with status "success" (script_path, result) or "failed", and its attempts.
 
     Files go to <workdir>/<design_id>/: attemptK.py, attemptK.step and record.json.
-    workdir: default a new timestamped folder, runs/designs/<MMDD_HHMMSS> (files.new_dir).
-    timeout_s: time limit of each model call in seconds; None keeps the backend's limit (llm_config.json)."""
-    workdir = workdir or files.new_dir("designs")
-    design_id = design_id or uuid.uuid4().hex[:8]
+    parent_context: text added to the brief (an earlier script and what to change). timeout_s: time limit of each model
+    call; None keeps the one in llm_config.json."""
     d = pathlib.Path(workdir) / design_id
     d.mkdir(parents=True, exist_ok=True)
     attempts, last_text, feedback = [], None, None

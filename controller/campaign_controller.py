@@ -67,9 +67,9 @@ import time
 from dataclasses import dataclass, field
 
 from controller import controller_llm as C
-from core import checks
 from core import llm
 from aucam import CampaignController, CampaignDecision, LaunchPriority, LaunchRequest, PolicyResult
+from agents.setup_llm import MESH_NUMBERS, MESH_RANGES
 from campaign.budget import Budget
 from controller.campaign_log import check_lines, narrate, parts, simple_lines, stage_word
 from controller.controller_calls import ModelCalls
@@ -86,8 +86,10 @@ from stages.launch import (PREVIOUS, RESULT_STAGE, design_hint, finalize_result,
 from core.value_table import STAGES, cpu_threads, for_mode, load_table, local_model_limit
 
 MODES = mode_names()            # the columns of settings/modes.csv
-SETUP_CHECK = checks.load("setup_check")                            # for modes with setup_prepares
-MESH_NUMBERS = ("elements_across", "node_budget", "size_floor_mm")
+# llm mode: a result near a limit is confirmed when two solves agree on every limit and the finer has CONFIRM_NODE_RATIO
+# times the nodes. After UNCONFIRMED_REFINE_CAP re-solves without this it stays unconfirmed.
+CONFIRM_NODE_RATIO = 1.5
+UNCONFIRMED_REFINE_CAP = 2
 MESH_SETTINGS = MESH_NUMBERS + ("fidelity", "max_nodes")            # changing one of these means another mesh
 
 
@@ -206,7 +208,7 @@ class StageController(ModelCalls, CampaignController):
         if self.rules.cad_review != "llm":      # a rule in this mode (value table): not offered to the model
             self.bounds = {k: v for k, v in self.bounds.items() if k != "cad_review_rounds"}
         if self.rules.setup_prepares:           # the mesh numbers the model may set, in place of fidelity
-            self.bounds = {**self.bounds, **{k: list(SETUP_CHECK[k]) for k in MESH_NUMBERS}}
+            self.bounds = {**self.bounds, **{k: list(MESH_RANGES[k]) for k in MESH_NUMBERS}}
         self.round_no = round_info.number if round_info is not None else 1
         self.costs = Budget(spending, round_no=self.round_no)      # live_campaign gives it the ledger, which it also files in
         self.workdir = pathlib.Path(workdir).resolve()
@@ -902,7 +904,7 @@ class StageController(ModelCalls, CampaignController):
                          "near_limit": list(self._near(st))})
             if self.rules.setup_prepares:       # node counts say how fine a result is, in place of fidelity
                 rows[-1]["nodes"] = b.mesh.get("n_nodes") if b is not None else None
-                rows[-1]["nodes_to_confirm"] = (round(SETUP_CHECK["confirm_node_ratio"] * rows[-1]["nodes"])
+                rows[-1]["nodes_to_confirm"] = (round(CONFIRM_NODE_RATIO * rows[-1]["nodes"])
                                                 if rows[-1]["nodes"] else None)
                 rows[-1]["no_more_re_solves"] = b is not None and not self._may_solve_finer(st)
         return rows
@@ -999,12 +1001,12 @@ class StageController(ModelCalls, CampaignController):
             return False
         fine = solves[-1]
         coarser = [r for r in solves[:-1]
-                   if fine.mesh.get("n_nodes", 0) >= SETUP_CHECK["confirm_node_ratio"] * r.mesh.get("n_nodes", 0)]
+                   if fine.mesh.get("n_nodes", 0) >= CONFIRM_NODE_RATIO * r.mesh.get("n_nodes", 0)]
         return bool(coarser) and self._verdict(coarser[-1]) == self._verdict(fine)
 
     def _may_solve_finer(self, st):
         """setup_prepares: not after unconfirmed_refine_cap re-solves of this design and faces."""
-        return not self.rules.setup_prepares or len(self._model_solves(st)) <= SETUP_CHECK["unconfirmed_refine_cap"]
+        return not self.rules.setup_prepares or len(self._model_solves(st)) <= UNCONFIRMED_REFINE_CAP
 
     def _note_solve(self, st, rec):
         b = st.best_solve
@@ -1436,8 +1438,8 @@ class StageController(ModelCalls, CampaignController):
         if any(over.get(k) is not None for k in MESH_NUMBERS):
             last = {k: best.mesh[k] for k in MESH_NUMBERS if best.mesh.get(k) is not None}
             return {**last, **over}
-        (_, finest), (smallest, _) = SETUP_CHECK["elements_across"], SETUP_CHECK["size_floor_mm"]
-        low, high = SETUP_CHECK["node_budget"]
+        (_, finest), (smallest, _) = MESH_RANGES["elements_across"], MESH_RANGES["size_floor_mm"]
+        low, high = MESH_RANGES["node_budget"]
         budget = int(min(max(2 * best.mesh.get("n_nodes", low), low), high))
         self._event(f"{best.design_id}: the re-solve named no mesh numbers: code asks for up to {budget:,} nodes")
         return {**over, "elements_across": finest, "size_floor_mm": smallest, "node_budget": budget}

@@ -3,7 +3,7 @@ EVOLUTION AGENT: the cloud model that reviews a round and says what the next one
 system        sent with every review
 revise_plan   sent when you answer its plan with a comment
 
-The character and count limits are in settings/checks.json, block "evolution".
+The character limits are in agents/evolution.py (LIMIT_CHARS).
 
 === system ===
 You review a round of an automated design campaign for a mechanical part and say what the next round should

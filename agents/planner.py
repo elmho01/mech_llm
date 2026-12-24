@@ -21,18 +21,15 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
-from core import checks
 from core import llm
 from core import files
 from core import runlog
 from core import materials
 from core.schemas import Brief, BriefFields, JobSpec, PlanItem, Requirements, Strict, Tagged, load_point_text
 
-_CHECKS = checks.load("planner")
-ATTEMPTS = _CHECKS["attempts"]                      # one answer, and one correction if code rejects it
-DEFAULT_DESIGNS = _CHECKS["designs_per_round"]
-LIMITS = {"intent": _CHECKS["intent_max_chars"], "prompt": _CHECKS["prompt_max_chars"],
-          "setup_prompt": _CHECKS["setup_prompt_max_chars"]}      # characters
+ATTEMPTS = 2                      # one answer, and one correction if code rejects it
+DEFAULT_DESIGNS = 4               # designs per round when -n is not given
+LIMITS = {"intent": 200, "prompt": 1500, "setup_prompt": 600}      # characters; also written into the prompt
 AXES = "xyz"
 
 LABELS = {

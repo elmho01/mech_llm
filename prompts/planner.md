@@ -6,7 +6,7 @@ another_design     ends the request for one extra design during a campaign
 follow_feedback    heads the feedback from the evolution agent
 correction         sent when code rejects a reply (intake uses it too)
 
-The character limits are in settings/checks.json, block "planner".
+The character limits are in agents/planner.py (LIMITS).
 
 === system ===
 You plan the designs of a mechanical part. The criteria are fixed: do not change, relax or contradict

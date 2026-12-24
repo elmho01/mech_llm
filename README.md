@@ -190,7 +190,7 @@ controller/                what follows each stage, and what starts next
   campaign_controller.py, controller_llm.py, controller_calls.py, controller_prompts.py,
   failure_rules.py, mode_rules.py, start_policy.py, campaign_log.py
 agents/                    the model-driven agents
-  planner.py, repair_loop.py, setup_agent.py, cad_review.py, cad_check.py, evolution.py
+  planner.py, builder.py, cad_review.py, setup.py, setup_llm.py, evolution.py
 stages/                    design, setup and solve
   launch.py, design.py, prepare.py, solve.py, pictures.py
 ui/                        the browser page and the flowchart
@@ -211,8 +211,8 @@ runs/                      output (git-ignored)
 | Function | Purpose |
 |---|---|
 | `design.build(script, step)` | Run a CadQuery script and check its shape |
-| `repair_loop.run_design(brief, ...)` | A valid STEP file from a text brief, or a failed record |
-| `setup_agent.run_setup(job, step_path, workdir)` | The model picks the support and load faces |
+| `builder.run_design(brief, workdir=..., design_id=...)` | A valid STEP file from a text brief, or a failed record |
+| `setup.run_setup(job, step_path, workdir)` | The model picks the support and load faces |
 | `prepare.prepare_deck(job, step_path, volume, faces, choice, folder, **MESH_LEVELS["coarse"])` | Mesh the part and write the input deck |
 | `solve.solve_deck(setup_dir, workdir, threads=4)` | Solve a prepared deck; also saved as `sim_record.json` |
 

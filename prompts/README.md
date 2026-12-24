@@ -19,5 +19,5 @@ Which model each one uses is in `settings/llm_config.json`.
 - Do not rename or delete a section: the run stops at start-up and names the missing one.
 - `{words}` in braces are filled in by code.
 - The text a model is given about one particular design (requirements, face table, results) is assembled in code:
-  `schemas.JobSpec.builder_prompt`, `setup_agent.user_prompt`, `planner.py`, `evolution.review`,
-  `cad_check.brief_text`, `controller_llm.build_snapshot`.
+  `schemas.JobSpec.builder_prompt`, `setup.user_prompt`, `planner.py`, `evolution.review`,
+  `cad_review.brief_text`, `controller_llm.build_snapshot`.

@@ -13,15 +13,12 @@ from pydantic import BaseModel, ConfigDict
 
 from controller import controller_llm as C
 from controller import controller_prompts as P
-from core import checks
 from core import files
 from core import llm
 from core import scoring
 from core.schemas import JobSpec, PlanItem, ResultRecord
 
-_CHECKS = checks.load("evolution")
-LIMIT_CHARS = {"diagnosis": _CHECKS["diagnosis_max_chars"], "feedback": _CHECKS["feedback_max_chars"],
-               "change": _CHECKS["change_max_chars"]}
+LIMIT_CHARS = {"diagnosis": 600, "feedback": 1500, "change": 400}      # characters; also written into the prompt
 SYSTEM = files.fill(files.prompt("evolution", "system"), diagnosis_max=LIMIT_CHARS["diagnosis"],
                     feedback_max=LIMIT_CHARS["feedback"], change_max=LIMIT_CHARS["change"])
 

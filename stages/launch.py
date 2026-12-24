@@ -16,10 +16,10 @@ import time
 import traceback
 import uuid
 
-from agents import cad_check
-from agents.cad_review import review_design
-from agents.repair_loop import run_design
-from agents.setup_agent import MESH_NUMBERS, fixable_by_setup, run_checked_setup, run_setup
+from agents.builder import run_design
+from agents.cad_review import fit_problems, measure_fit, review_design
+from agents.setup import fixable_by_setup, run_setup
+from agents.setup_llm import MESH_NUMBERS, run_checked_setup
 from campaign import calls
 from core import files
 from core import meter
@@ -83,7 +83,7 @@ def size_fault(job, rec):
     """(code check, error text) when a valid design leaves the envelope or has material inside a keep-out box, else
     None. The simulation checks neither, so such a part is not set up or simulated. Raises when the part cannot be
     measured: it must not pass unchecked."""
-    fit, why = cad_check.measure_fit(rec["script_path"].removesuffix(".py") + ".step", job)
+    fit, why = measure_fit(rec["script_path"].removesuffix(".py") + ".step", job)
     if fit is None:
         raise RuntimeError("the envelope and keep-out check could not run: " + why)
     runlog.write("fit_check", ok=not fit["flagged"], overshoot_mm=fit["overshoot_mm"],
@@ -91,7 +91,7 @@ def size_fault(job, rec):
     if not fit["flagged"]:
         return None
     return fit, "\n".join(["The design does not fit, so it cannot pass and was not simulated."]
-                          + cad_check.fit_problems(fit))
+                          + fit_problems(fit))
 
 
 def length_hint():
@@ -293,19 +293,16 @@ def _make_design(launch):
     """Run the Builder in a new tryN/ folder and record how it went."""
     job, settings = launch.job, launch.settings
     folder = launch.dir / f"try{len(try_dirs(launch.dir)) + 1}"
-    rec = run_design(job.builder_prompt(), max_attempts=settings.design_attempts, workdir=str(folder),
-                     temperature=settings.design_temperature, parent_context=launch.hint,
-                     seed=job.seed if settings.seed is None else settings.seed,
-                     design_id=job.design_id, profile=settings.profile, timeout_s=settings.timeout_s)
+    seed = job.seed if settings.seed is None else settings.seed
+    builder = dict(temperature=settings.design_temperature, profile=settings.profile, timeout_s=settings.timeout_s)
+    rec = run_design(job.builder_prompt(), workdir=folder, design_id=job.design_id, parent_context=launch.hint,
+                     max_attempts=settings.design_attempts, seed=seed, **builder)
     review = None
     heavy = too_heavy(job, rec) if rec["status"] == "success" else None     # over the mass limit: no review either
     if rec["status"] == "success" and heavy is None and settings.cad_review_rounds > 0:    # picture review and rebuild
-        rec, review = review_design(job, rec, folder, rounds=settings.cad_review_rounds, profile=settings.profile,
-                                    temperature=settings.design_temperature,
-                                    attempts=max(settings.design_attempts, 2),
-                                    seed=job.seed if settings.seed is None else settings.seed,
-                                    context=launch.hint, over_limit=lambda new: too_heavy(job, new),
-                                    timeout_s=settings.timeout_s)
+        rec, review = review_design(job, rec, folder, rounds=settings.cad_review_rounds, context=launch.hint,
+                                    over_limit=lambda new: too_heavy(job, new), seed=seed,
+                                    max_attempts=max(settings.design_attempts, 2), **builder)
         heavy = too_heavy(job, rec)          # the review keeps no rebuild over the limit; checked again anyway
     if review is None:
         why = ("no valid design" if rec["status"] != "success" else
@@ -378,7 +375,7 @@ def setup_stage(job: JobSpec, settings: RunSettings, workdir, try_dir, *, choice
 def _agent_options(launch):
     s = launch.settings
     return dict(max_attempts=s.setup_attempts, profile=s.profile, temperature=s.setup_temperature, seed=s.seed,
-                use_schema=s.use_schema, timeout_s=s.timeout_s, view=s.view, list_faces=cached_faces, hint=launch.hint)
+                timeout_s=s.timeout_s, view=s.view, list_faces=cached_faces, hint=launch.hint)
 
 
 def _pick_and_mesh(launch, step, cad_volume_mm3, setup_dir, choice, view_path, warnings):

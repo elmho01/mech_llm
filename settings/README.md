@@ -7,7 +7,8 @@ Edit a value and run again. Keys starting with `_` are notes.
 | Run settings (temperature, fidelity, timeouts, CAD review rounds), parallel runs, per-stage limits | `value_table.json`: `settings`, `parallel`, `claims`, `limits` |
 | Rerun cap, round limit, failure limit, goal, controller caps | `value_table.json`: `rules`, `rounds`, `goal`, `controller` |
 | What the controller may set, and in what range | `value_table.json`: `bounds` |
-| Thresholds: face-choice doubts, reply lengths, default spending | `checks.json` |
+| Controller reply lengths, scheduler interval, default spending | `checks.json` |
+| Face-choice doubts, envelope tolerance, setup check ranges, reply lengths of an agent | the top of its file in `agents/` |
 | Mesh levels, stress exclusion radius, load patch | the top of `stages/prepare.py` |
 | Who decides what in each mode | `modes.csv` (rules explained in `modes.md`) |
 | Materials | `materials.csv` |
@@ -18,8 +19,8 @@ Rules that are logic rather than numbers live in code:
 | Rule | Where |
 |---|---|
 | What happens after a failure (rules mode, routine failures in mixed) | `failure_rules.py` |
-| Code check on a face choice, and what makes it doubtful | `setup_agent.check_choice`, `find_doubts` |
-| Which simulation failures a new face choice could cure | `setup_agent.fixable_by_setup` |
+| Code check on a face choice, and what makes it doubtful | `setup.check_choice`, `find_doubts` |
+| Which simulation failures a new face choice could cure | `setup.fixable_by_setup` |
 | What the controller's actions are allowed to do | `controller_llm.py` |
 | Ranking and feasibility | `scoring.py` |
 

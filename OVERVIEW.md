@@ -40,8 +40,8 @@ campaign_controller.py AuCaM polls it; it launches every design, reads each stag
       │                   controller_llm.py what it reads and may do)
       │
 launch.py              what one stage does, as a plain function:
-                         design  repair_loop.py  Builder writes CadQuery, design.py checks the shape
-                         setup   setup_agent.py  picks the faces; prepare.py meshes and writes the input deck
+                         design  builder.py      Builder writes CadQuery, design.py checks the shape
+                         setup   setup.py        picks the faces; prepare.py meshes and writes the input deck
                          solve   solve.py        the solver (CPU, torch-fem) and the metrics (core/results.py)
                        each stage writes one record (a StageRecord, core/schemas.py); the last one gives the result (schemas.py)
 ```

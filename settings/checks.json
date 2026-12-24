@@ -1,50 +1,5 @@
 {
-  "_note": "Thresholds the code uses. Edit a value and run again. Starting values, not tuned. Spending, reruns, rounds and goal are in value_table.json.",
-
-  "setup_agent": {
-    "_note": "When the setup agent's face choice is questioned. size_tol_mm: a declared hole diameter against a face. twin_tol_mm: two cylinder faces this close in size count as alike. max_faces: more will not fit the local model. long_bore_ratio: a chosen hole longer than this many diameters is queried. far_factor: a support farther than this many typical spacings from the others is queried.",
-    "size_tol_mm": 0.6,
-    "twin_tol_mm": 0.2,
-    "max_faces": 300,
-    "long_bore_ratio": 4.0,
-    "far_factor": 2.5
-  },
-
-  "setup_check": {
-    "_note": "Modes with setup_prepares (settings/modes.csv): the setup_check model checks the face choice and picks the mesh, inside these ranges. face_repicks and remeshes: how often it may ask for other faces or another mesh in one setup. stress_radius_hole_factor: the ignored distance from a support hole, as a multiple of its radius; stress_radius_flat_mm: the range when no support is a hole. defaults: used when the model gives no number. confirm_node_ratio and unconfirmed_refine_cap: a result near a limit is confirmed when two solves agree on every limit and the finer has that many times the nodes; after that many re-solves without this it stays unconfirmed.",
-    "face_repicks": 1,
-    "remeshes": 2,
-    "elements_across": [2.0, 4.0],
-    "node_budget": [150000, 1600000],
-    "size_floor_mm": [0.25, 2.0],
-    "stress_radius_hole_factor": [1.0, 2.0],
-    "stress_radius_flat_mm": [2.0, 4.0],
-    "defaults": {"elements_across": 2.0, "node_budget": 150000, "size_floor_mm": 0.5},
-    "confirm_node_ratio": 1.5,
-    "unconfirmed_refine_cap": 2
-  },
-
-  "fit": {
-    "_note": "Envelope and keep-out check on every new design (agents/cad_check.py measure_fit). A design that fails it is not set up or simulated. envelope_tol_mm: how far the part may reach past the envelope. keep_out_tol_mm3: how much material may lie inside a keep-out box (touching a box is 0).",
-    "envelope_tol_mm": 0.1,
-    "keep_out_tol_mm3": 1.0
-  },
-
-  "planner": {
-    "_note": "designs_per_round: the default for --n. attempts: one answer plus corrections when code rejects it. The *_max_chars limits are also written into the planner prompt.",
-    "designs_per_round": 4,
-    "attempts": 2,
-    "intent_max_chars": 200,
-    "prompt_max_chars": 1500,
-    "setup_prompt_max_chars": 600
-  },
-
-  "evolution": {
-    "_note": "Length limits of the evolution agent's reply (also written into its prompt).",
-    "diagnosis_max_chars": 600,
-    "feedback_max_chars": 1500,
-    "change_max_chars": 400
-  },
+  "_note": "Limits of the controller, the scheduler and the budget. Those of an agent are at the top of its file in agents/. Edit a value and run again. Starting values, not tuned. Spending, reruns, rounds and goal are in value_table.json.",
 
   "controller": {
     "_note": "Limits on a controller reply (also written into its prompt). fix_max_violation: a solved design missing the limits by up to this much (summed, as a fraction) is offered as a fix candidate.",

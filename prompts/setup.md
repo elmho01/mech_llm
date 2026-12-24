@@ -10,9 +10,9 @@ face_check          system prompt: are the faces right, and how should the part 
 face_check_picture  added when the model is sent the picture
 mesh_check          system prompt: is this mesh and input deck fit to solve
 repick_hint         added under the face table when the check sends the face choice back
-The ranges in {braces} come from settings/checks.json (setup_check).
+The ranges in {braces} come from agents/setup_llm.py.
 
-The thresholds behind the doubts (how long is "long", how far is "far") are in settings/checks.json.
+The thresholds behind the doubts (how long is "long", how far is "far") are at the top of agents/setup.py.
 Words in {braces} are filled in by code.
 
 === system ===

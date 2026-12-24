@@ -1,51 +1,161 @@
-"""Look at a freshly built design before it goes on to setup and simulation, and rebuild it when it looks wrong.
+"""CAD picture review: look at a new design before setup, and have it rebuilt when it looks wrong.
 
-    rec, summary = review_design(job, rec, folder, profile=..., attempts=2)
+    rec, summary = review_design(job, rec, folder, rounds=3)
 
-rec is the design record run_design returned (status "success"). The part is drawn from four sides, a cloud model
-looks at the pictures next to the brief (cad_check.py), and code measures it against the envelope and the keep-out
-boxes. When the model says "fix" or the code check flags the part, the Builder is asked again with its previous
-script and the findings, and the new design is looked at in the same way, at most `rounds` times. A design that
-passes the code check is always kept over one that does not; among equals, the one with the fewest major findings
-(the earliest on a tie). A kept design that still fails the code check is failed by the design stage (launch.py).
+The part is drawn from four sides, a cloud model (role cad_check) compares the pictures with the brief, and code
+measures the part against the envelope and the keep-out boxes. When either finds a problem the Builder gets its script
+back with the findings, at most `rounds` times. The best design seen is kept.
 
-context: the text the design was launched with (a fix of another design, a retry, a controller note). The reviewer
-and every rebuild are told it too, without the script in it, so neither undoes what the launch asked for.
-over_limit: says when a rebuilt design is over the mass limit. Such a rebuild is never looked at or kept; it uses up
-one of the `rounds`, and the next one is told the weight.
+The review is advice: an error in it keeps the design as it was, and nothing here raises. measure_fit() is also used on
+its own by the design stage, in every mode.
 
-`rounds` is the run setting cad_review_rounds (0: off, the record comes back unchanged). In the static, rules and
-mixed modes it is the value table's number (settings.cad_review_rounds), a fixed rule for every design; in llm mode
-the controller sets it per launch, and the table's number is its starting value (settings/modes.md, rule cad_review). The review is advice: any error in it (pictures, model call,
-a failed rebuild) keeps the design as it was and is written down, and nothing here raises.
-
-Files, next to the design's folder (<folder> is the tryN folder):
-    <folder>/cad_review/lookK/      pictures and review.json of the Kth look (look0 is the design as built)
-    <folder>/rebuildK/<id>/         the Builder's files for the Kth rebuild
-    <folder>/cad_review.json        every look, what was kept, and `steps`: each look and rebuild in order with
-                                    its start and end time (live_view.py draws one tile per step; the file is
-                                    rewritten after every step, with running true until the review is over)
-    <folder>/<id>/record_pre_review.json   the original record, when a rebuilt design replaces it; the replacement
-                                    is written to <folder>/<id>/record.json, where the later stages read it
-
-Model calls belong to the design stage that asked for them (role cad_check).
+Files, in the design's tryN folder:
+    cad_review/lookK/        pictures and review.json of each look (look0: the design as built)
+    rebuildK/                the Builder's files of each rebuild
+    cad_review.json          what was found and kept; rewritten after every step, for the live page
 """
+import base64
 import json
 import pathlib
 import re
+import tempfile
 import time
-from types import SimpleNamespace
+from typing import Literal
 
+from pydantic import BaseModel
+
+from agents.builder import run_design
 from core import files
+from core import llm
 from core import processes
 from core import runlog
+from core.processes import run_harness
+
+ENVELOPE_TOL_MM = 0.1           # how far a part may reach past its envelope
+KEEP_OUT_TOL_MM3 = 1.0          # how much of it may lie inside a keep-out box (touching a box is 0)
+VIEWS = ["iso", "side", "top", "end"]
+SYSTEM = files.prompt("cad_check", "system")
+
+
+class Issue(BaseModel):
+    kind: Literal["outside_envelope", "keep_out", "wrong_orientation", "missing_feature",
+                  "disconnected_or_floating", "does_not_match_intent", "interface_wrong",
+                  "stray_protrusion", "thin_or_fragile_feature", "unnatural_shape", "other"]
+    severity: Literal["minor", "major"]
+    where: str       # which part of the model, in words and coordinates
+    evidence: str    # which picture shows it and what is seen
+
+
+class Review(BaseModel):
+    """What the model answers."""
+    verdict: Literal["ok", "fix"]
+    summary: str
+    issues: list[Issue]
+    builder_hint: str
+
+
+# ---------------- the code check: envelope and keep-out ----------------
+def _harness(spec):
+    with tempfile.TemporaryDirectory() as d:
+        path = pathlib.Path(d) / "spec.json"
+        path.write_text(json.dumps(spec))
+        return run_harness("cadcheck", [path], timeout_s=300)
+
+
+def measure_fit(step, job):
+    """({"flagged", "overshoot_mm", "keep_out_overlap"}, None) for the part in a STEP file, or (None, why it could not
+    be measured)."""
+    r = job.requirements
+    res = _harness({"task": "fit", "step_path": str(step), "keep_out": [k.model_dump() for k in r.keep_out]})
+    if not res["ok"]:
+        return None, str(res["error"])[-500:]
+    box, inside = res["data"]["bbox"], res["data"]["keep_out_mm3"]
+    over = {}
+    for axis, low, high in zip("xyz", box["lo"], box["hi"]):
+        allowed_low, allowed_high = getattr(r.envelope, axis)
+        if allowed_low - low > ENVELOPE_TOL_MM:
+            over[f"{axis} min"] = round(allowed_low - low, 2)
+        if high - allowed_high > ENVELOPE_TOL_MM:
+            over[f"{axis} max"] = round(high - allowed_high, 2)
+    overlap = [{**keep.model_dump(), "volume_mm3": round(v, 1)} for keep, v in zip(r.keep_out, inside)
+               if v > KEEP_OUT_TOL_MM3]
+    return {"flagged": bool(over or overlap), "overshoot_mm": over, "keep_out_overlap": overlap}, None
+
+
+def fit_problems(fit):
+    """The problems measure_fit found, one line each, for the Builder."""
+    lines = []
+    if fit["overshoot_mm"]:
+        lines.append("- measured: the part's bounding box leaves the allowed envelope by (mm) "
+                     + ", ".join(f"{k} {v}" for k, v in fit["overshoot_mm"].items()))
+    for k in fit["keep_out_overlap"]:
+        lines.append(f"- measured: {k['volume_mm3']} mm3 of the part is inside the keep-out box x {k['x']}, "
+                     f"y {k['y']}, z {k['z']}")
+    return lines
+
+
+# ---------------- the model's look ----------------
+def image_block(path):
+    data = base64.b64encode(pathlib.Path(path).read_bytes()).decode()
+    return {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}
+
+
+def _without_scripts(text):
+    return re.sub(r"```.*?```\n?", "", text or "", flags=re.S).strip()
+
+
+def brief_text(job, box, context):
+    """context: what the Builder was told after its brief on this launch (a retry's reason, a controller note)."""
+    lines = []
+    if job.request:
+        lines += ["What the user originally asked for, in their words:", job.request, "",
+                  "The design below is one way of answering that request.", ""]
+    lines += ["What the Builder was asked to make (its whole prompt):", "", job.builder_prompt(), ""]
+    later = _without_scripts(context)
+    if later:
+        lines += ["Later instructions the Builder was given for this design:", "", later, ""]
+    extent = ", ".join(f"{a} {low:.1f} to {high:.1f}" for a, low, high in zip("xyz", box["lo"], box["hi"]))
+    return "\n".join(lines + [f"Measured extent of the part in mm: {extent}", "",
+                              "Review the pictures against this brief."])
+
+
+def look_at(step, script, job, out, context):
+    """Pictures, code check and model review of one design. Returns {"code", "review", ...}, or a dict with "error",
+    and writes it to <out>/review.json."""
+    out.mkdir(parents=True, exist_ok=True)
+    item = {"design_id": job.design_id, "step": str(step), "script": str(script), "dir": str(out)}
+    r = job.requirements
+    drawn = _harness({"task": "render", "step_path": str(step), "out_dir": str(out), "views": VIEWS,
+                      "envelope": r.envelope.model_dump(), "keep_out": [k.model_dump() for k in r.keep_out]})
+    fit, why = measure_fit(step, job) if drawn["ok"] else (None, None)
+    if not drawn["ok"]:
+        item["error"] = "pictures: " + drawn["error"][-500:]
+    elif fit is None:
+        item["error"] = "fit check: " + why
+    else:
+        images, box = drawn["data"]["images"], drawn["data"]["bbox"]
+        item.update(images=images, extent=box, code=fit)
+        content = [{"type": "text", "text": brief_text(job, box, context)}]
+        for view, path in images.items():
+            content += [{"type": "text", "text": f"Picture: {view}"}, image_block(path)]
+        try:
+            reply = llm.complete("cad_check", [{"role": "system", "content": SYSTEM},
+                                               {"role": "user", "content": content}], schema=Review)
+            item.update(review=Review.model_validate(reply.json()).model_dump(), usd=reply.usd)
+        except Exception as e:
+            item["error"] = "model: " + repr(e)[:500]
+    (out / "review.json").write_text(json.dumps(item, indent=2))
+    return item
+
+
+def needs_fix(item):
+    """The model said fix, or the code check flagged the part. False for a look that failed."""
+    return "error" not in item and (item["review"]["verdict"] == "fix" or item["code"]["flagged"])
+
 
 def badness(item):
-    """(1 when the code check flags the part, major findings): smaller is better, so a part that fits always beats
-    one that does not. None when the look failed (no verdict)."""
-    if "review" not in item or "code" not in item:
-        return None
-    return int(item["code"]["flagged"]), sum(i["severity"] == "major" for i in item["review"]["issues"])
+    """Smaller is better: a part that fits always beats one that does not, then fewer major findings."""
+    return item["code"]["flagged"], sum(i["severity"] == "major" for i in item["review"]["issues"])
 
 
 def look_summary(k, item):
@@ -56,119 +166,115 @@ def look_summary(k, item):
             "issues": [f"{i['severity']} {i['kind']}: {i['where']}"[:140] for i in r["issues"]][:5]}
 
 
-def rebuild_prompt(review_text, context=None, rejected=None):
-    """What a rebuild is told: the launch's own instructions, the review's findings, and why the last rebuild was
-    rejected."""
-    parts = []
-    if context:
-        instructions = re.sub(r"```.*?```\n?", "", context, flags=re.S).strip()    # one script only: the current one
-        parts.append(files.fill(files.prompt("builder", "rebuild_earlier_instructions"),
-                                       instructions=instructions))
-    parts.append(review_text)
-    if rejected:
-        parts.append(files.fill(files.prompt("builder", "rebuild_over_mass"), why=rejected))
+# ---------------- the rebuild ----------------
+def rebuild_prompt(script, item, context, over_mass):
+    """What a rebuild is told: the launch's own instructions, the script with the findings, and why the last rebuild was
+    rejected (over_mass)."""
+    problems = [f"- ({i['severity']}) {i['kind']} at {i['where']}: {i['evidence']}" for i in item["review"]["issues"]]
+    problems += fit_problems(item["code"])
+    hint = item["review"]["builder_hint"]
+    advice = files.fill(files.prompt("builder", "reviewer_advice_line"), hint=hint) + "\n" if hint else ""
+    parts = [files.fill(files.prompt("builder", "rebuild_after_picture_review"), script=script.read_text(),
+                        problems="\n".join(problems), advice=advice)]
+    if context:                 # without its script: the Builder must see one script only, the current one
+        parts.insert(0, files.fill(files.prompt("builder", "rebuild_earlier_instructions"),
+                                   instructions=_without_scripts(context)))
+    if over_mass:
+        parts.append(files.fill(files.prompt("builder", "rebuild_over_mass"), why=over_mass))
     return "\n\n".join(parts)
 
 
-def review_design(job, rec, folder, rounds=0, profile=None, model=None, attempts=2, temperature=0.4,
-                  seed=None, cancel=None, context=None, over_limit=None, timeout_s=None):
-    """(design record to carry on with, short summary dict or None when the review is off)."""
-    if rounds <= 0 or rec.get("status") != "success":
-        return rec, None
-    folder = pathlib.Path(folder)
-    looks, designs = [], [rec]     # looks[i] is the item for designs[i]
-    numbers = [0]                  # numbers[i]: the rebuild that made designs[i] (0: the design as built)
-    notes, steps = [], []
+class _ReviewRun:
+    """The looks and rebuilds of one design."""
 
-    def progress(now):
-        """Write what is done so far and what is under way, for live_view."""
+    def __init__(self, job, rec, folder, context):
+        self.job, self.folder, self.context = job, folder, context
+        self.designs = [rec]        # the design records looked at
+        self.numbers = [0]          # the rebuild that made each (0: the design as built)
+        self.looks = []             # what each look found
+        self.notes, self.steps = [], []
+
+    def save(self, **fields):
+        """cad_review.json, for the live page."""
         try:
-            (folder / "cad_review.json").write_text(json.dumps(
-                {"running": True, "now": now, "now_at": time.time(), "steps": steps}, indent=2))
-        except OSError:
-            pass
+            (self.folder / "cad_review.json").write_text(json.dumps({**fields, "steps": self.steps}, indent=2))
+        except OSError as e:
+            runlog.write("write_failed", file=str(self.folder / "cad_review.json"), error=repr(e))
 
-    try:
-        from agents import cad_check
-        from agents.repair_loop import run_design
-        args = SimpleNamespace(views=cad_check.VIEWS, dry_run=False, model=model)
+    def look(self):
+        """Look at the newest design."""
+        n, script = self.numbers[-1], pathlib.Path(self.designs[-1]["script_path"])
+        self.save(running=True, now=f"CAD review {n + 1}", now_at=time.time())
+        t0, out = time.time(), self.folder / "cad_review" / f"look{n}"
+        item = look_at(script.with_suffix(".step"), script, self.job, out, self.context)
+        self.looks.append(item)
+        runlog.write("cad_look", look=n, needs_fix=needs_fix(item), result=item)
+        self.steps.append({"kind": "look", "t0": t0, "t1": time.time(), **look_summary(n, item),
+                           "summary": (item.get("review") or {}).get("summary", "")[:400],
+                           "image": str(out / "iso.png")})
+        return item
 
-        def look(i):
-            """Look at designs[i], and record what was seen."""
-            n = numbers[i]
-            script = pathlib.Path(designs[i]["script_path"])
-            progress(f"CAD review {n + 1}")
+    def run(self, rounds, over_limit, seed, **builder):
+        item, over_mass, rejected = self.look(), None, 0
+        for n in range(1, rounds + 1):
+            if not needs_fix(item):
+                return
+            self.save(running=True, now=f"Redesign {n}", now_at=time.time())
             t0 = time.time()
-            item = cad_check.check(f"look{n}", script.with_suffix(".step"), job, folder / "cad_review", args,
-                                   script=script, quiet=True, context=context)
-            looks.append(item)
-            runlog.write("cad_look", look=n, needs_fix=None if "error" in item else cad_check.needs_fix(item),
-                         result=item)
-            steps.append({"kind": "look", "t0": t0, "t1": time.time(), **look_summary(n, item),
-                          "summary": ((item.get("review") or {}).get("summary") or "")[:400],
-                          "image": str(folder / "cad_review" / f"look{n}" / "iso.png")})
-            return item
-
-        item = look(0)
-        n, rejected, too_heavy_why = 0, 0, None
-        base_seed = job.seed if seed is None else seed
-        while "error" not in item and cad_check.needs_fix(item) and n < rounds:
-            if cancel is not None and cancel():
-                notes.append("stopped by cancel")
-                break
-            n += 1
-            progress(f"Redesign {n}")
-            t0 = time.time()
-            script = pathlib.Path(designs[-1]["script_path"])
-            new = run_design(job.builder_prompt(), max_attempts=attempts, workdir=str(folder / f"rebuild{n}"),
-                             temperature=temperature,
-                             parent_context=rebuild_prompt(cad_check.rebuild_context(script, item), context,
-                                                           too_heavy_why),
-                             # another seed after a rejection, so the same answer does not come back
-                             seed=None if base_seed is None else base_seed + 101 * rejected,
-                             design_id=job.design_id, profile=profile, timeout_s=timeout_s)
-            heavy = over_limit(new) if over_limit is not None and new["status"] == "success" else None
+            prompt = rebuild_prompt(pathlib.Path(self.designs[-1]["script_path"]), item, self.context, over_mass)
+            # another seed after a rejection, so the same answer does not come back
+            new = run_design(self.job.builder_prompt(), workdir=self.folder / f"rebuild{n}",
+                             design_id=self.job.design_id, parent_context=prompt,
+                             seed=None if seed is None else seed + 101 * rejected, **builder)
+            heavy = over_limit(new) if new["status"] == "success" else None
             status = "over_mass" if heavy else new["status"]
-            steps.append({"kind": "rebuild", "k": n, "t0": t0, "t1": time.time(), "status": status})
+            self.steps.append({"kind": "rebuild", "k": n, "t0": t0, "t1": time.time(), "status": status})
             runlog.write("cad_rebuild", k=n, status=status, script=new.get("script_path"))
             if new["status"] != "success":
-                notes.append(f"rebuild {n} failed at the CAD gate")
-                break
+                self.notes.append(f"rebuild {n} failed at the CAD gate")
+                return
             if heavy:                      # it cannot pass: ask again from the design it was made from
-                mass, too_heavy_why = heavy
+                mass, over_mass = heavy
                 rejected += 1
-                notes.append(f"rebuild {n} rejected: {mass:.0f} g is over the mass limit")
+                self.notes.append(f"rebuild {n} rejected: {mass:.0f} g is over the mass limit")
                 continue
-            too_heavy_why = None
-            new["attempts"] = designs[-1].get("attempts", []) + new.get("attempts", [])
-            designs.append(new)
-            numbers.append(n)
-            item = look(len(designs) - 1)
-    except processes.Stopped as e:           # stopped, or the call could not be made: the designs made so far stand
-        notes.append(f"stopped: {e}")
-    except Exception as e:                 # the review is advice: never lose the design
-        notes.append("review stopped: " + repr(e)[:300])
+            over_mass = None
+            new["attempts"] = self.designs[-1].get("attempts", []) + new.get("attempts", [])
+            self.designs.append(new)
+            self.numbers.append(n)
+            item = self.look()
 
-    scored = [(badness(it), i) for i, it in enumerate(looks) if badness(it) is not None]
-    keep = min(scored)[1] if scored else 0     # a look that failed has no score: the best judged design is kept
-    chosen = designs[keep]
-    if keep > 0:
-        d = folder / job.design_id
-        orig = d / "record.json"
-        if orig.exists() and not (d / "record_pre_review.json").exists():
-            (d / "record_pre_review.json").write_text(orig.read_text())
-        orig.write_text(json.dumps(chosen, indent=2))
-    summary = {"rebuilds": len(designs) - 1, "kept": "original" if keep == 0 else f"rebuild{numbers[keep]}",
-               "final": look_summary(numbers[keep], looks[keep]) if looks else None,
-               "looks": [look_summary(numbers[i], it) for i, it in enumerate(looks)], "notes": notes,
-               "steps": steps, "running": False}
-    runlog.write("cad_review", kept=summary["kept"], rebuilds=summary["rebuilds"], final=summary["final"],
-                 notes=notes)
+    def best(self):
+        """The index of the best design (the earliest on a tie). A look that failed does not count."""
+        scored = [(badness(item), i) for i, item in enumerate(self.looks) if "error" not in item]
+        return min(scored)[1] if scored else 0
+
+
+def review_design(job, rec, folder, *, rounds, context, over_limit, seed, **builder):
+    """(the design record to carry on with, a short summary).
+
+    context: the text the design was launched with. over_limit(record): (mass, why) for a design over the mass limit,
+    else None; such a rebuild is never kept. builder: options for run_design."""
+    folder = pathlib.Path(folder)
+    review = _ReviewRun(job, rec, folder, context)
     try:
-        (folder / "cad_review.json").write_text(json.dumps(summary, indent=2))
-    except OSError as e:
-        runlog.write("write_failed", file=str(folder / "cad_review.json"), error=repr(e))
-    brief = {"rebuilds": summary["rebuilds"], "kept": summary["kept"], "notes": notes,
-             "verdict": (summary["final"] or {}).get("verdict"), "code_flagged": (summary["final"] or {}).get("code_flagged"),
-             "issues": (summary["final"] or {}).get("issues", [])[:3]}
-    return chosen, brief
+        review.run(rounds, over_limit, seed, **builder)
+    except processes.Stopped as e:         # the campaign ended: the designs made so far stand
+        review.notes.append(f"stopped: {e}")
+    except Exception as e:                 # the review is advice: never lose the design
+        review.notes.append("review stopped: " + repr(e)[:300])
+
+    keep = review.best()
+    chosen, number = review.designs[keep], review.numbers[keep]
+    if keep > 0:                           # the later stages read <folder>/<design_id>/record.json
+        record = folder / job.design_id / "record.json"
+        record.with_name("record_pre_review.json").write_text(record.read_text())
+        record.write_text(json.dumps(chosen, indent=2))
+    final = look_summary(number, review.looks[keep]) if review.looks else {}
+    kept = f"rebuild{number}" if number else "original"
+    summary = {"rebuilds": len(review.designs) - 1, "kept": kept, "notes": review.notes}
+    runlog.write("cad_review", final=final, **summary)
+    review.save(running=False, final=final, **summary,
+                looks=[look_summary(n, item) for n, item in zip(review.numbers, review.looks)])
+    return chosen, {**summary, "verdict": final.get("verdict"), "code_flagged": final.get("code_flagged"),
+                    "issues": final.get("issues", [])[:3]}
