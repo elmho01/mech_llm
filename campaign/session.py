@@ -7,16 +7,12 @@
 Each round has its own controller (campaign_controller.py). When a round ends and the session goes on:
 
   1. the evolution agent (evolution.py) reads every design's outcome and returns feedback for the planner, a design
-     to start from, and any proposed changes to the locked criteria (and, in a mode with open_suggestions, to the
-     default values, defaults.py)
+     to start from
   2. the user reads that plan, then has the one place to type: feedback has the plan redone with it, Enter accepts
      the plan, d drops its written feedback, q stops (not with --yes)
-  3. the user approves or rejects each proposed change (never approved without someone to ask)
-  4. the planner writes the next round's designs, and the user approves them (not with --yes)
+  3. the planner writes the next round's designs, and the user approves them (not with --yes)
 
 Every question can be answered in the terminal or in the live view (Keyboard).
-
-An approved change to a default holds from the next round to the end of the session.
 
 What ends a round is the mode's round_end list (llm, budget_share); a mode with an empty list runs one round.
 A design that fails too often is stopped on its own (rounds.design_failure_limit): that never ends a round.
@@ -37,16 +33,13 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from controller import controller_llm as C
-from core import defaults as D
-from core import scoring as S
+from core import scoring
 from agents import evolution
 from campaign import ledger
 from agents import planner
 from core import runlog
 from campaign.budget import NEAR_LIMIT
 from controller.campaign_controller import STOP_WORDS, RoundInfo
-from stages.sim_job import save_material
 
 # round end reasons after which another round may follow; "compute_exhausted" too, when the round had only a share
 NEXT_ROUND_AFTER = ("llm_end_round", "no_further_work", "all_finished")
@@ -195,11 +188,11 @@ def _ask(keyboard, prompt, on_eof):
 class Session:
     rounds: list = field(default_factory=list)       # one dict per round, as written to session.json
     outcomes: list = field(default_factory=list)     # evolution.Outcome, every design of every round
-    criteria: object = None                          # as at the end, with the approved changes
+    criteria: object = None                          # planner.Criteria, the same in every round
     end_reason: str = ""
 
     def meeting(self):
-        """The designs that meet every limit as the criteria are now. A script seen twice counts once."""
+        """The designs that meet every limit. A script seen twice counts once."""
         out, seen = [], set()
         for o in self.outcomes:
             if not evolution.meets(o, self.criteria):
@@ -213,17 +206,12 @@ class Session:
         return out
 
     def best_first(self):
-        """meeting(), best first by the request's priorities (the score a campaign ranks with, scoring.py)."""
+        """meeting(), best first by the request's priorities (scoring.rank)."""
         meeting = self.meeting()
-        if len(meeting) < 2:
-            return meeting
-        objectives, tbounds = C.priority_objectives(evolution.value_of(self.criteria, "priorities"))
-        limits = S.default_limits(max_displacement=evolution.value_of(self.criteria, "max_disp_mm"),
-                                  max_mass=evolution.value_of(self.criteria, "max_mass_g"),
-                                  min_safety_factor=evolution.value_of(self.criteria, "min_safety_factor"))
-        rows = [{"design_id": str(i), "status": "success", "metrics": o.result.metrics.model_dump(),
-                 "fidelity": None} for i, o in enumerate(meeting)]
-        return [meeting[int(e.design_id)] for e in C.rank_rows(rows, limits, objectives, tbounds).entries]
+        rows = [{"design_id": str(i), "status": "success", "metrics": o.result.metrics.model_dump()}
+                for i, o in enumerate(meeting)]
+        ranked = scoring.rank(rows, evolution.limits_of(self.criteria), self.criteria.value("priorities"))
+        return [meeting[int(d["design_id"])] for d in ranked]
 
 
 # ---------------- the budget ----------------
@@ -269,7 +257,7 @@ def next_step(end_reason, rules, round_no, rounds, met, goal, used_up):
 
 
 # ---------------- what a round produced ----------------
-def collect(run, criteria, round_no):
+def collect(run, round_no):
     """One Outcome per design of a finished campaign."""
     out = []
     for design_id, result in run.results.items():
@@ -277,8 +265,7 @@ def collect(run, criteria, round_no):
         script = state.best_solve.script_path if state.best_solve is not None else next(
             (r.script_path for r in reversed(state.records) if r.stage == "design" and r.status == "success"), None)
         out.append(evolution.Outcome(design_id=design_id, round=round_no, job=state.job, result=result,
-                                     script_path=script, physics=evolution.physics_key(criteria),
-                                     discarded=state.discarded))
+                                     script_path=script, discarded=state.discarded))
     return out
 
 
@@ -306,48 +293,12 @@ def show_proposal(advice, session, round_no):
         print(f"  one design starts from the script of {start.design_id} (round {start.round})")
         if advice.change and advice.start_from == start.design_id:
             print(f"  change to that script: {advice.change}")
-    proposed = advice.changes + advice.default_changes
-    if proposed:
-        print("  proposed changes (you are asked about each one):")
-        for c in proposed:
-            print(f"    - {c.line()}\n      why: {c.reason}")
-    for why_not in advice.dropped:
-        print("  proposal dropped:", why_not)
 
 
-def approve_changes(changes, keyboard, interactive):
-    """(approved, rejected). Without a terminal every change is rejected."""
-    approved, rejected = [], []
-    for c in changes:
-        kind = "a default value" if isinstance(c, D.DefaultChange) else "a locked criterion"
-        print(f"\nProposed change to {kind}:\n  {c.line()}\n  why: {c.reason}")
-        answer = ""
-        if interactive:
-            keyboard.drain()
-            answer = _ask(keyboard, "Approve this change? [y/N]: ", "")
-        else:
-            print("  not approved: there is no terminal to ask")
-        (approved if answer.strip().lower() in ("y", "yes") else rejected).append(c)
-    return approved, rejected
-
-
-def with_changes_noted(criteria, request, approved):
-    """The planner and the CAD picture reviewer keep reading the user's own request; the approved changes are listed
-    after it."""
-    if approved:
-        request = (request + "\n\nChanges the user approved after this request (where they differ from it, they "
-                   "take precedence):\n" + "\n".join(f"- {c.line()}" for c in approved))
-    brief = criteria.brief.model_copy(update={"request": request})
-    return planner.Criteria(brief, criteria.support_dofs, criteria.not_tested)
-
-
-def planner_feedback(advice, tips, rejected):
+def planner_feedback(advice, tips):
     parts = [advice.feedback] if advice.feedback else []
     if tips:
         parts.append("The user's tips (follow them):\n" + "\n".join(f"- {t}" for t in tips))
-    if rejected:
-        parts.append("The user rejected these changes, so work within the criteria as they are:\n"
-                     + "\n".join(f"- {c.line()}" for c in rejected))
     return "\n\n".join(parts)
 
 
@@ -399,20 +350,17 @@ def run_session(criteria, jobs, *, campaign, rules, table, workdir, name, spendi
     keyboard = keyboard or Keyboard()
     interactive = sys.stdin.isatty() if interactive is None else interactive
     keyboard.feed()                     # from here on every line typed goes through one queue
-    table, n = copy.deepcopy(table), len(jobs)          # approved default changes are made to this copy
-    spending = dict(spending) if spending else spending
-    decided, defaults_changed = [], {}                  # for the agent's next review; path -> new value
+    n, cfg, goal = len(jobs), table["rounds"], table["goal"]["feasible_designs"]
     request = criteria.brief.request
     session = Session(criteria=criteria)
     tips, earlier = [], []
-    approved_all = {}                   # field -> Change from the value the request gave to the value now
     feedback, hints = None, {}
     workdir.mkdir(parents=True, exist_ok=True)
 
     def write():
         (workdir / "session.json").write_text(json.dumps(
             {"name": name, "request": request, "end_reason": session.end_reason,
-             "defaults_changed": defaults_changed, "rounds": session.rounds,
+             "rounds": session.rounds,
              # the designs that meet every limit, best first: what experiments/results.py counts
              "meeting": [{"design_id": o.design_id, "round": o.round} for o in session.best_first()]},
             indent=1, default=str))
@@ -429,7 +377,6 @@ def run_session(criteria, jobs, *, campaign, rules, table, workdir, name, spendi
         if budget_used_up(spending, spent_on(spending or {}, campaign)):    # the plan or an earlier round took it
             session.end_reason = "compute_exhausted"
             break
-        cfg, goal = table["rounds"], table["goal"]["feasible_designs"]
         folder = workdir / f"round_{k}" if multi else workdir
         run_id = f"{name}_r{k}" if multi else name
         if save:
@@ -449,7 +396,7 @@ def run_session(criteria, jobs, *, campaign, rules, table, workdir, name, spendi
             if rules.planner_variants else None,
             round_info=RoundInfo(k, rounds, feedback or "") if multi else None,
             first_hints=hints)
-        session.outcomes += collect(run, session.criteria, k)
+        session.outcomes += collect(run, k)
         record = {"round": k, "run_id": run_id, "folder": str(folder), "end_reason": run.end_reason,
                   "criteria": session.criteria.as_dict(),
                   "designs": [evolution.summary_row(o, session.criteria) for o in session.outcomes if o.round == k]}
@@ -488,15 +435,10 @@ def run_session(criteria, jobs, *, campaign, rules, table, workdir, name, spendi
                 print("\nasking the evolution agent...")
                 advice = evolution.review(
                     session.criteria, session.outcomes, round_no=k, rounds=rounds, end_reason=run.end_reason,
-                    notes=controller_notes(run), earlier=earlier, tips=tips, decided=decided, draft=draft,
-                    values=D.current(table, n, rounds, spending) if rules.open_suggestions else None,
-                    profile=profile)
+                    notes=controller_notes(run), earlier=earlier, tips=tips, draft=draft, profile=profile)
             show_proposal(advice, session, k + 1)
             runlog.write("evolution_advice", round=k + 1, diagnosis=advice.diagnosis, feedback=advice.feedback,
-                         start_from=advice.start_from, change=advice.change,
-                         changes=[{"change": c.line(), "why": c.reason}
-                                  for c in advice.changes + advice.default_changes],
-                         dropped_by_code=advice.dropped, error=advice.error)
+                         start_from=advice.start_from, change=advice.change, error=advice.error)
             if not (approve and interactive):
                 break
             keyboard.drain()
@@ -519,50 +461,15 @@ def run_session(criteria, jobs, *, campaign, rules, table, workdir, name, spendi
         if stopped:
             session.end_reason = "stopped_by_user"
             break
-        approved, rejected = approve_changes(advice.changes + advice.default_changes, keyboard, interactive)
-        criteria_ok = [c for c in approved if isinstance(c, evolution.Change)]
-        if criteria_ok:
-            try:
-                changed = evolution.apply_changes(session.criteria, criteria_ok)
-            except ValueError as e:                  # each passed alone, but not together
-                print("the approved criteria changes do not fit together, so none is applied:", str(e)[:300])
-                rejected += criteria_ok
-                approved = [c for c in approved if c not in criteria_ok]
-            else:
-                for c in criteria_ok:
-                    if c.material:
-                        save_material(c.new)
-                    first = approved_all.get(c.field)
-                    approved_all[c.field] = evolution.Change(c.field, first.old if first else c.old, c.new, c.reason,
-                                                             c.material)
-                session.criteria = with_changes_noted(changed, request, list(approved_all.values()))
-        for c in (c for c in approved if isinstance(c, D.DefaultChange)):
-            table, n, spending = D.apply(c, table, n, spending)
-            defaults_changed[c.path] = c.new
-            if c.path == "rounds.max_rounds":
-                rounds = c.new
-            elif c.path == "settings.profile":
-                profile = c.new
-        decided += [f"approved: {c.line()}" for c in approved] + [f"rejected: {c.line()}" for c in rejected]
-        runlog.write("approvals", round=k, approved=[c.line() for c in approved],
-                     rejected=[c.line() for c in rejected])
         if advice.feedback:
             earlier.append(advice.feedback)
         record.update(tips=messages, diagnosis=advice.diagnosis, feedback=advice.feedback,
-                      start_from=advice.start_from, approved=[c.line() for c in approved],
-                      rejected=[c.line() for c in rejected], agent_error=advice.error)
+                      start_from=advice.start_from, agent_error=advice.error)
         write()
-        goal = table["goal"]["feasible_designs"]
-        if k >= rounds:                              # the most rounds was lowered just now
-            session.end_reason = "max_rounds"
-            break
-        if len(session.meeting()) >= goal:           # a relaxed limit can make earlier designs pass
-            session.end_reason = "requirements_met"
-            break
         if budget_used_up(spending, spent_on(spending or {}, campaign)):
             session.end_reason = "compute_exhausted"
             break
-        feedback = planner_feedback(advice, tips, [c for c in rejected if isinstance(c, evolution.Change)])
+        feedback = planner_feedback(advice, tips)
         try:
             with campaign.model_calls("plan", k + 1):
                 planned = next_jobs(session.criteria, session, advice, feedback, round_no=k + 1, n=n,

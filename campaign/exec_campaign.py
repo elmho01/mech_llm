@@ -39,7 +39,7 @@ Subprocesses. A stage's CAD, mesh and solve processes are AsyncFlow tasks of its
 cancelling the stage stops the process and everything it started.
 
 Ending. When a round ends (goal, budget, the model, or "stop" typed), stages still running get
-rounds.stop_grace_s seconds and are then stopped (stopper.py). The same grace is AuCaM's cancel_grace_s, so work
+rounds.stop_grace_s seconds and are then stopped (processes.py). The same grace is AuCaM's cancel_grace_s, so work
 that finishes in that time is kept when AuCaM itself cancels on a spent budget. Ctrl+C stops at once.
 """
 import asyncio
@@ -57,15 +57,14 @@ from aucam import CampaignBudget, CampaignDecision, CampaignSpec, WorkflowConfig
 
 from campaign import calls
 from campaign.flow_bridge import FlowBridge
-from core import runner
+from core import processes
 from core import runlog
 from stages import sim_job
 from controller.campaign_controller import MODES, StageController
 from controller.campaign_log import stage_word
 from core.meter import Meter
 from controller.mode_rules import load_mode
-from core.schemas import JobSpec
-from stages.stage_schemas import RunSettings
+from core.schemas import JobSpec, RunSettings
 from stages.launch import design_stage, setup_stage, solve_stage
 from core.value_table import STAGES, cpu_threads, load_table, local_model_limit
 
@@ -205,8 +204,8 @@ async def _run_stage(stage, reporter, ctx, flow):
     job = JobSpec.model_validate(ctx["job"])
     settings = RunSettings.model_validate(ctx["settings"])
     args, kwargs = _extra_stage_args(stage, ctx)
-    # the threads this launch claimed: its subprocesses are told to use no more (runner.py)
-    runner.THREADS.set(settings.solver_threads if stage == "solve" else run["claims"][stage].get("cpus", 1))
+    # the threads this launch claimed: its subprocesses are told to use no more (processes.py)
+    processes.THREADS.set(settings.solver_threads if stage == "solve" else run["claims"][stage].get("cpus", 1))
     run["event"](_start_text(stage, ctx, settings))
     sim_job.ON_DEVICE.set(lambda text: run["event"](f"AuCaM: {design_id} {stage_word(stage)} solving {text}"))
 
@@ -218,7 +217,7 @@ async def _run_stage(stage, reporter, ctx, flow):
                  kwargs=kwargs)
     call = functools.partial(runlog.run_about, ids, call)     # the stage's own lines and model calls carry these
     if flow is not None:                                      # its subprocesses are flow tasks of this workflow
-        call = functools.partial(runner.with_flow, FlowBridge(flow, asyncio.get_running_loop()).run, call)
+        call = functools.partial(processes.with_flow, FlowBridge(flow, asyncio.get_running_loop()).run, call)
     broker.stage_started(key, tuple(row))
     why = "AuCaM cancelled it"
 

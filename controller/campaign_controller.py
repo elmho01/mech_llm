@@ -46,7 +46,7 @@ concluded. In a mode where only the model ends a round, rounds.round_check_every
 (_ask_round_check).
 
 Ending. Whatever ends the campaign, stages still running get rounds.stop_grace_s seconds; one that finishes in that
-time is kept, the others are then stopped (self.switch, stopper.py). "stop" or "q" typed in the terminal ends the
+time is kept, the others are then stopped (self.switch, processes.py). "stop" or "q" typed in the terminal ends the
 campaign at once, in every mode, without asking the model.
 
 Cancelling one design: cancel_reason(design_id) tells a stage that has not started yet that it must not (the stage
@@ -76,12 +76,12 @@ from controller.controller_calls import ModelCalls
 from controller.failure_rules import Action, read_script, rules_action
 from controller.mode_rules import load_mode, mode_names
 from stages.pipeline import PREVIOUS, retry_prompt
-from core.schemas import JobSpec, ResultRecord
+from core.schemas import JobSpec, ResultRecord, RunSettings, StageRecord
 from campaign import calls
-from core import prompt_files
+from core import files
 from core import runlog
-from core import stopper
-from stages.stage_schemas import RunSettings, StageRecord
+from core import processes
+from core import scoring
 from stages.launch import RESULT_STAGE, design_hint, finalize_result, length_hint, setup_hint
 from core.value_table import STAGES, cpu_threads, for_mode, load_table, local_model_limit
 
@@ -233,7 +233,7 @@ class StageController(ModelCalls, CampaignController):
         self.end_reason = None
         self.paused = threading.Event()     # set while you have it paused (session.Keyboard)
         self.was_paused = False
-        self.switch = stopper.Switch()      # armed by _end
+        self.switch = processes.Switch()      # armed by _end
         self.broker = calls.Broker(self.switch, name)     # model calls waiting to become workflows (calls.py)
         self.decisions: list[dict] = []
         self.lost = 0                           # completions that matched no design
@@ -260,7 +260,7 @@ class StageController(ModelCalls, CampaignController):
 
         if jobs:    # what the designs are scored against; the goal check of a session's round needs it in every mode
             self.limits = C.limits_from_job(jobs[0])
-            self.objectives, self.tbounds = C.priority_objectives(jobs[0].requirements.priorities.model_dump())
+            self.priorities = jobs[0].requirements.priorities.model_dump()
         if self.rules.cloud_controller:
             self._init_llm_mode(jobs)
 
@@ -426,7 +426,7 @@ class StageController(ModelCalls, CampaignController):
             if not st.terminal or st.result is None:
                 continue
             if st.result.status == "success":
-                report = C.limit_report(st.result.metrics.model_dump(), C.limits_from_job(st.job), None)
+                report = scoring.check(st.result.metrics.model_dump(), C.limits_from_job(st.job), None)
                 missed = [c["metric"] for c in report["limits"] if not c["ok"]]
                 if missed:
                     out.append({"design": did, "misses": missed})
@@ -605,7 +605,7 @@ class StageController(ModelCalls, CampaignController):
         """Count a failure event (a failed stage, or a solve that misses a limit) on this design alone, for its whole
         life. True once it has had rounds.design_failure_limit of them."""
         metrics = (rec.result or {}).get("metrics") if rec.stage == "solve" and rec.status == "success" else None
-        report = C.limit_report(metrics, C.limits_from_job(st.job), rec.fidelity) if metrics else {"limits": []}
+        report = scoring.check(metrics, C.limits_from_job(st.job), rec.fidelity) if metrics else {"limits": []}
         st.failure_events += rec.status == "failed" or not all(c["ok"] for c in report["limits"])
         return st.failure_events >= self.table["rounds"]["design_failure_limit"]
 
@@ -711,7 +711,7 @@ class StageController(ModelCalls, CampaignController):
             return hint
         if "```" in (hint or ""):                   # one script only: the one to work from
             text = re.sub(r"```.*?```\n?", "", first, flags=re.S).strip()
-            first = prompt_files.fill(prompt_files.get("builder", "rerun_earlier_instructions"), instructions=text)
+            first = files.fill(files.prompt("builder", "rerun_earlier_instructions"), instructions=text)
         return "\n\n".join(x for x in (first, hint) if x)
 
     def _rerun(self, st, rec, stage, hint, overrides=None, priority=LaunchPriority.NORMAL, rules_step=False):
@@ -932,7 +932,7 @@ class StageController(ModelCalls, CampaignController):
         if rec.stage == "solve" and rec.status == "success":
             metrics = (rec.result or {}).get("metrics") or {}
             out["metrics"] = {k: v for k, v in metrics.items() if v is not None}
-            out["limits_report"] = C.limit_report(metrics, self.limits, rec.fidelity)
+            out["limits_report"] = scoring.check(metrics, self.limits, rec.fidelity)
         out["this_design"] = {
             "reruns": st.reruns, "rerun_cap": self.table["rules"]["rerun_cap"], "refines": st.refines,
             "refine_cap": self.cfg["refine_cap"], "launches": dict(st.launches), "local_tokens": st.local_tokens,
@@ -954,8 +954,8 @@ class StageController(ModelCalls, CampaignController):
         else:
             focus = {"idle": idle}
         return C.build_snapshot(
-            kind=kind, focus=focus, rows=self._rows(), limits=self.limits, objectives=self.objectives,
-            tbounds=self.tbounds, goal_k=self.goal["feasible_designs"], budget=self._budget(),
+            kind=kind, focus=focus, rows=self._rows(), limits=self.limits, priorities=self.priorities,
+            goal_k=self.goal["feasible_designs"], budget=self._budget(),
             resources=self._resources(), legal=C.legal_actions(self._view(st, kind)), bounds=self.bounds,
             brief=self.brief, user=self.user_notes[-10:], round_info=self._round_state())
 
@@ -980,7 +980,7 @@ class StageController(ModelCalls, CampaignController):
 
     def _verdict(self, rec):
         metrics = (rec.result or {}).get("metrics") or {}
-        return tuple(c["ok"] for c in C.limit_report(metrics, self.limits)["limits"])
+        return tuple(c["ok"] for c in scoring.check(metrics, self.limits)["limits"])
 
     def _model_solves(self, st):
         """The successful solves of the best solve's design and faces, the coarsest mesh first."""
@@ -1072,10 +1072,6 @@ class StageController(ModelCalls, CampaignController):
             return None
         if self.rules.refine_near_limit == "code" and self._near(st):
             return self._solve_finer(st, rec)
-        if self.rules.after_solve == "llm_if_flagged" and not self._near(st) and not C.is_flagged(
-                self._rows(), st.job.design_id, self.limits, self.objectives, self.tbounds):
-            self._log(st, rec, Action("done", why="solve kept: not flagged"), decider="rules")
-            return self._settle(st, rec)
         return self._ask(st, rec)
 
     def _ask(self, st, rec):
@@ -1470,7 +1466,7 @@ class StageController(ModelCalls, CampaignController):
             level = parent.best_solve.fidelity
             if self.rules.setup_prepares:
                 level = f"{parent.best_solve.mesh.get('n_nodes', 0):,}-node"
-            hint = C.variant_hint(mode, script, C.limit_report(metrics, self.limits, level), a.get("advice"))
+            hint = C.variant_hint(mode, script, scoring.check(metrics, self.limits, level), a.get("advice"))
         else:
             hint = C.variant_hint(mode, None, None, a.get("advice"))
         base = (parent.job if parent is not None else self.template)
@@ -1504,7 +1500,7 @@ class StageController(ModelCalls, CampaignController):
             row = {"design": did, "intent": st.job.intent, "state": self._state(st)}
             if st.best_solve is not None:
                 metrics = (st.best_solve.result or {}).get("metrics") or {}
-                row["results"] = C.limit_lines(C.limit_report(metrics, self.limits, st.best_solve.fidelity))
+                row["results"] = C.limit_lines(scoring.check(metrics, self.limits, st.best_solve.fidelity))
             elif st.last_failure is not None:
                 row["failed"] = f"{st.last_failure.stage}: {st.last_failure.reason}"
             if st.discarded:
@@ -1584,7 +1580,7 @@ class StageController(ModelCalls, CampaignController):
         """After every solve: do enough designs meet every limit? Then the campaign ends."""
         if self.ended:
             return True
-        n = C.goal_count(self._rows(), self.limits, self.objectives, self.tbounds)
+        n = C.goal_count(self._rows(), self.limits, self.priorities)
         runlog.write("goal_check", round=self.round_no, meet_every_limit=n, needed=self.goal["feasible_designs"])
         if n >= self.goal["feasible_designs"]:
             self._end("requirements_met")

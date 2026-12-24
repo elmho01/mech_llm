@@ -25,6 +25,7 @@ from controller import controller_llm as C
 from controller import controller_prompts as P
 from core import checks
 from core import llm
+from core import scoring
 from core.value_table import cpu_threads, local_model_limit
 
 MODEL_STAGES = ("design", "setup")
@@ -45,7 +46,7 @@ def closest_result(controller, design_id):
         if owner is None or owner.best_solve is None:
             continue
         best = owner.best_solve
-        report = C.limit_report((best.result or {}).get("metrics") or {}, controller.limits, best.fidelity)
+        report = scoring.check((best.result or {}).get("metrics") or {}, controller.limits, best.fidelity)
         misses = [100 * c["excess"] / (abs(c["limit"]) or 1.0) for c in report["limits"]
                   if c["value"] is not None and not c["ok"]]
         return {"of": owner.job.design_id, "fidelity": best.fidelity, "worst_miss_pct": round(max(misses, default=0.0), 1)}

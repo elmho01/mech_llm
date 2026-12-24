@@ -1,13 +1,13 @@
 """A stage's subprocesses as AsyncFlow tasks.
 
-The stage functions are plain code on a worker thread. core/runner.py hands every subprocess it would start to
+The stage functions are plain code on a worker thread. processes.py hands every subprocess it would start to
 FlowBridge.run, which makes it an AsyncFlow executable task and waits for it. AsyncFlow then does what the stage's
 own code used to do by hand: it starts the process in its own process group, and when the task is cancelled it
 stops the whole group (SIGTERM, then SIGKILL after its term_grace, 5 s). bench/flow_cancel_test.py checks that.
 
-What cancels a task: the stage's Switch (stopper.py: the grace period of a round end or of AuCaM's cancel is over,
+What cancels a task: the stage's Switch (processes.py: the grace period of a round end or of AuCaM's cancel is over,
 or the design was discarded) and the call's own time limit. A cancelled call raises
-concurrent.futures.CancelledError on the thread (runner.run_process turns it into stopper.Stopped).
+concurrent.futures.CancelledError on the thread (processes.run_process turns it into processes.Stopped).
 
 The command's output goes to files, not to the task: a process that writes a lot cannot block on a pipe, and nothing
 depends on how AsyncFlow hands back stdout.
@@ -18,7 +18,7 @@ import shlex
 import subprocess
 import tempfile
 
-from core import stopper
+from core import processes
 
 
 class FlowBridge:
@@ -35,7 +35,7 @@ class FlowBridge:
             exports = "".join(f"export {k}={v}; " for k, v in limits.items())
             script = f"{exports}{shlex.join(map(str, cmd))} > {out} 2> {err}; echo $? > {code}"
             task = asyncio.run_coroutine_threadsafe(self._task(script, timeout_s), self.loop)
-            with stopper.stoppable(task.cancel):
+            with processes.stoppable(task.cancel):
                 try:
                     task.result()
                 except asyncio.TimeoutError:

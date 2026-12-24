@@ -36,8 +36,8 @@ import re
 import time
 from types import SimpleNamespace
 
-from core import prompt_files
-from core import stopper
+from core import files
+from core import processes
 from core import runlog
 
 def badness(item):
@@ -62,11 +62,11 @@ def rebuild_prompt(review_text, context=None, rejected=None):
     parts = []
     if context:
         instructions = re.sub(r"```.*?```\n?", "", context, flags=re.S).strip()    # one script only: the current one
-        parts.append(prompt_files.fill(prompt_files.get("builder", "rebuild_earlier_instructions"),
+        parts.append(files.fill(files.prompt("builder", "rebuild_earlier_instructions"),
                                        instructions=instructions))
     parts.append(review_text)
     if rejected:
-        parts.append(prompt_files.fill(prompt_files.get("builder", "rebuild_over_mass"), why=rejected))
+        parts.append(files.fill(files.prompt("builder", "rebuild_over_mass"), why=rejected))
     return "\n\n".join(parts)
 
 
@@ -144,7 +144,7 @@ def review_design(job, rec, folder, rounds=0, profile=None, model=None, attempts
             designs.append(new)
             numbers.append(n)
             item = look(len(designs) - 1)
-    except stopper.Stopped as e:           # stopped, or the call could not be made: the designs made so far stand
+    except processes.Stopped as e:           # stopped, or the call could not be made: the designs made so far stand
         notes.append(f"stopped: {e}")
     except Exception as e:                 # the review is advice: never lose the design
         notes.append("review stopped: " + repr(e)[:300])

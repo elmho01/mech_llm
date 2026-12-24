@@ -13,10 +13,8 @@ What happens:
   In rules, mixed and llm mode a cloud model also looks at pictures of it and has it rebuilt when it looks wrong
   (the CAD picture review). What the run will check is printed at the start, and what was found with each result.
   4. In rules, mixed and llm mode this is one round of up to --rounds (session.py): when a round ends without enough
-     designs meeting every limit, the evolution agent reviews it, you approve any change to the criteria, and the
-     planner writes the next round's designs. You see what the evolution agent will send before it is sent.
-  In mixed and llm mode the request, the evolution agent or a message you type may also bring in a material that is
-  not listed, or (between rounds) a new value for any default. Each needs your approval.
+     designs meeting every limit, the evolution agent reviews it and the planner writes the next round's designs. You
+     see what the evolution agent will send before it is sent. The criteria stay the same in every round.
 
 Options:
   --mode NAME                      who controls the campaign: static, rules, mixed or llm (default llm),
@@ -119,8 +117,7 @@ def plan_jobs(request, args, rules, keyboard):
     request cannot be planned. Its model calls are plain calls, counted and booked in the ledger when it runs inside
     campaign.model_calls."""
     return planner.prepare(request, args.n, active=args.active, approve=not args.yes, profile=args.profile,
-                           new_materials=rules.open_suggestions, ask=keyboard.ask, answers_file=args.answers,
-                           free=rules.free_questions)
+                           ask=keyboard.ask, answers_file=args.answers, free=rules.free_questions)
 
 
 def make_table(args):
@@ -185,14 +182,13 @@ def load_plan(path):
 
 def read_intake(request, args, rules, keyboard):
     """What --intake-only saves: the criteria, or why there are none."""
-    new = {"new_materials": rules.open_suggestions, "profile": args.profile}
     try:
-        criteria = planner.understand(request, **new)
+        criteria = planner.understand(request, profile=args.profile)
         first = criteria.as_dict()                  # before any question
         answers = planner.ask_assumed(criteria, keyboard.ask, saved=args.answers, profile=args.profile,
                                       free=rules.free_questions) if args.active else []
         if answers:
-            criteria = planner.understand(request, answers, criteria, **new)
+            criteria = planner.understand(request, answers, criteria, profile=args.profile)
     except planner.Unsupported as e:
         print("Refused, needs a test this system cannot run:", e.items)
         return {"request": request, "status": "unsupported", "items": e.items}

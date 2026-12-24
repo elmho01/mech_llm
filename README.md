@@ -107,21 +107,11 @@ The live view's last tile of each design says who ended it (LLM, rules, code, yo
 
 In `rules`, `mixed` and `llm` mode a request runs in up to three rounds. A round ends on a failure limit (4 designs dead or missing a limit; `rules` and `mixed`), when the model decides the current inputs cannot give a feasible design (`mixed` and `llm`), when its share of the budget is used (`rules`), or when nothing is left to do. Then:
 
-1. The evolution agent reads every design's outcome and writes a plan: feedback for the planner, maybe an earlier script to start from, and proposed changes to the criteria.
+1. The evolution agent reads every design's outcome and writes a plan: feedback for the planner, and maybe an earlier script to start from.
 2. You read the plan, then type your feedback. The agent redoes the plan with it and shows it again. Press Enter to accept the plan, `d` to drop its written feedback, or `q` to stop.
-3. You approve or reject each proposed change (`y/N`). Without a terminal none is approved.
-4. The planner writes the next designs and you approve them.
+3. The planner writes the next designs and you approve them.
 
-`--yes` skips steps 2 and 4, not step 3. A change to a limit or priority re-scores the earlier designs; a change to the geometry, load or material means they no longer count toward the goal. See `settings/modes.md`, "Rounds".
-
-### Suggestions beyond the built-in values
-
-In `llm` and `mixed` mode (`open_suggestions` in `settings/modes.csv`), you or a cloud model can suggest things that are not built in. Each one is shown to you and needs a yes.
-
-- **A material that is not listed.** Name it in the request, or in your feedback on the agent's plan. The model gives its properties; check them against your datasheet. An approved one is saved in `settings/custom_materials.json`, which you can edit or delete. With `--yes` you are still asked, and without a terminal the run stops.
-- **A new value for any default**, between rounds: any entry of `settings/value_table.json` (model settings, limits, caps, parallelism, goal, rounds), a spending limit, or the number of designs per round. Type it as feedback on the agent's plan (for example "allow 900 s per launch" or "use 6 designs"), or the evolution agent proposes it from the results. It holds for the rest of that session only; `settings/value_table.json` is not written.
-
-Defaults can only change between rounds, so not in a single-round run, and not once the session has ended (for example after the last round or when the budget is used up). Fixed numbers inside the code (such as the mesh sizes of each fidelity) are not covered, and neither is a kind of analysis the system does not have.
+`--yes` skips steps 2 and 3. The criteria stay the same in every round. See `settings/modes.md`, "Rounds".
 
 ### Modes
 
@@ -202,13 +192,12 @@ controller/                what follows each stage, and what starts next
 agents/                    the model-driven agents
   planner.py, repair_loop.py, setup_agent.py, cad_review.py, cad_check.py, evolution.py
 stages/                    design, setup and solve
-  launch.py, sim_job.py, mesh_tool.py, tools.py, solver.py, results.py, pipeline.py,
-  stage_schemas.py
+  launch.py, sim_job.py, mesh_tool.py, tools.py, solver.py, pipeline.py
 ui/                        the browser page and the pictures
   live_view.py, live_control.py, run_flowchart.py, visualize.py
 core/                      shared by all of the above
-  llm.py, runner.py, meter.py, stopper.py, runlog.py, run_paths.py, schemas.py, scoring.py,
-  value_table.py, defaults.py, checks.py, prompt_files.py, local_cost.py
+  llm.py, processes.py, files.py, schemas.py, scoring.py, materials.py, results.py, meter.py, runlog.py,
+  value_table.py, checks.py, local_cost.py
 bench/                     solve-speed and process-stop checks, run by hand
   cpu_bench.py, flow_bridge_test.py, flow_cancel_test.py, watch_procs.sh
 harnesses/                 the subprocess scripts (CAD, faces, mesh, input deck, solver, pictures)
@@ -259,7 +248,7 @@ Results go to `beam_sim/`. The other entry points:
 
 `run_simulation()` returns a record (also saved as `sim_record.json`) with `status`, `stage`, `error`, `inputs`, `faces`, `mesh`, `inp`, `solver_status`, `metrics`, `warnings` and `cost`. Bad inputs and stage failures come back as a `failed` record with a readable `error`, not as an exception.
 
-**Materials** (`MATERIALS` in `sim_job.py`). These are typical handbook values; confirm them for your stock before relying on stress results.
+**Materials** (`settings/materials.csv`; add a row to add one). These are typical handbook values; confirm them for your stock before relying on stress results.
 
 | Key | E (MPa) | ν | Density (t/mm³) | Yield (MPa) |
 |---|---|---|---|---|
@@ -273,8 +262,6 @@ Results go to `beam_sim/`. The other entry points:
 | `wood_maple` (sugar maple) | 12600 | 0.42 | 0.71e-9 | 54.0 |
 | `wood_douglas_fir` (coast) | 13400 | 0.29 | 0.54e-9 | 49.9 |
 | `wood_pine` (eastern white) | 8500 | 0.33 | 0.39e-9 | 33.1 |
-
-Materials you approved that are not in this table are in `settings/custom_materials.json` (see "Suggestions beyond the built-in values").
 
 Wood values are along the grain, and the analysis treats every material as the same in all directions. Wood is far softer and weaker across the grain, so wood results are optimistic wherever the load crosses it.
 

@@ -4,7 +4,7 @@ campaign_controller.StageController (modes with cloud_controller true) calls the
 stage record or calls a model: every function works on plain dictionaries.
 
   limits_from_job, brief_from_job     the limits and the brief the controller reads, from job.requirements
-  rank_rows, goal_count, is_flagged   scoring (scoring.py) over one row per design (best-fidelity result)
+  goal_count                          how many designs meet every limit (scoring.py)
   build_snapshot, snapshot_text       what the model reads at a decision point
   ReplyIn, StartIn                    the shape of the model's answer (what it is told: prompts/controller.md)
   parse_reply, parse_start            the answer, as plain dictionaries, or an error text
@@ -23,9 +23,7 @@ discarded, terminal, deciding, inflight, has_design, has_choice, reruns, refines
 from __future__ import annotations
 
 import hashlib
-import dataclasses
 import json
-import pathlib
 import re
 from typing import Literal, Optional
 
@@ -33,10 +31,9 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from core import checks
 from controller import controller_prompts as P
-from core import prompt_files
-from core import scoring as S
+from core import files
+from core import scoring
 
-CONFIG_PATH = pathlib.Path(__file__).parent.parent / "settings" / "scoring_config.json"
 _CHECKS = checks.load("controller")
 MAX_ACTIONS = _CHECKS["max_actions"]
 MAX_ADVICE = _CHECKS["max_advice_chars"]
@@ -80,32 +77,13 @@ def clean(block):
 def limits_from_job(job):
     """The limits the controller scores against. They come from the job's requirements, so a hint cannot change them."""
     r = job.requirements
-    return S.default_limits(max_displacement=r.max_disp_mm, max_mass=r.max_mass_g, min_safety_factor=r.min_safety_factor)
+    return {key: getattr(r, key) for key in scoring.LIMIT_KEYS}
 
 
 def brief_from_job(job):
     r = job.requirements
     return {"material": r.material, "load_n": list(r.load), "max_disp_mm": r.max_disp_mm, "max_mass_g": r.max_mass_g,
             "min_safety_factor": r.min_safety_factor, "priorities": r.priorities.model_dump()}
-
-
-def objectives_from_config(path=CONFIG_PATH):
-    """(objectives, Tchebycheff bounds) from scoring_config.json. The limits in that file are not used here."""
-    cfg = S.load_config(str(path))
-    return cfg.objectives, (cfg.bounds or None)
-
-
-# scoring metric -> the request's priority that weighs it; a metric not listed gets weight 0
-PRIORITY_OF = {"mass": "mass", "displacement": "stiffness", "stiffness": "stiffness"}
-
-
-def priority_objectives(priorities, path=CONFIG_PATH):
-    """objectives_from_config with each weight taken from the request's priorities ({"mass": .., "stiffness": ..}).
-    The weights only order designs inside a Pareto front; the fronts and the limits do not change."""
-    objectives, tbounds = objectives_from_config(path)
-    weighted = [dataclasses.replace(o, weight=float(priorities.get(PRIORITY_OF.get(o.metric), 0.0)))
-                for o in objectives]
-    return (weighted if any(o.weight for o in weighted) else objectives), tbounds
 
 
 # ---------------- the model's answer ----------------
@@ -496,42 +474,11 @@ def legal_actions(view):
 
 
 # ---------------- scoring ----------------
-def design_from_row(row):
-    return S.design_from_record({"design_id": row["design_id"], "status": row["status"],
-                                 "metrics": row.get("metrics") or {}, "fidelity": row.get("fidelity")})
-
-
-def rank_rows(rows, limits, objectives, tbounds=None):
-    """Score every design that has a solve result and was not discarded."""
-    designs = [design_from_row(r) for r in rows if r.get("status") == "success" and not r.get("discarded")]
-    return S.score_designs(designs, objectives, limits, tbounds or None)
-
-
-def goal_count(rows, limits, objectives, tbounds=None):
+def goal_count(rows, limits, priorities):
     """How many designs meet every limit. A result still waiting for a finer solve (row "near_limit") does not
     count."""
     near = {r["design_id"] for r in rows if r.get("near_limit")}
-    return sum(1 for e in rank_rows(rows, limits, objectives, tbounds).entries
-               if e.feasible and e.design_id not in near)
-
-
-def is_flagged(rows, design_id, limits, objectives, tbounds=None):
-    """A solve worth the LLM's attention: it misses a limit, has warnings, is unscored, or is on the best front."""
-    ranking = rank_rows(rows, limits, objectives, tbounds)
-    try:
-        e = ranking.get(design_id)
-    except KeyError:
-        return True
-    row = next((r for r in rows if r["design_id"] == design_id), {})
-    return (not e.scored) or (not e.feasible) or e.front == 0 or row.get("warnings", 0) > 0
-
-
-def limit_report(metrics, limits, fidelity=None):
-    """check_limits(...).as_dict() for one set of ResultRecord metrics, with the fidelity added."""
-    d = design_from_row({"design_id": "x", "status": "success", "metrics": metrics, "fidelity": fidelity})
-    rep = S.check_limits(d, limits).as_dict()
-    rep["fidelity"] = fidelity
-    return rep
+    return sum(d["feasible"] and d["design_id"] not in near for d in scoring.rank(rows, limits, priorities))
 
 
 def next_fidelity(fidelity):
@@ -541,7 +488,7 @@ def next_fidelity(fidelity):
 
 
 def near_in(report, margin):
-    """The limits of a limit_report that a finer solve could settle: the watched ones whose value is within `margin`
+    """The limits of a scoring.check report that a finer solve could settle: the watched ones whose value is within `margin`
     (a fraction of the limit) of the limit, passing or failing. Empty when some limit fails that a finer solve could
     not mend (mass, or a watched one further out than the margin): the design fails anyway."""
     def close(c):
@@ -554,7 +501,7 @@ def near_in(report, margin):
 
 def near_limits(metrics, limits, margin):
     """near_in for one set of ResultRecord metrics."""
-    return near_in(limit_report(metrics, limits), margin)
+    return near_in(scoring.check(metrics, limits), margin)
 
 
 # ---------------- what the model reads ----------------
@@ -568,7 +515,7 @@ def _round(x, nd=4):
     return x
 
 
-def fix_candidates(rows, limits, ranking, legal, n=3):
+def fix_candidates(rows, limits, ranked, legal, n=3):
     """Solved designs that miss the limits by a little and can be a from_parent parent now, closest first: what each
     one misses (over_by, over_pct) and what it has to spare (spare, spare_pct). Computed by code from the solve
     metrics, so the model does not have to find the near misses in the score list."""
@@ -577,17 +524,13 @@ def fix_candidates(rows, limits, ranking, legal, n=3):
         if isinstance(v, dict):
             parents.update(v.get("from_parent", []))
     out = []
-    for e in ranking.entries:
-        if not e.scored or e.feasible or e.violation is None or e.violation > FIX_MAX_VIOLATION or e.design_id not in parents:
+    for d in ranked:
+        if d["feasible"] or d["violation"] > FIX_MAX_VIOLATION or d["design_id"] not in parents:
             continue
-        row = next((r for r in rows if r["design_id"] == e.design_id), None)
-        if row is None:
-            continue
+        row = next(r for r in rows if r["design_id"] == d["design_id"])
         over, spare = {}, {}
-        for c in limit_report(row.get("metrics") or {}, limits, e.fidelity)["limits"]:
-            if c["value"] is None:
-                continue
-            scale = abs(c["limit"]) or 1.0
+        for c in scoring.check(row["metrics"], limits)["limits"]:
+            scale = c["limit"]
             if c["ok"]:
                 gap = (c["limit"] - c["value"]) if c["kind"] == "max" else (c["value"] - c["limit"])
                 spare[c["metric"]] = {"value": c["value"], "limit": c["limit"], "spare": gap,
@@ -595,28 +538,24 @@ def fix_candidates(rows, limits, ranking, legal, n=3):
             else:
                 over[c["metric"]] = {"value": c["value"], "limit": c["limit"], "over_by": c["excess"],
                                      "over_pct": 100 * c["excess"] / scale}
-        out.append({"design": e.design_id, "fidelity": e.fidelity, "violation": e.violation, "misses": over,
-                    "spare": spare})
+        out.append({"design": d["design_id"], "fidelity": row.get("fidelity"), "violation": d["violation"],
+                    "misses": over, "spare": spare})
     out.sort(key=lambda x: x["violation"])
     return [{**x, "misses": _round(x["misses"], 2), "spare": _round(x["spare"], 2)} for x in out[:n]]
 
 
-def build_snapshot(*, kind, focus, rows, limits, objectives, tbounds, goal_k, budget, resources, legal, bounds, brief,
+def build_snapshot(*, kind, focus, rows, limits, priorities, goal_k, budget, resources, legal, bounds, brief,
                    user=None, round_info=None):
     """The state at a decision point, as a plain dictionary (compact JSON is about 2,000 to 3,500 tokens).
     kind: "failure", "solve", "idle", "user" or "round". user: the operator's messages so far, oldest first. focus: what the trigger is about (see StageController._focus)."""
-    ranking = rank_rows(rows, limits, objectives, tbounds)
-    shown = [lim.metric for lim in limits]
-    metrics = {r["design_id"]: design_from_row(r).metrics for r in rows}
+    ranked = scoring.rank(rows, limits, priorities)
     scores = []
-    for e in ranking.entries:
-        if not e.scored:
-            continue
-        row = next(r for r in rows if r["design_id"] == e.design_id)
-        line = {"design": e.design_id, **({"nodes": row["nodes"]} if "nodes" in row else {"fidelity": e.fidelity})}
-        line.update({m: metrics[e.design_id].get(m) for m in shown})
-        line.update(feasible=e.feasible, violation=e.violation, score=_round(e.score, 4), front=e.front, rank=e.rank)
-        scores.append(line)
+    for d in ranked:
+        row = next(r for r in rows if r["design_id"] == d["design_id"])
+        mesh = {"nodes": row["nodes"]} if "nodes" in row else {"fidelity": row.get("fidelity")}
+        scores.append({"design": d["design_id"], **mesh,
+                       **{k: d[k] for k in ("displacement", "mass", "safety_factor", "feasible", "violation", "score",
+                                            "rank")}})
     designs = [{"design": r["design_id"], "state": r["state"],
                 **({"nodes": r["nodes"]} if "nodes" in r else {"fidelity": r.get("fidelity")}),
                 "parent": r.get("parent"), "discarded": r.get("discarded", False),
@@ -626,12 +565,12 @@ def build_snapshot(*, kind, focus, rows, limits, objectives, tbounds, goal_k, bu
                         {"fidelity": next_fidelity(r["fidelity"])})}}
                    if r.get("near_limit") and not r.get("no_more_re_solves")
                    and not r["state"].startswith("running") else {})} for r in rows]
-    feasible_now = goal_count(rows, limits, objectives, tbounds)
+    feasible_now = goal_count(rows, limits, priorities)
     snap = {"decision_point": kind, "brief": brief,
             "goal": {"feasible_designs_needed": goal_k, "feasible_now": feasible_now},
             "budget": budget, "resources": resources, "focus": focus, "designs": designs, "scores": scores,
             "legal": legal, "setting_bounds": bounds}
-    fixes = fix_candidates(rows, limits, ranking, legal)
+    fixes = fix_candidates(rows, limits, ranked, legal)
     if fixes:
         snap["fix_candidates"] = fixes
     if user:
@@ -645,7 +584,7 @@ def build_start_snapshot(*, brief, limits, budget, resources, defaults, bounds, 
     """round_info: given only when there is something to tell at the start (the round before's feedback)."""
     return {**({"round": round_info} if round_info else {}),
             "decision_point": "start", "brief": brief, "goal": {"feasible_designs_needed": goal_k},
-            "limits": [{"metric": l.metric, "kind": l.kind, "value": l.value} for l in limits],
+            "limits": [{"metric": name, "kind": kind, "value": limits[key]} for name, kind, key, _ in scoring.LIMITS],
             "designs_to_launch": n_designs, "budget": budget, "resources": resources,
             "table_defaults": defaults, "setting_bounds": bounds,
             "reply": P.START_REPLY_HINT}
@@ -658,7 +597,7 @@ def snapshot_text(kind, snap):
 # ---------------- hints ----------------
 def compose_hint(base, advice):
     """The code-built hint plus the model's short note. None when both are empty."""
-    note = prompt_files.fill(P.CONTROLLER_NOTE, advice=advice.strip()) if advice and advice.strip() else None
+    note = files.fill(P.CONTROLLER_NOTE, advice=advice.strip()) if advice and advice.strip() else None
     return "\n\n".join(x for x in (base, note) if x) or None
 
 
@@ -683,7 +622,7 @@ def variant_hint(mode, script, report, advice):
     base = "\n".join([
         P.VARIANT_PARENT_INTRO,
         "```python", script, "```",
-        prompt_files.fill(P.VARIANT_RESULTS, fidelity=report.get("fidelity") or "coarse"),
+        files.fill(P.VARIANT_RESULTS, fidelity=report.get("fidelity") or "coarse"),
         *limit_lines(report),
         P.VARIANT_TASK])
     return compose_hint(base, advice)

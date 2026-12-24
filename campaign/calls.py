@@ -14,7 +14,7 @@ Who waits on a call
                             call that no stage asked for claims one GPU itself
 
 A waiting thread does not wait for ever: its request is failed when the campaign is over or when AuCaM cancels the
-launch that asked. A stage then gets stopper.Stopped (its record says cancelled); the other callers get
+launch that asked. A stage then gets processes.Stopped (its record says cancelled); the other callers get
 CallRefused, an ordinary error. A call AuCaM never starts (no budget for it) is failed by AuCaM's stale_timeout_s
 on its workflow, which the call's own thread sees as the campaign ending.
 """
@@ -25,7 +25,7 @@ import threading
 import time
 
 from core import meter
-from core import stopper
+from core import processes
 
 LOCAL_CALL, CLOUD_CALL = "local_call", "cloud_call"
 CALL_CPU_HOURS = 0.01        # limit of one call's own CPU time (its thread only sends and reads)
@@ -87,7 +87,7 @@ class Request:
         self.id, self.type, self.role, self.launch, self.limit = call_id, kind, role, launch, limit
         self.row = row                        # the ledger row it is filed under
         self.resources = {"gpus": 1} if kind == LOCAL_CALL and launch is None else {"cpus": CPU_SLIVER}
-        self.switch = switch                  # cuts this call off (stopper.py)
+        self.switch = switch                  # cuts this call off (processes.py)
         self.meter = meter.Meter()            # what this call used: what its workflow reports to AuCaM
         self.reply = self.error = None
         self.why = None                       # why it was failed without waiting for a reply
@@ -185,7 +185,7 @@ class Broker:
             self._refuse_caller(launch, refused)
         try:
             while not req.done.wait(POLL_S):
-                stopper.check()
+                processes.check_stopped()
                 if abandoned is not None and abandoned():
                     raise CallRefused("nothing waits for this call any more")
         except BaseException:
@@ -193,7 +193,7 @@ class Broker:
             raise
         if req.why:
             self._refuse_caller(launch, req.why)
-        if isinstance(req.error, stopper.Stopped):       # cut off while it ran
+        if isinstance(req.error, processes.Stopped):       # cut off while it ran
             self._refuse_caller(launch, str(req.error))
         if req.error is not None:
             raise req.error
@@ -203,7 +203,7 @@ class Broker:
     def _refuse_caller(launch, why):
         if launch is None:
             raise CallRefused(why)
-        raise stopper.Stopped(why)
+        raise processes.Stopped(why)
 
     def _abandon(self, req):
         with self._lock:

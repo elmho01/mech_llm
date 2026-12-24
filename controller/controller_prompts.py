@@ -13,7 +13,7 @@ import json
 import pathlib
 
 from core import checks
-from core import prompt_files
+from core import files
 
 _LIMITS = checks.load("controller")
 _TABLE = json.loads((pathlib.Path(__file__).parent.parent / "settings" / "value_table.json").read_text())
@@ -25,15 +25,15 @@ _NUMBERS = {"max_actions": _LIMITS["max_actions"], "max_why": _LIMITS["max_why_c
 
 
 def _c(name):
-    return prompt_files.fill(prompt_files.get("controller", name), **_NUMBERS)
+    return files.fill(files.prompt("controller", name), **_NUMBERS)
 
 
 def _s(name):
-    return prompt_files.fill(prompt_files.get("scheduler", name), **_NUMBERS)
+    return files.fill(files.prompt("scheduler", name), **_NUMBERS)
 
 
 def _b(name):
-    return prompt_files.get("builder", name)
+    return files.prompt("builder", name)
 
 
 # ---------------- the system prompt: who the model is ----------------

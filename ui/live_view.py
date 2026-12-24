@@ -42,8 +42,8 @@ from urllib.parse import parse_qs, urlparse
 
 from ui.live_control import Control, round_of, session_of
 from ui.run_flowchart import NEAR, _design_dirs, _json, _limits, _outcome, _short_error, _stage_records
-from core.runner import run_harness
-from core.scoring import Design, Objective, default_limits, score_designs
+from core.processes import run_harness
+from core import scoring
 
 STAGE_OF = {"CAD creation": "design", "face selection": "setup", "simulation": "solve"}
 NAMES = {"design": "Design attempt", "setup": "Face selection", "solve": "Simulation"}
@@ -378,7 +378,7 @@ class Painter:
                     spec = pathlib.Path(d) / "result_view.json"
                     spec.write_text(json.dumps({"folder": str(folder), "out_path": str(folder / "result.png"),
                                                 "title": title}))
-                    r = run_harness("result", [spec], 300, book=False)
+                    r = run_harness("result", [spec], 300)
                 error = None if r["ok"] else r["error"].strip().splitlines()[-1][:200]
             except Exception as e:
                 error = repr(e)[:200]
@@ -450,28 +450,23 @@ def final_pictures(run_dir, painter, found, limits, discarded):
     (scoring.py's ranking by the request's priorities). Nothing else."""
     if not limits:
         return []
-    picks, weights = {}, None
+    picks, priorities = {}, None
     for did, sims in found.items():
         if did in discarded or not sims:
             continue
         final = (_json(run_dir / did / "result.json") or {}).get("metrics") or {}
         same = [s for s in sims if s["metrics"]["max_disp_mm"] == final.get("max_disp_mm")]
         picks[did] = (same or sims)[-1]
-        weights = weights or ((_json(run_dir / did / "job.json") or {}).get("requirements") or {}).get("priorities")
-    weights = weights or {}
-    objectives = [Objective(name, "min", float(w)) for name, w in
-                  (("mass", weights.get("mass", 1)), ("displacement", weights.get("stiffness", 1))) if float(w) > 0]
-    designs = [Design(did, "success", {"mass": s["metrics"]["mass_g"], "displacement": s["metrics"]["max_disp_mm"],
-                                       "safety_factor": s["metrics"]["safety_factor"]})
-               for did, s in picks.items()]
-    ranking = score_designs(designs, objectives or [Objective("mass", "min")],
-                            default_limits(limits["max_disp_mm"], limits["max_mass_g"], limits["min_safety_factor"]))
+        priorities = priorities or ((_json(run_dir / did / "job.json") or {}).get("requirements") or {}).get("priorities")
+    rows = [{"design_id": did, "status": "success", "metrics": s["metrics"]} for did, s in picks.items()]
     out = []
-    for rank, entry in enumerate((e for e in ranking.entries if e.feasible), start=1):
-        did, s = entry.design_id, picks[entry.design_id]
+    for d in scoring.rank(rows, limits, priorities or {}):
+        if not d["feasible"]:
+            continue
+        did, s = d["design_id"], picks[d["design_id"]]
         image, note = drawn(run_dir, painter, did, s, first=True)
         out.append({"key": f"{did}/final", "image": image, "note": note, "color": "teal",
-                    "title": f"#{rank} {did} ({mesh_name(s['fidelity'])})", "sub": numbers(s["metrics"])})
+                    "title": f"#{d['rank']} {did} ({mesh_name(s['fidelity'])})", "sub": numbers(s["metrics"])})
     return out
 
 

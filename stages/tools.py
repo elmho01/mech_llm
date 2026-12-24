@@ -1,9 +1,9 @@
-"""The stage tools that run in a subprocess (runner.run_harness): build a CadQuery script and gate its shape, list the
+"""The stage tools that run in a subprocess (processes.run_harness): build a CadQuery script and gate its shape, list the
 faces of a STEP file, and write the input deck of a mesh with the chosen support and load faces."""
 import json
 import pathlib
 
-from core.runner import run_harness
+from core.processes import run_harness
 
 
 def build(script_path, step_path, timeout_s=60):

@@ -1,4 +1,4 @@
-# results.py
+"""Stress and displacement math: the metrics of a finished solve."""
 import numpy as np
 
 

@@ -1,4 +1,4 @@
-"""One simulation of one part: mesh, input deck, solve (torch-fem, on the GPU or the CPU), metrics.
+"""One simulation of one part: mesh, input deck, solve (torch-fem), metrics.
 
 run_simulation() never raises for a bad input or a failed stage: it returns a record with status "failed", the
 stage that failed and the reason, so the agent that made the inputs can read what was wrong."""
@@ -6,11 +6,10 @@ import contextvars
 import json
 import os
 import pathlib
-import re
 import shutil
-import sys
 
 from core import runlog
+from core.materials import MATERIALS, PROPERTIES
 from stages.tools import describe_faces
 from stages.solver import run_cpu, solve_metrics
 from stages.tools import write_inp
@@ -20,111 +19,6 @@ from stages.mesh_tool import FIDELITY, MAX_NODES, mesh
 # set by a campaign (exec_campaign) so that the event log says which device a solve really runs on
 ON_DEVICE = contextvars.ContextVar("on_device", default=None)
 
-# Material properties in mm / N / MPa units. These are typical handbook values,
-# not a certificate for your stock, so confirm them before trusting a stress result.
-#   E_mpa          stiffness (Young's modulus)
-#   nu             Poisson's ratio
-#   density_t_mm3  density in tonnes per mm^3 (steel 7850 kg/m^3 = 7.85e-9)
-#   yield_mpa      stress at which the material starts to deform permanently
-MATERIALS = {
-    "steel_generic": {"E_mpa": 210000.0, "nu": 0.30,
-                      "density_t_mm3": 7.85e-9, "yield_mpa": 250.0},
-    "aluminum_6061": {"E_mpa": 68900.0, "nu": 0.33,
-                      "density_t_mm3": 2.70e-9, "yield_mpa": 276.0},
-    # annealed
-    "stainless_304": {"E_mpa": 193000.0, "nu": 0.29,
-                      "density_t_mm3": 8.00e-9, "yield_mpa": 207.0},
-    # grade 5, annealed
-    "titanium_6al4v": {"E_mpa": 110000.0, "nu": 0.31,
-                       "density_t_mm3": 4.43e-9, "yield_mpa": 827.0},
-    # C11000, half hard (annealed copper yields at about a quarter of this)
-    "copper_c11000": {"E_mpa": 120000.0, "nu": 0.34,
-                      "density_t_mm3": 8.90e-9, "yield_mpa": 260.0},
-    # C36000 free-cutting brass, half hard (the yield is on the low side of datasheets)
-    "brass_c36000": {"E_mpa": 100000.0, "nu": 0.31,
-                     "density_t_mm3": 8.50e-9, "yield_mpa": 140.0},
-    # Woods: USDA Wood Handbook clear wood at 12% moisture. E and yield are ALONG THE GRAIN (yield is the
-    # compression strength; wood has no true yield point). Density is specific gravity x 1.12. The analysis
-    # treats every material as the same in all directions, and wood is far weaker and softer across the grain,
-    # so a wood result is optimistic wherever the load crosses the grain.
-    "wood_oak": {"E_mpa": 12300.0, "nu": 0.37,             # white oak
-                 "density_t_mm3": 0.76e-9, "yield_mpa": 51.3},
-    "wood_maple": {"E_mpa": 12600.0, "nu": 0.42,           # sugar (hard) maple
-                   "density_t_mm3": 0.71e-9, "yield_mpa": 54.0},
-    "wood_douglas_fir": {"E_mpa": 13400.0, "nu": 0.29,     # coast
-                         "density_t_mm3": 0.54e-9, "yield_mpa": 49.9},
-    "wood_pine": {"E_mpa": 8500.0, "nu": 0.33,             # eastern white pine (nu: typical softwood)
-                  "density_t_mm3": 0.39e-9, "yield_mpa": 33.1},
-}
-REQUIRED_MATERIAL_KEYS = {"E_mpa", "nu", "density_t_mm3", "yield_mpa"}
-
-# Materials that are not in the list above: proposed by a cloud model (mixed and llm mode) and approved by the user.
-# Approved ones are saved in CUSTOM_PATH and loaded from there afterwards; edit or delete that file freely.
-CUSTOM_PATH = pathlib.Path(__file__).parent.parent / "settings" / "custom_materials.json"
-BUILT_IN = frozenset(MATERIALS)
-# wide sanity ranges that catch a wrong unit, not a wrong value
-MATERIAL_RANGES = {"E_mpa": (1.0, 1.3e6), "nu": (0.0, 0.49), "density_t_mm3": (1e-11, 2.5e-8),
-                   "yield_mpa": (0.1, 1.0e4)}
-
-
-def check_material(name, props):
-    """(name, properties) of a material that is not built in. Raises ValueError."""
-    name = str(name).strip().lower().replace(" ", "_").replace("-", "_")
-    if not re.fullmatch(r"[a-z][a-z0-9_]{1,39}", name):
-        raise ValueError(f"material name {name!r}: use 2 to 40 letters, digits or underscores")
-    if name in BUILT_IN:
-        raise ValueError(f"{name} is a built-in material")
-    clean = {}
-    for key, (low, high) in MATERIAL_RANGES.items():
-        try:
-            value = float(props[key])
-        except (KeyError, TypeError, ValueError):
-            raise ValueError(f"material {name}: {key} is missing or not a number") from None
-        if not low <= value <= high:
-            raise ValueError(f"material {name}: {key}={value:g} is outside {low:g} to {high:g}")
-        clean[key] = value
-    return name, clean
-
-
-def add_material(name, props):
-    """Make a material usable in this process. Returns its name."""
-    name, clean = check_material(name, props)
-    MATERIALS[name] = clean
-    return name
-
-
-def describe_material(name):
-    m = MATERIALS[name]
-    return (f"E {m['E_mpa'] / 1000:g} GPa, Poisson {m['nu']:g}, density {m['density_t_mm3'] * 1e12:g} kg/m3, "
-            f"yield {m['yield_mpa']:g} MPa")
-
-
-def saved_materials():
-    """What CUSTOM_PATH holds."""
-    try:
-        data = json.loads(CUSTOM_PATH.read_text())
-        return data if isinstance(data, dict) else {}
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError) as e:
-        print(f"{CUSTOM_PATH.name} could not be read and is ignored: {e}", file=sys.stderr)
-        return {}
-
-
-def save_material(name):
-    """Keep an approved material for later runs. Built-in materials are not written."""
-    if name in BUILT_IN:
-        return
-    data = saved_materials()
-    data[name] = MATERIALS[name]
-    CUSTOM_PATH.write_text(json.dumps(data, indent=2))
-
-
-for _name, _props in saved_materials().items():
-    try:
-        add_material(_name, _props)
-    except ValueError as e:
-        print(f"{CUSTOM_PATH.name}: {e}", file=sys.stderr)
 
 # Stress next to a held face is not used for the safety factor (it is a singularity). The
 # distance ignored is, unless given, SINGULAR_FACTOR times the radius of the largest support
@@ -200,7 +94,7 @@ def _new_record(step, support_faces, load_faces, load_force_n, support_dofs, mat
 def _check_inputs(material, support_faces, load_faces, load_force_n, support_dofs, fidelity):
     """The material as a dict, or _Failed for an input the agent that made it can fix."""
     mat = MATERIALS.get(material) if isinstance(material, str) else material
-    if not isinstance(mat, dict) or not REQUIRED_MATERIAL_KEYS <= set(mat):
+    if not isinstance(mat, dict) or not set(PROPERTIES) <= set(mat):
         raise _Failed("inputs", f"unknown or incomplete material: {material!r}")
     if not support_faces:
         raise _Failed("inputs", "support_faces is empty: the part would be free to fly away")

@@ -9,7 +9,7 @@ Edit a value and run again. Keys starting with `_` are notes.
 | What the controller may set, and in what range | `value_table.json`: `bounds` |
 | Thresholds: face-choice doubts, mesh budget, stress exclusion radius, reply lengths, default spending | `checks.json` |
 | Who decides what in each mode | `modes.csv` (rules explained in `modes.md`) |
-| Scored objectives and weights | `scoring_config.json` |
+| Materials | `materials.csv` |
 | Which model does which job, token prices | `llm_config.json` |
 
 Rules that are logic rather than numbers live in code:
@@ -20,6 +20,6 @@ Rules that are logic rather than numbers live in code:
 | Code check on a face choice, and what makes it doubtful | `setup_agent.check_choice`, `find_doubts` |
 | Which simulation failures a new face choice could cure | `setup_agent.fixable_by_setup` |
 | What the controller's actions are allowed to do | `controller_llm.py` |
-| Pareto ranking and feasibility | `scoring.py` |
+| Ranking and feasibility | `scoring.py` |
 
 The wording each model is given is in `../prompts/`.

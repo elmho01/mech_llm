@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from stages.pipeline import retry_prompt
-from stages.stage_schemas import StageRecord
+from core.schemas import StageRecord
 from stages.launch import design_hint, length_hint, setup_hint
 
 if TYPE_CHECKING:

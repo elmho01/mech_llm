@@ -14,7 +14,7 @@ from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-from stages.results import von_mises
+from core.results import von_mises
 
 TET_FACES = [[0, 1, 2], [0, 3, 1], [1, 3, 2], [2, 3, 0]]       # corners only
 LIGHT = np.array([0.4, -0.6, 0.7]) / np.linalg.norm([0.4, -0.6, 0.7])

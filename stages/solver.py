@@ -9,7 +9,6 @@ it: MECH_LLM_SOLVER_PYTHON, else MECH_LLM_GPU_PYTHON (the old name), else ~/tfem
 The solver used to have a GPU path as well. It was never faster than the CPU's multigrid solve and is removed;
 claude/gpu_solver_test.md in the project keeps the measurements.
 """
-import json
 import os
 import pathlib
 import subprocess
@@ -17,8 +16,8 @@ import time
 
 import numpy as np
 
-from core.runner import run_process
-from stages.results import metrics_from_fields
+from core.processes import run_process
+from core.results import metrics_from_fields
 
 HARNESS = pathlib.Path(__file__).parent.parent / "harnesses" / "solver_harness.py"
 

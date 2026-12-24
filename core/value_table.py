@@ -15,7 +15,7 @@ import json
 import pathlib
 
 from controller import controller_llm as C
-from stages.stage_schemas import RunSettings
+from core.schemas import RunSettings
 
 TABLE_PATH = pathlib.Path(__file__).parent.parent / "settings" / "value_table.json"
 STAGES = ("design", "setup", "solve")

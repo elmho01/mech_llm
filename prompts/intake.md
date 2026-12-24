@@ -1,10 +1,9 @@
 INTAKE: the cloud model that turns your request into the criteria (first call of a run).
 
 system              the whole instruction
-new_material_rule   added after it in modes that allow new materials
 The "That reply was not accepted" message is in planner.md (correction); both use it.
 
-{materials} is filled with the material list from sim_job.py.
+{materials} is filled with the material names in settings/materials.csv.
 
 === system ===
 You turn a request for a mechanical part into the criteria it will be designed and tested against.
@@ -65,16 +64,6 @@ Return only one JSON object. The keys marked * hold {"value": ..., "source": "st
   not_tested           list of strings, not tagged: other checks a real part like this would normally need that the
                        request does not ask for (for a chair: fatigue, impact, tipping). They are shown to the user
                        and do not stop the run.
-
-=== new_material_rule ===
-Materials outside the list are allowed here, and this replaces what is said above about them: a material the request
-names that is not in the list is NOT unsupported. Set "material" to a short key for it (for example "peek" or
-"inconel_718") and add
-  new_material         {"name": the same key, "E_gpa", "nu", "density_kg_m3", "yield_mpa", "basis"}
-with typical datasheet values for the most likely form or temper, which "basis" names. You will need to find this information from your knowledge or the interent. Take the low end for yield.
-The analysis treats a material as linear and the same in all directions: for one that is not (wood, a printed
-plastic, a composite) give the values of its weakest direction. Leave new_material null for a listed material.
-The user checks these values before anything is simulated, and a value the user gives replaces yours.
 
 === questions ===
 You are shown a user's request for a mechanical part, and values that were assumed because the request did not give

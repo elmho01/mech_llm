@@ -2,7 +2,7 @@
 import time
 
 from core import checks
-from core.runner import run_harness
+from core.processes import run_harness
 
 # fidelity -> how many elements to fit across the shortest edge of the part
 _CHECKS = checks.load("mesh")

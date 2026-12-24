@@ -54,13 +54,13 @@ waiting threads (the broker), the stage functions, and the books (the ledger).
 ### stages/ — one stage attempt
 `launch.py` (`design_stage`, `setup_stage`, `solve_stage`), `pipeline.py`, `sim_job.py` (mesh → inp → solve, or
 mesh → inp in setup and the solve on its own where the mode says `setup_prepares`),
-`solver.py` (the CPU solve subprocess; `harnesses/solver_harness.py` runs in it), `mesh_tool.py`, `tools.py`,
-`stage_schemas.py` (`RunSettings`, `StageRecord`).
+`solver.py` (the CPU solve subprocess; `harnesses/solver_harness.py` runs in it), `mesh_tool.py`, `tools.py`.
 
 ### core/ — shared
-`llm.py` (the one client), `meter.py` (counts a call's or stage's use), `runner.py` (subprocesses: flow tasks in a stage, a plain `subprocess.run` elsewhere), `stopper.py`
-(the stop switch), `value_table.py` (loads `settings/value_table.json`), `defaults.py` (default changes the user
-approves), `checks.py`, `scoring.py`.
+`llm.py` (the one client), `meter.py` (counts a call's or stage's use), `processes.py` (subprocesses, and the stop
+switch), `files.py` (prompt text, run folders), `schemas.py` (every record, `RunSettings` and `StageRecord` included),
+`scoring.py` (limits and ranking), `materials.py` (`settings/materials.csv`), `results.py` (stress and metrics math),
+`value_table.py` (loads `settings/value_table.json`), `checks.py`, `runlog.py`.
 
 ### Others
 `agents/` the model agents (planner, setup, CAD review, evolution) · `ui/live_view.py` the live page ·

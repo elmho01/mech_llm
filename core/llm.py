@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from campaign import calls
 from core import meter
 from core import runlog
-from core import stopper
+from core import processes
 
 CONFIG_PATH = pathlib.Path(os.environ.get("MECH_LLM_CONFIG",
                                           pathlib.Path(__file__).parent.parent / "settings" / "llm_config.json"))
@@ -140,7 +140,7 @@ def _send_openai(s, messages, temperature, seed, schema):
 
 
 def _read_stoppable(request, timeout):
-    """urlopen and read the JSON reply, over a connection a stop can shut down (stopper.py). Ollama sees the client
+    """urlopen and read the JSON reply, over a connection a stop can shut down (processes.py). Ollama sees the client
     leave and drops the request."""
     held = []
 
@@ -153,20 +153,20 @@ def _read_stoppable(request, timeout):
         def connect(self):
             super().connect()
             held.append(self.sock)
-            stopper.check()
+            processes.check_stopped()
 
     class Handler(urllib.request.HTTPHandler):
         def http_open(self, req):
             return self.do_open(Connection, req)
 
     try:
-        with stopper.stoppable(cut):
+        with processes.stoppable(cut):
             with urllib.request.build_opener(Handler).open(request, timeout=timeout) as r:
                 return json.load(r)
     except urllib.error.HTTPError:
         raise
     except Exception:
-        stopper.check()                  # a connection that was cut is a stop, not a model failure
+        processes.check_stopped()                  # a connection that was cut is a stop, not a model failure
         raise
 
 
@@ -221,7 +221,7 @@ def complete(role, messages, *, profile=None, backend=None, model=None,
     if schema is not None and not isinstance(schema, dict):
         schema = schema.model_json_schema()
     make = functools.partial(_call, s, messages, temperature, seed, schema)
-    stopper.check()                  # a stopped stage sends no further calls
+    processes.check_stopped()                  # a stopped stage sends no further calls
     broker = calls.current()
     t0 = time.perf_counter()
     try:
@@ -237,7 +237,7 @@ def _call(s, messages, temperature, seed, schema):
     """Send one call now, on this thread, and count what it used on the current meter."""
     local = s["placement"] == "local"
     send = SENDERS[config()["backends"][s["backend"]]["type"]]
-    stopper.check()                  # a call cut off before it started is not sent
+    processes.check_stopped()                  # a call cut off before it started is not sent
     t0 = time.perf_counter()
     # while a local call runs, its elapsed time counts as GPU time on the stage's live meter (an upper bound;
     # the measured time below replaces it)

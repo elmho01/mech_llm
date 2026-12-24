@@ -43,9 +43,9 @@ from pydantic import BaseModel
 from core import checks
 from core import llm
 from core import meter
-from core import prompt_files
+from core import files
 from stages.tools import build
-from core.runner import run_harness
+from core.processes import run_harness
 from core.schemas import JobSpec
 
 VIEWS = ("iso", "side", "top", "end")
@@ -55,7 +55,7 @@ FAULTS = {"shift": {"outside_envelope"},
           "grow": {"outside_envelope"},
           "stray": {"stray_protrusion", "thin_or_fragile_feature", "unnatural_shape"}}
 
-SYSTEM = prompt_files.get("cad_check", "system")
+SYSTEM = files.prompt("cad_check", "system")
 
 
 class Issue(BaseModel):
@@ -105,11 +105,11 @@ def latest_design(folder, design_id):
 
 
 # ---------------- pictures and the code check ----------------
-def harness(spec, book=False):
+def harness(spec):
     with tempfile.TemporaryDirectory() as d:
         p = pathlib.Path(d) / "spec.json"
         p.write_text(json.dumps(spec))
-        return run_harness("cadcheck", [p], timeout_s=300, book=book)
+        return run_harness("cadcheck", [p], timeout_s=300)
 
 
 def render_images(step, out_dir, job, views):
@@ -138,7 +138,7 @@ def code_check(lo, hi, inside, job):
 def measure_fit(step, job):
     """(code_check of the solid in a STEP file, None), or (None, why it could not be measured)."""
     res = harness({"task": "fit", "step_path": str(step),
-                   "keep_out": [k.model_dump() for k in job.requirements.keep_out]}, book=True)
+                   "keep_out": [k.model_dump() for k in job.requirements.keep_out]})
     if not res["ok"]:
         return None, str(res["error"])[-500:]
     d = res["data"]
@@ -316,8 +316,8 @@ def rebuild_context(script, item):
     problems = [f"- ({i['severity']}) {i['kind']} at {i['where']}: {i['evidence']}" for i in item["review"]["issues"]]
     problems += fit_problems(item["code"])
     hint = item["review"]["builder_hint"]
-    advice = prompt_files.fill(prompt_files.get("builder", "reviewer_advice_line"), hint=hint) + "\n" if hint else ""
-    return prompt_files.fill(prompt_files.get("builder", "rebuild_after_picture_review"),
+    advice = files.fill(files.prompt("builder", "reviewer_advice_line"), hint=hint) + "\n" if hint else ""
+    return files.fill(files.prompt("builder", "rebuild_after_picture_review"),
                              script=script.read_text(), problems="\n".join(problems), advice=advice)
 
 

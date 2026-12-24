@@ -54,9 +54,7 @@
   },
 
   "evolution": {
-    "_note": "Most changes the evolution agent may propose at once, and the length limits of its reply (also written into its prompt).",
-    "max_changes": 3,
-    "max_default_changes": 5,
+    "_note": "Length limits of the evolution agent's reply (also written into its prompt).",
     "diagnosis_max_chars": 600,
     "feedback_max_chars": 1500,
     "change_max_chars": 400

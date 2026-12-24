@@ -1,7 +1,6 @@
 """The planner agent. It turns a request into criteria, then into one job spec per design.
 
     criteria, jobs = prepare("I need a bracket that ...", n=4)       # None if the user aborts
-    run_campaign_sync(jobs, mode="llm", spending=..., variant_planner=variant_planner(criteria))
 
 Two model calls with code between them:
 
@@ -24,11 +23,10 @@ from pydantic import BaseModel, Field
 
 from core import checks
 from core import llm
-from core import prompt_files
+from core import files
 from core import runlog
-from core.schemas import (Brief, BriefFields, JobSpec, MaterialIn, PlanItem, Requirements, Strict, Tagged,
-                          load_point_text)
-from stages.sim_job import BUILT_IN, MATERIALS, add_material, describe_material, save_material, saved_materials
+from core import materials
+from core.schemas import Brief, BriefFields, JobSpec, PlanItem, Requirements, Strict, Tagged, load_point_text
 
 _CHECKS = checks.load("planner")
 ATTEMPTS = _CHECKS["attempts"]                      # one answer, and one correction if code rejects it
@@ -43,18 +41,15 @@ LABELS = {
     "min_safety_factor": "minimum safety factor", "priorities": "priorities", "support_dofs": "fixed directions (1=x 2=y 3=z)",
 }
 
-CRITERIA_SYSTEM = prompt_files.fill(prompt_files.get("intake", "system"), materials=", ".join(MATERIALS))
+CRITERIA_SYSTEM = files.fill(files.prompt("intake", "system"), materials=", ".join(materials.MATERIALS))
 
 MAX_QUESTIONS = 4                                   # --active asks at most this many, in one go
 NOT_ASKED = ("keep_out", "support_dofs")            # no request states these, so the user is not asked
-QUESTIONS_SYSTEM = prompt_files.fill(prompt_files.get("intake", "questions"), most=MAX_QUESTIONS)
+QUESTIONS_SYSTEM = files.fill(files.prompt("intake", "questions"), most=MAX_QUESTIONS)
 MAX_FREE_QUESTIONS = MAX_QUESTIONS                  # free_questions (settings/modes.csv): the most asked, one by one
-QUESTIONS_NEXT_SYSTEM = prompt_files.fill(prompt_files.get("intake", "questions_next"), most=MAX_FREE_QUESTIONS)
+QUESTIONS_NEXT_SYSTEM = files.fill(files.prompt("intake", "questions_next"), most=MAX_FREE_QUESTIONS)
 
-# added to CRITERIA_SYSTEM in a mode with open_suggestions
-NEW_MATERIAL_RULE = "\n\n" + prompt_files.get("intake", "new_material_rule")
-
-PLAN_SYSTEM = prompt_files.fill(prompt_files.get("planner", "system"), intent_max=LIMITS["intent"],
+PLAN_SYSTEM = files.fill(files.prompt("planner", "system"), intent_max=LIMITS["intent"],
                                 prompt_max=LIMITS["prompt"], setup_prompt_max=LIMITS["setup_prompt"])
 
 
@@ -69,10 +64,6 @@ class CriteriaReply(BriefFields):
     support_dofs: Tagged[list[int]]
     unsupported: list[str]
     not_tested: list[str] = []
-
-
-class OpenCriteriaReply(CriteriaReply):
-    new_material: Optional[MaterialIn] = None
 
 
 class DesignReply(PlanItem):
@@ -161,13 +152,13 @@ def _ask_model(role, system, user, schema, check, *, profile=None, seed=None, te
             runlog.write("reply_rejected", role=role, problem=problem)
             messages = messages + [
                 {"role": "assistant", "content": reply.text or "(empty reply)"},
-                {"role": "user", "content": prompt_files.fill(prompt_files.get("planner", "correction"),
+                {"role": "user", "content": files.fill(files.prompt("planner", "correction"),
                                                               problem=problem)}]
     raise PlannerError(f"no usable answer for role {role!r} after {ATTEMPTS} tries: {problem}")
 
 
 # ---------------- call 1: criteria ----------------
-def understand(request, answers=(), previous=None, *, new_materials=False, profile=None, seed=None):
+def understand(request, answers=(), previous=None, *, profile=None, seed=None):
     """The criteria of a request. answers: the user's replies and change requests. previous: the criteria of the
     last round, whose values are kept unless an answer changes them. Raises Unsupported or PlannerError."""
     if not request.strip():
@@ -176,9 +167,6 @@ def understand(request, answers=(), previous=None, *, new_materials=False, profi
     if previous is not None:
         user += ["", "Criteria of the last round. Keep every value that the answers below do not change:",
                  json.dumps(previous.as_dict())]
-        material = previous.value("material")
-        if new_materials and material in MATERIALS and material not in BUILT_IN:
-            user.append(f"Properties of {material}, to keep unless an answer changes them: {describe_material(material)}")
     if answers:
         user += ["", 'The user\'s answers (a value taken from them is "stated"):'] + [f"- {a}" for a in answers]
 
@@ -192,16 +180,6 @@ def understand(request, answers=(), previous=None, *, new_materials=False, profi
             raise Unsupported(needs)
         if "unsupported" in obj:             # a reply without the key is still rejected below
             obj = dict(obj, unsupported=[])
-        if new_materials:                    # before the brief check, which needs the material to be known
-            obj = dict(obj)
-            new = obj.pop("new_material", None)
-            named = obj.get("material")
-            named = named.get("value") if isinstance(named, dict) else None
-            fixed = BUILT_IN | set(saved_materials())      # a saved material keeps its saved values
-            if new and isinstance(obj.get("material"), dict) and str(named).strip().lower().replace(" ", "_").replace("-", "_") not in fixed:
-                item = MaterialIn.model_validate(new)
-                name = add_material(item.name, item.properties())
-                obj["material"] = {**obj["material"], "value": name}
         reply = CriteriaReply.model_validate(obj)
         dofs = reply.support_dofs.value
         if not dofs or not set(dofs) <= {1, 2, 3} or len(set(dofs)) != len(dofs):
@@ -220,10 +198,8 @@ def understand(request, answers=(), previous=None, *, new_materials=False, profi
         return Criteria(brief, Tagged[list[int]](value=sorted(dofs), source=reply.support_dofs.source),
                         tuple(x.strip() for x in reply.not_tested if x.strip()))
 
-    system, schema = CRITERIA_SYSTEM, CriteriaReply
-    if new_materials:
-        system, schema = CRITERIA_SYSTEM + NEW_MATERIAL_RULE, OpenCriteriaReply
-    return _ask_model("intake", system, "\n".join(user), schema, check, profile=profile, seed=seed, temperature=0.2)
+    return _ask_model("intake", CRITERIA_SYSTEM, "\n".join(user), CriteriaReply, check, profile=profile, seed=seed,
+                      temperature=0.2)
 
 
 # ---------------- call 2: designs ----------------
@@ -231,8 +207,7 @@ def criteria_text(criteria):
     """The locked criteria as the planner reads them."""
     out = Requirements.from_brief(criteria.brief).model_dump()
     out["fixed_directions"] = [AXES[d - 1] for d in criteria.support_dofs.value]
-    if criteria.value("material") in MATERIALS:
-        out["material_properties"] = describe_material(criteria.value("material"))
+    out["material_properties"] = materials.describe(criteria.value("material"))
     return json.dumps(out)
 
 
@@ -263,11 +238,11 @@ def plan(criteria, n=DEFAULT_DESIGNS, notes=(), *, feedback=None, history=None, 
     if n < 1:
         raise ValueError("n must be at least 1")
     user = ["The user's request:", criteria.brief.request, "", "Criteria:", criteria_text(criteria), "",
-            prompt_files.fill(prompt_files.get("planner", "all_designs"), n=n)]
+            files.fill(files.prompt("planner", "all_designs"), n=n)]
     if history:
         user += ["", "Designs of the earlier rounds:", json.dumps(history)]
     if feedback:
-        user += ["", prompt_files.get("planner", "follow_feedback"), feedback]
+        user += ["", files.prompt("planner", "follow_feedback"), feedback]
     if notes:
         user += ["", "The user asked for these changes:"] + [f"- {x}" for x in notes]
     return _ask_model("planner", PLAN_SYSTEM, "\n".join(user), PlanReply, lambda obj: _check_plan(obj, n, []),
@@ -280,7 +255,7 @@ def another(criteria, history, advice=None, *, feedback=None, profile=None, seed
     used = [h.get("intent", "") for h in history]
     user = ["The user's request:", criteria.brief.request, "", "Criteria:", criteria_text(criteria), "",
             "Designs so far:", json.dumps(history), "",
-            prompt_files.get("planner", "another_design")]
+            files.prompt("planner", "another_design")]
     if feedback:
         user += ["", "Feedback on the earlier rounds:", feedback]
     if advice:
@@ -314,8 +289,6 @@ def describe(criteria):
         lines.append(f"  {label}{mark[k]}: {v if isinstance(v, str) else json.dumps(v)}")
         if k == "load" and criteria.brief.load_point:
             lines.append(f"  load position (mm): {load_point_text(criteria.brief.load_point)}")
-        if k == "material" and v not in BUILT_IN and v in MATERIALS:
-            lines.append(f"    not a built-in material, check these values: {describe_material(v)}")
     if criteria.not_tested:
         lines.append(f"  NOT tested (only the static load is): {', '.join(criteria.not_tested)}")
     return "\n".join(lines)
@@ -437,41 +410,31 @@ def ask_assumed(criteria, ask=input, *, saved=None, profile=None, seed=None, fre
     return answers
 
 
-def prepare(request, n=DEFAULT_DESIGNS, *, active=False, approve=True, new_materials=False, ask=input, say=print,
+def prepare(request, n=DEFAULT_DESIGNS, *, active=False, approve=True, ask=input, say=print,
             profile=None, seed=None, answers_file=None, free=False):
     """Request to approved jobs: (Criteria, [JobSpec]), or None when the user aborts at approval.
 
     active: ask about the assumed values that matter most (ask_assumed); free: ask anything. approve: show the plan and wait: Enter launches, "q" aborts, anything
     else is a change, after which the criteria and designs are redone and shown again. Raises Unsupported when
     the request needs a test that cannot be run, and PlannerError when the model gives no usable answer."""
-    new = {"new_materials": new_materials}
-    criteria = understand(request, profile=profile, seed=seed, **new)
+    criteria = understand(request, profile=profile, seed=seed)
     answers = []
     if active:
         answers = ask_assumed(criteria, ask, saved=answers_file, profile=profile, seed=seed, free=free)
         if answers:
-            criteria = understand(request, answers, criteria, profile=profile, seed=seed, **new)
+            criteria = understand(request, answers, criteria, profile=profile, seed=seed)
             criteria = with_answers(criteria, answers)
     notes = []
     while True:
         jobs = jobs_from(criteria, plan(criteria, n, notes, profile=profile, seed=seed))
-        material = criteria.value("material")
-        unchecked = material not in BUILT_IN and material not in saved_materials()
         if not approve:
-            if unchecked:                    # a model's material values are never used without a yes
-                say(f"\n{material} is not a known material: {describe_material(material)}")
-                if _reply_from(ask, "Use these values? [y/N]: ", "n").lower() not in ("y", "yes"):
-                    return None
-                save_material(material)
             return criteria, jobs
         say("\n" + describe(criteria))
         text = _reply_from(ask, "\nEnter to launch, q to abort, or type a change: ", "q")
         if not text:
-            if unchecked:
-                save_material(material)      # approved with the plan
             return criteria, jobs
         if text.lower() in ("q", "stop"):
             return None
         notes.append(text)
-        criteria = understand(request, answers + notes, criteria, profile=profile, seed=seed, **new)
+        criteria = understand(request, answers + notes, criteria, profile=profile, seed=seed)
         criteria = with_answers(criteria, answers)

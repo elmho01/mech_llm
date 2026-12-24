@@ -31,23 +31,24 @@ import uuid
 from agents import cad_check
 from campaign import calls
 from core import meter
-from core import prompt_files
+from core import files
 from core import runlog
-from core import stopper
+from core import processes
 from agents.cad_review import review_design
 from stages.tools import describe_faces
 from stages.pipeline import PREVIOUS, fresh, geometry_fault, stop_reason, try_dirs
 from agents.repair_loop import run_design
-from core.schemas import Cost, JobSpec, Metrics, ResultRecord, result_from_records
+from core.schemas import (Cost, JobSpec, Metrics, ResultRecord, RunSettings, StageRecord,
+                          result_from_records)
 from agents.setup_agent import MESH_NUMBERS, fixable_by_setup, run_checked_setup, run_setup
-from stages.sim_job import MATERIALS, hole_diameter_mm, run_simulation, solve_prepared
-from stages.stage_schemas import RunSettings, StageRecord
+from core.materials import MATERIALS
+from stages.sim_job import hole_diameter_mm, run_simulation, solve_prepared
 
-RERUN_NO_SOLID = prompt_files.get("builder", "rerun_no_solid")
-RERUN_OVER_MASS = prompt_files.get("builder", "rerun_over_mass")
-RERUN_OUT_OF_BOUNDS = prompt_files.get("builder", "rerun_out_of_bounds")
-RERUN_CUT_OFF = prompt_files.get("builder", "rerun_reply_cut_off")
-SETUP_RERUN = prompt_files.get("setup", "rerun_hint")
+RERUN_NO_SOLID = files.prompt("builder", "rerun_no_solid")
+RERUN_OVER_MASS = files.prompt("builder", "rerun_over_mass")
+RERUN_OUT_OF_BOUNDS = files.prompt("builder", "rerun_out_of_bounds")
+RERUN_CUT_OFF = files.prompt("builder", "rerun_reply_cut_off")
+SETUP_RERUN = files.prompt("setup", "rerun_hint")
 RESULT_STAGE = {"design": "design", "setup": "setup", "solve": "simulate"}   # the stage names of a ResultRecord
 MESH_KEYS = ("n_nodes", "n_tets", "shortest_edge_mm", "shortest_edge_at_mm", "size_max_mm", "sicn_min",
              "n_inverted", "volume_err", "mesh_s", "fidelity", "size_budget_mm", "est_nodes") + MESH_NUMBERS
@@ -58,7 +59,7 @@ def design_hint(script, why, reason=None):
     """For a design that did not produce a valid solid, or one that is over the mass limit (reason over_mass) or
     does not fit the envelope and keep-out boxes (out_of_bounds)."""
     text = {"over_mass": RERUN_OVER_MASS, "out_of_bounds": RERUN_OUT_OF_BOUNDS}.get(reason, RERUN_NO_SOLID)
-    return prompt_files.fill(text, script=script, why=str(why)[:800])
+    return files.fill(text, script=script, why=str(why)[:800])
 
 
 def too_heavy(job, rec):
@@ -100,7 +101,7 @@ def length_hint():
 
 def setup_hint(why):
     """For a setup answer that was rejected or whose simulation failed."""
-    return prompt_files.fill(SETUP_RERUN, why=str(why)[:800])
+    return files.fill(SETUP_RERUN, why=str(why)[:800])
 
 
 # ---------------- the face table kept next to a STEP file ----------------
@@ -273,7 +274,7 @@ def design_stage(job: JobSpec, settings: RunSettings, workdir, *, hint=None, lau
         if why:
             return launch.cancelled(why)
         return _make_design(launch)
-    except stopper.Stopped as e:
+    except processes.Stopped as e:
         return launch.stopped(why=str(e))
     except Exception:
         return launch.crashed()
@@ -354,7 +355,7 @@ def setup_stage(job: JobSpec, settings: RunSettings, workdir, try_dir, *, choice
         if settings.setup_prepares:
             return _prepare_setup(launch, tdir, design_rec, script, step, choice)
         return _choose_faces(launch, tdir, design_rec, script, step)
-    except stopper.Stopped as e:
+    except processes.Stopped as e:
         return launch.stopped(design_rec, why=str(e), try_dir=str(try_dir))
     except Exception:
         return launch.crashed()
@@ -425,7 +426,7 @@ def solve_stage(job: JobSpec, settings: RunSettings, workdir, try_dir, choice, *
             return launch.cancelled(why, design_rec, **common)
         sim = _simulate(launch, tdir, design_rec, step, choice, setup_dir)
         return _solve_record(launch, design_rec, sim, view_path, setup_warnings, common)
-    except stopper.Stopped as e:
+    except processes.Stopped as e:
         return launch.stopped(design_rec, why=str(e), **common)
     except Exception:
         return launch.crashed()

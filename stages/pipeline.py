@@ -32,8 +32,7 @@ import time
 import traceback
 
 from core import meter
-from core import prompt_files
-from core import run_paths
+from core import files
 from agents.repair_loop import run_design
 from core.schemas import Cost, JobSpec, ResultRecord, result_from_records
 from agents.setup_agent import run_setup
@@ -67,7 +66,7 @@ def geometry_fault(out):
 
 def retry_prompt(script, why):
     """For a valid design the analysis could not be set up on (prompts/builder.md)."""
-    return prompt_files.fill(prompt_files.get("builder", "rerun_setup_impossible"), script=script, why=str(why)[:800])
+    return files.fill(files.prompt("builder", "rerun_setup_impossible"), script=script, why=str(why)[:800])
 
 
 def fresh(path):
@@ -120,7 +119,7 @@ def run_job(job: JobSpec, workdir=None, cancel=None, profile=None, setup_attempt
     if workdir is None:
         if start_at != "design":
             raise ValueError(f"start_at={start_at!r} reuses a saved design, so give the workdir of the first run")
-        workdir = run_paths.new_dir("jobs")
+        workdir = files.new_dir("jobs")
     d = pathlib.Path(workdir) / job.design_id
     d.mkdir(parents=True, exist_ok=True)
     (d / "job.json").write_text(job.model_dump_json(indent=2))

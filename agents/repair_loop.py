@@ -9,16 +9,15 @@ import time
 import uuid
 
 from core import llm
-from core import prompt_files
-from core import run_paths
+from core import files
 from core import runlog
 from stages.tools import build
 
 # the Builder's system prompt: the rules for the CadQuery scripts it writes (prompts/builder.md)
-SYSTEM = prompt_files.get("builder", "system")
+SYSTEM = files.prompt("builder", "system")
 
-FIX_SCRIPT = prompt_files.get("builder", "fix_script_error")
-FIX_GEOMETRY = prompt_files.get("builder", "fix_geometry_checks")
+FIX_SCRIPT = files.prompt("builder", "fix_script_error")
+FIX_GEOMETRY = files.prompt("builder", "fix_geometry_checks")
 
 
 def sha(path):
@@ -45,8 +44,8 @@ def extract_code(text):
 def make_feedback(res):
     """What the model is told when its script failed: the error or the failed checks."""
     if res["stage"] == "script":
-        return prompt_files.fill(FIX_SCRIPT, error=res["error"])
-    return prompt_files.fill(FIX_GEOMETRY, problems="; ".join(res["problems"]))
+        return files.fill(FIX_SCRIPT, error=res["error"])
+    return files.fill(FIX_GEOMETRY, problems="; ".join(res["problems"]))
 
 
 def _messages(brief, parent_context, last_text, feedback):
@@ -79,9 +78,9 @@ def run_design(brief, max_attempts=2, workdir=None, temperature=0.4, parent_cont
     """Make one valid design: a record with status "success" (script_path, result) or "failed", and its attempts.
 
     Files go to <workdir>/<design_id>/: attemptK.py, attemptK.step and record.json.
-    workdir: default a new timestamped folder, runs/designs/<MMDD_HHMMSS> (run_paths.new_dir).
+    workdir: default a new timestamped folder, runs/designs/<MMDD_HHMMSS> (files.new_dir).
     timeout_s: time limit of each model call in seconds; None keeps the backend's limit (llm_config.json)."""
-    workdir = workdir or run_paths.new_dir("designs")
+    workdir = workdir or files.new_dir("designs")
     design_id = design_id or uuid.uuid4().hex[:8]
     d = pathlib.Path(workdir) / design_id
     d.mkdir(parents=True, exist_ok=True)

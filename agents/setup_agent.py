@@ -16,11 +16,11 @@ from typing import Literal
 from agents.cad_check import image_block
 from core import llm
 from core import runlog
-from core import stopper
+from core import processes
 from ui import visualize
 from stages.tools import describe_faces
 from core import checks
-from core import prompt_files
+from core import files
 from core.schemas import Strict, load_point_text
 from stages.mesh_tool import measure
 from stages.sim_job import LOAD_PATCH_RADIUS_MM, build_deck, hole_diameter_mm, run_simulation, save_prepared
@@ -32,7 +32,7 @@ MAX_FACES = _CHECKS["max_faces"]        # more than this will not fit the local 
 LONG_BORE_RATIO = _CHECKS["long_bore_ratio"]  # a chosen hole longer than this many diameters is queried
 FAR_FACTOR = _CHECKS["far_factor"]       # a support farther than this many typical spacings from the others is queried
 
-SYSTEM = prompt_files.get("setup", "system")
+SYSTEM = files.prompt("setup", "system")
 
 
 class FaceGroup(Strict):
@@ -173,9 +173,9 @@ def find_doubts(choice, faces):
 
 
 def doubt_message(doubts):
-    parts = [prompt_files.fill(prompt_files.get("setup", f"doubt_{kind}"), faces=doubts[kind])
+    parts = [files.fill(files.prompt("setup", f"doubt_{kind}"), faces=doubts[kind])
              for kind in ("unpicked", "long", "far") if kind in doubts]
-    return "\n".join(parts) + "\n" + prompt_files.get("setup", "doubt_closing")
+    return "\n".join(parts) + "\n" + files.prompt("setup", "doubt_closing")
 
 
 def doubt_warnings(doubts):
@@ -302,7 +302,7 @@ class _SetupSession:
         if problems:
             row.update(outcome="rejected", problems=problems)
             self.last = ("invalid_choice", "; ".join(problems)[:1500], "setup", None)
-            self.say(prompt_files.fill(prompt_files.get("setup", "rejected_by_code"), problems="\n- ".join(problems)))
+            self.say(files.fill(files.prompt("setup", "rejected_by_code"), problems="\n- ".join(problems)))
             return None
 
         doubts = find_doubts(choice, self.faces)
@@ -321,7 +321,7 @@ class _SetupSession:
         except ValueError as e:
             row.update(outcome="unreadable", problems=[str(e)[:500]])
             self.last = ("invalid_choice", f"reply is not in the required form: {str(e)[:1000]}", "setup", None)
-            self.say(prompt_files.fill(prompt_files.get("setup", "unreadable_reply"), error=str(e)[:500]))
+            self.say(files.fill(files.prompt("setup", "unreadable_reply"), error=str(e)[:500]))
             return None
 
     def _on_missing(self, choice, row):
@@ -330,7 +330,7 @@ class _SetupSession:
         if self.double_check("missing"):
             self.asked.add("missing")
             self.budget += 1
-            self.say(prompt_files.fill(prompt_files.get("setup", "check_missing"), missing="; ".join(choice.missing)))
+            self.say(files.fill(files.prompt("setup", "check_missing"), missing="; ".join(choice.missing)))
             return None
         return self.finish("failed", "interface_missing",
                            "interface not found on the part: " + "; ".join(choice.missing))
@@ -370,7 +370,7 @@ class _SetupSession:
         if not fixable_by_setup(sim):
             return self.finish_last()
         self.tried.append(picked)
-        self.say(prompt_files.fill(prompt_files.get("setup", "solve_failed"), stage=sim.get("stage"), error=error))
+        self.say(files.fill(files.prompt("setup", "solve_failed"), stage=sim.get("stage"), error=error))
         return None
 
 
@@ -516,7 +516,7 @@ class _CheckedSetup:
                     raise _Ended("face_review", "the check rejected the faces again: " + why) from None
                 self.repicks_left -= 1
                 self.rejected.append(picked)
-                again = prompt_files.fill(prompt_files.get("setup", "repick_hint"), support=picked["support_faces"],
+                again = files.fill(files.prompt("setup", "repick_hint"), support=picked["support_faces"],
                                           load=picked["load_faces"], why=why[:800])
                 hint = f"{self.hint}\n\n{again}" if self.hint else again
 
@@ -588,7 +588,7 @@ class _CheckedSetup:
             slots.update({f"{key}_low": f"{low:g}" if key != "nodes" else f"{low:,}",
                           f"{key}_high": f"{high:g}" if key != "nodes" else f"{high:,}"})
         slots["patch_radius"] = f"{LOAD_PATCH_RADIUS_MM:g}"
-        return prompt_files.fill(prompt_files.get("setup", name), **slots)
+        return files.fill(files.prompt("setup", name), **slots)
 
     def _ask(self, tag, system, content, schema):
         """The model's answer, or None when there is no usable one (noted as a warning)."""
@@ -599,7 +599,7 @@ class _CheckedSetup:
                                  timeout_s=self.timeout_s)
             (self.workdir / f"{tag}.txt").write_text(reply.text)
             answer = schema.model_validate(reply.json())
-        except stopper.Stopped:
+        except processes.Stopped:
             raise
         except Exception as e:
             self.out["warnings"].append(f"{tag}: no usable answer, code used its own rules "
@@ -635,7 +635,7 @@ class _CheckedSetup:
                                      self.job.requirements.load)
             if drawn["ok"]:
                 content = [{"type": "text", "text": content + "\n\n"
-                            + prompt_files.get("setup", "face_check_picture")}, image_block(picture)]
+                            + files.prompt("setup", "face_check_picture")}, image_block(picture)]
             else:
                 self.out["warnings"].append("the check had no picture: " + str(drawn["error"])[-200:])
         return self._ask(f"face_check{self.picks}", system, content, FaceCheck)

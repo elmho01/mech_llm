@@ -1,0 +1,11 @@
+name,E_mpa,nu,density_t_mm3,yield_mpa,note
+steel_generic,210000,0.30,7.85e-9,250,
+aluminum_6061,68900,0.33,2.70e-9,276,
+stainless_304,193000,0.29,8.00e-9,207,annealed
+titanium_6al4v,110000,0.31,4.43e-9,827,"grade 5, annealed"
+copper_c11000,120000,0.34,8.90e-9,260,half hard; annealed copper yields at about a quarter of this
+brass_c36000,100000,0.31,8.50e-9,140,free-cutting brass half hard; the yield is on the low side of datasheets
+wood_oak,12300,0.37,0.76e-9,51.3,white oak; woods: USDA Wood Handbook at 12% moisture and along the grain (yield is the compression strength)
+wood_maple,12600,0.42,0.71e-9,54.0,sugar (hard) maple
+wood_douglas_fir,13400,0.29,0.54e-9,49.9,coast
+wood_pine,8500,0.33,0.39e-9,33.1,eastern white pine (nu: typical softwood)

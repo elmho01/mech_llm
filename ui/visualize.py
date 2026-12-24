@@ -18,7 +18,7 @@ middle of the loaded faces; the solver spreads the force over those faces.
 import argparse, html, json, os, pathlib, sys, tempfile, time
 from urllib.parse import quote
 
-from core.runner import run_harness
+from core.processes import run_harness
 
 # record file name -> picture name
 RECORDS = {"setup_record.json": "view.png", "sim_record.json": "view.png",

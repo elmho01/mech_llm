@@ -23,7 +23,7 @@ NOTE_COLUMN = "what_it_does"            # for the reader of the table; not a mod
 CHOICES = {
     "first_launch_settings": ("table", "llm"),
     "after_failure": ("stop", "rules", "llm"),
-    "after_solve": ("keep", "llm", "llm_if_flagged"),
+    "after_solve": ("keep", "llm"),
     "no_answer_on_failure": ("stop", "rules"),
     "refine_near_limit": ("off", "code", "llm"),
     "rerun_temperature_step": ("none", "rule_reruns", "after_any_rerun"),
@@ -48,7 +48,7 @@ class ModeRules:
     first_launch_settings: str             # table | llm
     after_failure: str                     # stop | rules | llm
     routine_failures_to_rules: tuple       # "stage:reason" failures the rules take before the model ("*" any)
-    after_solve: str                       # keep | llm | llm_if_flagged
+    after_solve: str                       # keep | llm
     no_answer_on_failure: str              # stop | rules: when the model gives no usable answer on a failure
     refine_near_limit: str                 # off | code | llm: who asks for a finer solve of a result near a limit
     rerun_temperature_step: str            # none | rule_reruns | after_any_rerun
@@ -63,7 +63,6 @@ class ModeRules:
     model_sets_solver_threads: str         # never | after_operator_message | always
     cad_review: str                        # table | llm | off: who sets cad_review_rounds (off: no picture review)
     round_end: tuple                       # what ends a round of a session ("llm", "budget_share"); empty: one round
-    open_suggestions: bool                 # new materials and changes to default values may be proposed, for approval
     free_questions: bool                   # --active: the model may ask any question, not only about assumed values
     setup_prepares: bool                   # setup checks the faces with a cloud model, meshes and writes the deck
     path: str = ""
@@ -140,7 +139,7 @@ def check(r):
         if getattr(r, key) not in allowed:
             out.append(f"{key} is {getattr(r, key)!r}, not one of {allowed}")
     for key in ("cloud_controller", "operator_messages", "planner_variants", "caps", "stop_repeats",
-                "rerun_from_solve", "open_suggestions", "free_questions", "setup_prepares"):
+                "rerun_from_solve", "free_questions", "setup_prepares"):
         if not isinstance(getattr(r, key), bool):
             out.append(f"{key} must be true or false")
     for pat in r.routine_failures_to_rules:
@@ -155,7 +154,7 @@ def check(r):
         return out
     if r.cloud_controller:
         if r.after_failure != "llm" or r.after_solve == "keep":
-            out.append("with cloud_controller true, after_failure must be llm and after_solve llm or llm_if_flagged")
+            out.append("with cloud_controller true, after_failure and after_solve must be llm")
         if r.rerun_temperature_step == "after_any_rerun":
             out.append("rerun_temperature_step after_any_rerun is for modes without the cloud model")
     else:
