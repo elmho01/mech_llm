@@ -1,44 +1,44 @@
-# harnesses/inp_harness.py
-import sys, json
-import numpy as np
+"""Writes the solver's input deck (CalculiX format) of a mesh with its supports and load.
+
+Arguments: the mesh file, the .inp file to write, a JSON file with support_faces, load_faces, load_force_n, load_point,
+load_patch_radius_mm, material and support_dofs. Also saves the node positions as <deck>.nodes.npz.
+"""
+import json
+import sys
+
 import gmsh
+import numpy as np
 
-# Arguments passed in by run_harness(): the mesh file, the .inp file to
-# write, and a JSON file holding the inputs.
-msh, inp, spec_path = sys.argv[1], sys.argv[2], sys.argv[3]
-spec = json.load(open(spec_path))
 
-gmsh.initialize()
-gmsh.option.setNumber("General.Terminal", 0)
-gmsh.open(msh)                          # load the mesh file we wrote earlier
+# ---------------- reading the mesh ----------------
+def read_nodes():
+    """{node id: [x, y, z]}"""
+    ids, coords, _ = gmsh.model.mesh.getNodes()
+    return {int(i): c for i, c in zip(ids, coords.reshape(-1, 3))}
 
-# --- All nodes: ids and x,y,z coordinates.
-node_ids, coords, _ = gmsh.model.mesh.getNodes()
-xyz = {int(i): c for i, c in zip(node_ids, coords.reshape(-1, 3))}
 
-# --- All 10-node tets (gmsh element type 11).
-tet_ids, tet_nodes = gmsh.model.mesh.getElementsByType(11)
-tet_nodes = tet_nodes.reshape(-1, 10)
-# gmsh and CalculiX order the last two mid-edge nodes differently: swap them.
-tet_nodes[:, [8, 9]] = tet_nodes[:, [9, 8]]
+def read_tets():
+    """(element ids, their 10 nodes each) in CalculiX's order."""
+    ids, nodes = gmsh.model.mesh.getElementsByType(11)
+    nodes = nodes.reshape(-1, 10)
+    nodes[:, [8, 9]] = nodes[:, [9, 8]]         # gmsh and CalculiX order the last two mid-edge nodes differently
+    return ids, nodes
 
-# --- Every node that sits on a given list of faces.
+
 def face_nodes(faces):
     ids = set()
-    for fc in faces:
-        n, _, _ = gmsh.model.mesh.getNodes(2, fc, True, False)  # True = include edge nodes
-        ids.update(int(i) for i in n)
+    for face in faces:
+        nodes, _, _ = gmsh.model.mesh.getNodes(2, face, True, False)        # True: the nodes on its edges too
+        ids.update(int(i) for i in nodes)
     return sorted(ids)
 
-support_nodes = face_nodes(spec["support_faces"])
 
-# --- A load with a position: only the triangles of the load faces that come within reach of it carry
-# the force. A null coordinate of the position is not compared (usually the one along the force).
-point, reach = spec.get("load_point"), spec.get("load_patch_radius_mm")
-
-def near(tri):
+# ---------------- the load ----------------
+def near(corners, point, reach):
+    """Does this triangle come within `reach` of the load position? A null coordinate is not compared (usually the one
+    along the force)."""
     axes = [i for i, v in enumerate(point) if v is not None]
-    a, b, c = (xyz[int(i)][axes] for i in tri[:3])
+    a, b, c = (p[axes] for p in corners)
     edge = max(np.linalg.norm(p - q) for p, q in ((a, b), (b, c), (c, a)))
     n = max(1, int(np.ceil(edge / (reach / 2))))        # sample the triangle at most reach/2 apart
     u, v = np.meshgrid(np.arange(n + 1), np.arange(n + 1))
@@ -47,103 +47,106 @@ def near(tri):
     target = np.array([point[i] for i in axes])
     return np.linalg.norm(a + u * (b - a) + v * (c - a) - target, axis=1).min() <= reach
 
-# --- Share of the load for each node, from the quadratic surface triangles
-# (type 9) on the load faces: corners get 0, each mid-edge node gets area/3.
-weight, total_area, loaded, moment = {}, 0.0, set(), np.zeros(3)
-for fc in spec["load_faces"]:
-    types, _, tri_nodes = gmsh.model.mesh.getElements(2, fc)
-    for t, nn in zip(types, tri_nodes):
-        if t != 9:
-            raise RuntimeError(f"unexpected surface element type {t}")
-        for tri in np.array(nn).reshape(-1, 6):
-            if point and not near(tri):
-                continue
-            a, b, c = (xyz[int(i)] for i in tri[:3])     # the 3 corners
-            area = 0.5 * np.linalg.norm(np.cross(b - a, c - a))
-            total_area += area
-            moment += area * (a + b + c) / 3
-            loaded.update(int(i) for i in tri)
-            for i in tri[3:]:                            # the 3 mid-edge nodes
-                weight[int(i)] = weight.get(int(i), 0.0) + area / 3
 
-load_nodes = sorted(loaded)
-if not load_nodes:
-    where = ", ".join(f"{a} = {v:g}" for a, v in zip("xyz", point or []) if v is not None)
-    raise RuntimeError(f"the load faces do not come within {reach:g} mm of the load position ({where})")
+def load_shares(xyz, load_faces, point, reach):
+    """(weight of each node, loaded nodes, area, center) of the load. On a quadratic triangle an even pressure puts
+    nothing on the corners and a third of the area on each mid-edge node."""
+    weight, loaded, area, moment = {}, set(), 0.0, np.zeros(3)
+    for face in load_faces:
+        types, _, triangles = gmsh.model.mesh.getElements(2, face)
+        for kind, nodes in zip(types, triangles):
+            if kind != 9:
+                raise RuntimeError(f"unexpected surface element type {kind}")
+            for tri in np.array(nodes).reshape(-1, 6):
+                a, b, c = corners = [xyz[int(i)] for i in tri[:3]]
+                if point and not near(corners, point, reach):
+                    continue
+                size = 0.5 * np.linalg.norm(np.cross(b - a, c - a))
+                area += size
+                moment += size * (a + b + c) / 3
+                loaded.update(int(i) for i in tri)
+                for i in tri[3:]:
+                    weight[int(i)] = weight.get(int(i), 0.0) + size / 3
+    if not loaded:
+        where = ", ".join(f"{a} = {v:g}" for a, v in zip("xyz", point or []) if v is not None)
+        raise RuntimeError(f"the load faces do not come within {reach:g} mm of the load position ({where})")
+    return weight, sorted(loaded), area, moment / area
 
-# --- Nodal forces. A force put on a blocked direction of a support node goes straight
-# into the support and upsets the equilibrium check, so where the load faces touch the
-# supports, that direction's share is moved onto the free load nodes.
-held, cloads, moved = set(support_nodes), [], 0.0
-for d, comp in enumerate(spec["load_force_n"], start=1):
-    if comp == 0:
-        continue
-    use = {i: w for i, w in weight.items() if not (d in spec["support_dofs"] and i in held)}
-    total = sum(use.values())
-    if total <= 0:
-        raise RuntimeError("every loaded node is also a support node")
-    moved = max(moved, 1 - total / total_area)
-    cloads += [(i, d, comp * w / total) for i, w in use.items()]
-if moved < 1e-9:                # rounding in the two area sums, not load that was moved
-    moved = 0.0
 
-# Node positions and support nodes, used later to find stress next to supports.
-nodes_path = inp.rsplit(".", 1)[0] + ".nodes.npz"
-np.savez(nodes_path, ids=np.array(list(xyz), dtype=int), xyz=np.array(list(xyz.values())),
-         support=np.array(support_nodes, dtype=int))
+def nodal_forces(weight, area, force, support_nodes, support_dofs):
+    """([(node, direction, force)], share of the load moved). A force on a blocked direction of a support node goes
+    straight into the support and upsets the equilibrium check, so that share is moved onto the free load nodes."""
+    held, forces, moved = set(support_nodes), [], 0.0
+    for d, component in enumerate(force, start=1):
+        if component == 0:
+            continue
+        use = {i: w for i, w in weight.items() if not (d in support_dofs and i in held)}
+        total = sum(use.values())
+        if total <= 0:
+            raise RuntimeError("every loaded node is also a support node")
+        moved = max(moved, 1 - total / area)
+        forces += [(i, d, component * w / total) for i, w in use.items()]
+    return forces, (0.0 if moved < 1e-9 else moved)         # below that it is rounding in the two sums
 
-# --- Write the CalculiX input file. Lines starting with * are keywords.
-m = spec["material"]
-with open(inp, "w") as f:
-    print("*NODE, NSET=NALL", file=f)
-    for i, c in xyz.items():
-        print(f"{i}, {c[0]:.6f}, {c[1]:.6f}, {c[2]:.6f}", file=f)
 
-    print("*ELEMENT, TYPE=C3D10, ELSET=EALL", file=f)    # C3D10 = 10-node tet
-    for eid, nn in zip(tet_ids, tet_nodes):
-        print(f"{int(eid)}, " + ", ".join(str(int(n)) for n in nn), file=f)
+# ---------------- writing the deck ----------------
+def node_set(name, ids):
+    """16 ids per line."""
+    return [f"*NSET, NSET={name}"] + [", ".join(str(i) for i in ids[k:k + 16]) for k in range(0, len(ids), 16)]
 
-    def nset(name, ids):                                  # 16 ids per line
-        print(f"*NSET, NSET={name}", file=f)
-        for k in range(0, len(ids), 16):
-            print(", ".join(str(i) for i in ids[k:k + 16]), file=f)
-    nset("SUPPORT", support_nodes)
-    nset("LOAD", load_nodes)
 
-    print("*MATERIAL, NAME=MAT", file=f)
-    print("*ELASTIC", file=f)
-    print(f"{m['E_mpa']}, {m['nu']}", file=f)
-    print("*DENSITY", file=f)
-    print(f"{m['density_t_mm3']}", file=f)
-    print("*SOLID SECTION, ELSET=EALL, MATERIAL=MAT", file=f)
+def write_deck(path, xyz, tet_ids, tet_nodes, support_nodes, load_nodes, forces, material, support_dofs):
+    """Lines starting with * are keywords."""
+    with open(path, "w") as f:
+        def put(lines):
+            f.writelines(line + "\n" for line in lines)
 
-    print("*BOUNDARY", file=f)                  # block the chosen directions on the supports
-    for d in spec["support_dofs"]:
-        print(f"SUPPORT, {d}, {d}", file=f)
+        put(["*NODE, NSET=NALL"])
+        put(f"{i}, {c[0]:.6f}, {c[1]:.6f}, {c[2]:.6f}" for i, c in xyz.items())
+        put(["*ELEMENT, TYPE=C3D10, ELSET=EALL"])                       # C3D10: 10-node tetrahedron
+        put(f"{int(e)}, " + ", ".join(str(int(n)) for n in nodes) for e, nodes in zip(tet_ids, tet_nodes))
+        put(node_set("SUPPORT", support_nodes))
+        put(node_set("LOAD", load_nodes))
+        put(["*MATERIAL, NAME=MAT",
+             "*ELASTIC", f"{material['E_mpa']}, {material['nu']}",
+             "*DENSITY", f"{material['density_t_mm3']}",
+             "*SOLID SECTION, ELSET=EALL, MATERIAL=MAT",
+             "*BOUNDARY"])
+        put(f"SUPPORT, {d}, {d}" for d in support_dofs)
+        put(["*STEP", "*STATIC", "*CLOAD"])                             # linear static, forces on nodes
+        put(f"{node}, {d}, {value:.8g}" for node, d, value in forces)
+        put(["*NODE PRINT, NSET=LOAD", "U",                             # the results to write
+             "*NODE PRINT, NSET=SUPPORT, TOTALS=ONLY", "RF",
+             "*NODE PRINT, NSET=NALL", "U",
+             "*EL PRINT, ELSET=EALL", "S",
+             "*EL FILE", "S",
+             "*END STEP"])
 
-    print("*STEP", file=f)
-    print("*STATIC", file=f)                    # linear static analysis
-    print("*CLOAD", file=f)                     # forces on nodes: node, direction, value
-    for nid, d, value in cloads:
-        print(f"{nid}, {d}, {value:.8g}", file=f)
-    print("*NODE PRINT, NSET=LOAD", file=f)     # displacement of the load nodes
-    print("U", file=f)
-    print("*NODE PRINT, NSET=SUPPORT, TOTALS=ONLY", file=f)  # total reaction force
-    print("RF", file=f)
-    print("*NODE PRINT, NSET=NALL", file=f)      # displacement of every node
-    print("U", file=f)
-    print("*EL PRINT, ELSET=EALL", file=f)       # stress at each integration point
-    print("S", file=f)
-    print("*EL FILE", file=f)                   # nodal stresses, written to the .frd file
-    print("S", file=f)
-    print("*END STEP", file=f)
 
-gmsh.finalize()
+def main(msh_path, inp_path, spec_path):
+    with open(spec_path) as f:
+        spec = json.load(f)
+    gmsh.initialize()
+    gmsh.option.setNumber("General.Terminal", 0)
+    gmsh.open(msh_path)
+    xyz = read_nodes()
+    tet_ids, tet_nodes = read_tets()
+    support_nodes = face_nodes(spec["support_faces"])
+    weight, load_nodes, area, center = load_shares(xyz, spec["load_faces"], spec["load_point"],
+                                                   spec["load_patch_radius_mm"])
+    gmsh.finalize()
 
-# The LAST printed line is the report that write_inp() reads back.
-print(json.dumps({"n_nodes": len(xyz), "n_tets": len(tet_ids),
-                  "n_support_nodes": len(support_nodes),
-                  "n_load_nodes": len(load_nodes),
-                  "load_area_mm2": total_area,
-                  "load_center_mm": [round(float(v), 2) for v in moment / total_area],
-                  "load_moved_fraction": moved, "nodes_path": nodes_path}))
+    forces, moved = nodal_forces(weight, area, spec["load_force_n"], support_nodes, spec["support_dofs"])
+    write_deck(inp_path, xyz, tet_ids, tet_nodes, support_nodes, load_nodes, forces, spec["material"],
+               spec["support_dofs"])
+    nodes_path = inp_path.rsplit(".", 1)[0] + ".nodes.npz"          # used later to find stress next to supports
+    np.savez(nodes_path, ids=np.array(list(xyz), dtype=int), xyz=np.array(list(xyz.values())),
+             support=np.array(support_nodes, dtype=int))
+    return {"n_nodes": len(xyz), "n_tets": len(tet_ids), "n_support_nodes": len(support_nodes),
+            "n_load_nodes": len(load_nodes), "load_area_mm2": area,
+            "load_center_mm": [round(float(v), 2) for v in center], "load_moved_fraction": moved,
+            "nodes_path": nodes_path}
+
+
+if __name__ == "__main__":
+    print(json.dumps(main(*sys.argv[1:])))

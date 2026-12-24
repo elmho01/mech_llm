@@ -251,7 +251,7 @@ def design_reason(design_rec: dict) -> str:
 def result_from_records(job: JobSpec, design_rec: dict, sim_rec: dict | None = None,
                         cost: dict | None = None, view_path: str | None = None,
                         reason: str | None = None) -> ResultRecord:
-    """Join the records of run_design() and run_simulation() into one result record.
+    """Join the records of run_design() and solve_deck() into one result record.
     reason: label for a failure; a failed design gets one from design_reason()."""
     attempts = design_rec.get("attempts", [])
     last = attempts[-1] if attempts else {}
@@ -325,7 +325,7 @@ class StageRecord(Strict):
     spend: Cost = Field(default_factory=Cost)     # what this launch and its model calls used
     tokens: dict[str, int] = {}                   # {prompt, completion} of this launch's model calls
     llm_calls: int = 0
-    fidelity: str | None = None                   # solve only: the mesh fidelity used
+    fidelity: str | None = None                   # setup, solve: the mesh level (None in llm mode)
     record_path: str | None = None
     try_dir: str | None = None                    # runs/<design_id>/tryN of the design this stage worked on
     script_path: str | None = None                # a failed design: the last attempt's script
@@ -335,8 +335,8 @@ class StageRecord(Strict):
     view_path: str | None = None
     geometry: dict = {}                           # design: bbox, volume, holes (face, diameter, length, centre)
     interface_faces: dict = {}                    # setup, solve: the chosen support and load faces with type and extent
-    mesh: dict = {}                               # solve: node count, shortest edge and where, quality, fidelity
+    mesh: dict = {}                               # setup, solve: node count, shortest edge and where, quality, fidelity
     choice: dict | None = None                    # setup, solve: {support_faces, load_faces}
     warnings: list[str] = []                      # solver warnings and the setup agent's doubts, as text
-    signals: dict[str, bool] = {}                 # geometry_fault (setup, solve), fixable_by_setup (solve)
+    signals: dict[str, bool] = {}                 # geometry_fault (setup, solve), fixable_by_setup
     result: dict | None = None                    # a ResultRecord as a dict: set when this stage fails, is cancelled or is a solve

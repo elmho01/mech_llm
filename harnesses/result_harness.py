@@ -1,8 +1,7 @@
-# harnesses/result_harness.py
 """Draws one simulation's results on the deformed part: von Mises stress and deflection. Used by live_view.py.
 
 Argument: a JSON file holding folder (a solve's folder), out_path and title.
-Reads job.inp, job.nodes.npz, sim_record.json and job.solve.npz (job.gpu.npz in runs made before 2026-12-13).
+Reads job.inp, job.nodes.npz, sim_record.json and job.solve.npz.
 """
 import json, os, pathlib, sys
 
@@ -45,8 +44,7 @@ def surface(conn):
 def fields(folder, size):
     """Displacement (size x 3) and von Mises stress (size), indexed by node id."""
     u, stress = np.zeros((size, 3)), np.zeros(size)
-    path = folder / "job.solve.npz"
-    with np.load(path if path.is_file() else folder / "job.gpu.npz") as d:
+    with np.load(folder / "job.solve.npz") as d:
         u[d["node_ids"]] = d["u"]
         stress[d["node_ids"]] = von_mises(d["node_stress"])
     return u, stress
@@ -131,7 +129,7 @@ def main(spec):
     return {"triangles": len(tris), "scale": float(scale)}
 
 
-os.nice(10)                                                 # a picture waits for the campaign's own work
-with open(sys.argv[1]) as f:
-    result = main(json.load(f))
-print(json.dumps(result))
+if __name__ == "__main__":
+    os.nice(10)                                             # a picture waits for the campaign's own work
+    with open(sys.argv[1]) as f:
+        print(json.dumps(main(json.load(f))))

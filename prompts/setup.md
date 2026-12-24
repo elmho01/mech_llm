@@ -2,7 +2,7 @@ SETUP AGENT: the local model that picks the support and load faces.
 
 system          sent with every setup call
 rerun_hint      added under the face table when setup is rerun
-everything else sent back in the same chat when its answer is rejected, doubted or fails to solve
+everything else sent back in the same chat when its answer is rejected or doubted
                 (only when setup_attempts is more than 1)
 
 Modes with setup_prepares (settings/modes.csv) also ask the setup_check model (settings/llm_config.json):
@@ -74,11 +74,6 @@ Support faces {faces} are far from the other support faces. Check that they belo
 
 === doubt_closing ===
 If your answer is already right, repeat it. Otherwise return the complete corrected JSON object.
-
-=== solve_failed ===
-The simulation with those faces failed at stage {stage}:
-{error}
-Choose again and return the complete JSON object. If your faces are certainly right, repeat them.
 
 === face_check ===
 You check the setup of a static finite element analysis of one part, and set up its mesh.

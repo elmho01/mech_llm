@@ -45,7 +45,6 @@ RUN_LAUNCHES = _c("run_launches")
 RUN_GPU = _c("run_gpu")
 # the free prompt (prompt "free" in settings/modes.csv): the model also starts the launches, so the scheduling
 # rules are told to it differently
-RUN_GPU_FREE = _c("run_gpu_free")
 RUN_GOAL = _c("run_goal")
 RUN_DECISION_POINTS = _c("run_decision_points")
 RUN_RANKING = _c("run_ranking")
@@ -116,7 +115,7 @@ def system_prompt(free=False, end_round=False, cad_review=False, refine_near_lim
     launches. end_round: the model may end the round. cad_review (cad_review "llm"): the model sets the picture
     review rounds, so the setting is described to it. refine_near_limit (refine_near_limit "llm"): the model is
     the one to ask for the finer solve. prepared (setup_prepares): setup meshes the part."""
-    launches, gpu = RUN_LAUNCHES, RUN_GPU_FREE if free else RUN_GPU
+    launches, gpu = RUN_LAUNCHES, RUN_GPU
     if prepared:
         launches, gpu = RUN_LAUNCHES_PREPARED, RUN_GPU_FREE_PREPARED if free else RUN_GPU
     runs = launches + " " + gpu
@@ -152,7 +151,6 @@ SCHEDULE_FOR_A_CLOSE_ONE = _s("for_a_close_one")
 FACTS_HEADING = _s("facts_heading")
 FACT_LOCAL_MODEL = _s("local_model")
 FACT_SOLVE_STEPS = _s("solve_steps")
-FACT_SOLVE_STEPS_PREPARED = _s("solve_steps_prepared")
 FACT_GPU_OUT_OF_MEMORY = _s("gpu_out_of_memory")
 FACT_GPU_SLOWS_MODEL = _s("gpu_slows_model")
 FACT_CPU_SOLVE = _s("cpu_solve")
@@ -167,7 +165,6 @@ SCHEDULE_PROMPT = "\n\n".join([
                FACT_CPU_SOLVE, FACT_NO_QUEUE, FACT_LAUNCH_LIMITS]),
     SCHEDULE_REPLY,
 ])
-SCHEDULE_PROMPT_PREPARED = SCHEDULE_PROMPT.replace(FACT_SOLVE_STEPS, FACT_SOLVE_STEPS_PREPARED)
 
 # evolution.seed_hint: an earlier round's script whose results cannot be quoted (not simulated, or the criteria changed)
 SEED_INTRO = _b("seed_intro")

@@ -52,9 +52,10 @@ waiting threads (the broker), the stage functions, and the books (the ledger).
 | `campaign_log.py` | The plain-language lines (`decisions.txt`, `events.txt`). |
 
 ### stages/ — one stage attempt
-`launch.py` (`design_stage`, `setup_stage`, `solve_stage`), `pipeline.py`, `sim_job.py` (mesh → inp → solve, or
-mesh → inp in setup and the solve on its own where the mode says `setup_prepares`),
-`solver.py` (the CPU solve subprocess; `harnesses/solver_harness.py` runs in it), `mesh_tool.py`, `tools.py`.
+`launch.py` (`design_stage`, `setup_stage`, `solve_stage`) and each stage's helpers: `design.py` (run and check the CAD
+script), `prepare.py` (faces, mesh, input deck), `solve.py` (the solver subprocess and the metrics), `pictures.py`.
+Setup meshes and writes the deck in every mode; solve only solves. A finer re-solve is another mesh in setup.
+The programs in `harnesses/` do the heavy computing, each in its own process.
 
 ### core/ — shared
 `llm.py` (the one client), `meter.py` (counts a call's or stage's use), `processes.py` (subprocesses, and the stop
@@ -64,7 +65,7 @@ switch), `files.py` (prompt text, run folders), `schemas.py` (every record, `Run
 
 ### Others
 `agents/` the model agents (planner, setup, CAD review, evolution) · `ui/live_view.py` the live page ·
-`experiments/driver.py` the experiment runner · `bench/cpu_bench.py` solve speed · `prompts/` · `settings/`.
+`prompts/` · `settings/`.
 
 ## The life of a round
 

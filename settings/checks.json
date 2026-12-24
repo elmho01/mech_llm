@@ -30,20 +30,6 @@
     "keep_out_tol_mm3": 1.0
   },
 
-  "mesh": {
-    "_note": "element_order_by_fidelity: how many elements fit across the shortest edge. node_budget: about how many nodes the whole part may come to (null: no budget). short_edge_mm: the edge length the too-fine message asks the designer to stay above.",
-    "element_order_by_fidelity": {"coarse": 2, "medium": 3, "fine": 4},
-    "node_budget": {"coarse": 150000, "medium": 800000, "fine": 1600000},
-    "short_edge_mm": 2.0
-  },
-
-  "simulation": {
-    "_note": "Stress near the supports is ignored for the safety factor within singular_factor x the largest support hole radius, or singular_default_mm when no support is a hole. When the request puts the load at one position, a flat load face carries the force only within load_patch_radius_mm of it.",
-    "load_patch_radius_mm": 5.0,
-    "singular_factor": 1.5,
-    "singular_default_mm": 3.0
-  },
-
   "planner": {
     "_note": "designs_per_round: the default for --n. attempts: one answer plus corrections when code rejects it. The *_max_chars limits are also written into the planner prompt.",
     "designs_per_round": 4,

@@ -1,26 +1,14 @@
-"""The three stages of a design as plain blocking functions, one AuCaM workflow each.
+"""The three stages of a design, one AuCaM workflow each.
 
-    rec = design_stage(job, settings, workdir)                              # Builder + CAD gate
-    rec = setup_stage(job, settings, workdir, rec.try_dir)                  # the setup agent picks the faces
-    sol = solve_stage(job, settings, workdir, rec.try_dir, set.choice,      # mesh, input deck, solver, metrics
-                      setup_dir=set.setup_dir, view_path=set.view_path, setup_warnings=set.warnings)
+    design_stage(job, settings, workdir)                   the Builder writes the CAD script, code and pictures check it
+    setup_stage(job, settings, workdir, try_dir)           the setup agent picks the faces, code meshes and writes the deck
+    solve_stage(job, settings, workdir, try_dir, choice)   the solver and the metrics, no model call
 
-Each call is one launch: it never raises, writes <workdir>/<design_id>/stages/NN_<stage>.json and returns a
-StageRecord. They call the same run_design, run_setup and run_simulation as pipeline.run_job, with the same folder
-layout (<workdir>/<design_id>/tryN/..., tryN/setup/, tryN/setup/attempt1/), so a design made here can be read by
-run_job(start_at="setup") and the other way round.
+Each call is one launch: it never raises, saves <workdir>/<design_id>/stages/NN_<stage>.json and returns that
+StageRecord. A stage does not decide what follows; the controller does. The files of a design are in tryN/ (one per
+design launch), tryN/setup/ (setup_2 and so on when setup is redone) and tryN/setup/attempt1/ (the solve).
 
-Setup and solve are separate launches so that the controller sees the face choice before any solve, and can act
-on a failed solve without repeating the setup model call (a re-solve at another fidelity or node limit).
-
-What a StageRecord carries that run_job's ResultRecord does not: the fidelity used, the spend and model tokens of
-this launch alone (its own thread's CPU time and its model calls; AuCaM charges the claimed cores), a geometry
-summary of the design, the chosen
-interface faces with their extents, mesh statistics, and the signals (geometry_fault, fixable_by_setup).
-
-Hints. A rerun is a new launch with a hint text (design_hint, length_hint, pipeline.retry_prompt, setup_hint; the
-wording is in prompts/builder.md and prompts/setup.md). The
-design hint goes to run_design as parent_context; the setup hint goes to run_setup.
+A rerun is a new launch with a hint: the texts are in prompts/builder.md and prompts/setup.md.
 """
 import json
 import pathlib
@@ -29,29 +17,58 @@ import traceback
 import uuid
 
 from agents import cad_check
-from campaign import calls
-from core import meter
-from core import files
-from core import runlog
-from core import processes
 from agents.cad_review import review_design
-from stages.tools import describe_faces
-from stages.pipeline import PREVIOUS, fresh, geometry_fault, stop_reason, try_dirs
 from agents.repair_loop import run_design
+from agents.setup_agent import MESH_NUMBERS, fixable_by_setup, run_checked_setup, run_setup
+from campaign import calls
+from core import files
+from core import meter
+from core import processes
+from core import runlog
 from core.schemas import (Cost, JobSpec, Metrics, ResultRecord, RunSettings, StageRecord,
                           result_from_records)
-from agents.setup_agent import MESH_NUMBERS, fixable_by_setup, run_checked_setup, run_setup
-from core.materials import MATERIALS
-from stages.sim_job import hole_diameter_mm, run_simulation, solve_prepared
+from stages.design import too_heavy
+from stages.prepare import MESH_LEVELS, describe_faces, hole_diameter_mm, prepare_deck, save_prepared
+from stages.solve import solve_deck
 
 RERUN_NO_SOLID = files.prompt("builder", "rerun_no_solid")
 RERUN_OVER_MASS = files.prompt("builder", "rerun_over_mass")
 RERUN_OUT_OF_BOUNDS = files.prompt("builder", "rerun_out_of_bounds")
 RERUN_CUT_OFF = files.prompt("builder", "rerun_reply_cut_off")
+RERUN_SETUP_IMPOSSIBLE = files.prompt("builder", "rerun_setup_impossible")
 SETUP_RERUN = files.prompt("setup", "rerun_hint")
 RESULT_STAGE = {"design": "design", "setup": "setup", "solve": "simulate"}   # the stage names of a ResultRecord
+PREVIOUS = {"design": "design", "setup": "design", "simulate": "setup"}      # the stage before each, for resume_at
 MESH_KEYS = ("n_nodes", "n_tets", "shortest_edge_mm", "shortest_edge_at_mm", "size_max_mm", "sicn_min",
              "n_inverted", "volume_err", "mesh_s", "fidelity", "size_budget_mm", "est_nodes") + MESH_NUMBERS
+
+
+# ---------------- small helpers ----------------
+def stop_reason(cancel):
+    """None to carry on, otherwise why not. cancel: None, or a function that returns a reason or None."""
+    return cancel() if cancel else None
+
+
+def fresh(path):
+    """path, or path_2, path_3, ... whichever does not exist yet."""
+    out, k = path, 1
+    while out.exists():
+        k += 1
+        out = path.with_name(f"{path.name}_{k}")
+    return out
+
+
+def try_dirs(d):
+    """The design's tryN folders."""
+    return [p for p in d.glob("try*") if p.name[3:].isdigit()]
+
+
+def geometry_fault(reason, stage, error):
+    """Could a different design cure this setup or solve failure? Yes for a missing face, a failed face list and a
+    failed mesh; no for a confused setup agent, a model error or a timeout."""
+    if reason in ("interface_missing", "faces"):
+        return True
+    return reason == "simulation" and stage == "mesh" and "timeout" not in str(error)
 
 
 # ---------------- hints for a rerun ----------------
@@ -60,23 +77,6 @@ def design_hint(script, why, reason=None):
     does not fit the envelope and keep-out boxes (out_of_bounds)."""
     text = {"over_mass": RERUN_OVER_MASS, "out_of_bounds": RERUN_OUT_OF_BOUNDS}.get(reason, RERUN_NO_SOLID)
     return files.fill(text, script=script, why=str(why)[:800])
-
-
-def too_heavy(job, rec):
-    """(mass in g, error text) when a valid design weighs more than the job's mass limit, else None. The mass is
-    known as soon as the design exists (volume x density), and a part over the limit cannot pass, so it is not
-    set up or simulated."""
-    material = MATERIALS.get(job.requirements.material)
-    volume = (rec.get("result") or {}).get("volume_mm3")
-    if material is None or not volume:
-        return None
-    mass = volume * material["density_t_mm3"] * 1e6          # tonnes to grams
-    limit = job.requirements.max_mass_g
-    runlog.write("mass_check", mass_g=round(mass, 1), limit_g=limit, ok=mass <= limit)
-    if mass <= limit:
-        return None
-    return mass, (f"The design weighs {mass:.0f} g ({volume / 1000:.0f} cm3 of {job.requirements.material}) and "
-                  f"the mass limit is {limit:g} g, so it cannot pass and was not simulated.")
 
 
 def size_fault(job, rec):
@@ -97,6 +97,11 @@ def size_fault(job, rec):
 def length_hint():
     """For a Builder reply that was cut off at the context limit (there is no script to show)."""
     return RERUN_CUT_OFF
+
+
+def retry_prompt(script, why):
+    """For a valid design that could not be set up or meshed."""
+    return files.fill(RERUN_SETUP_IMPOSSIBLE, script=script, why=str(why)[:800])
 
 
 def setup_hint(why):
@@ -126,8 +131,8 @@ def cached_faces(step):
 
 def geometry_summary(rec, step):
     """Bounding box, volume and holes of a valid design. Saves the face table next to the STEP file so the
-    setup stage does not list the faces again. A failed face lister is reported here and left to the setup
-    stage, which fails with reason "faces" as in run_job."""
+    setup stage does not list the faces again. A failed face list is left to the setup stage, which fails with
+    reason "faces"."""
     res = rec["result"]
     g = {"bbox_mm": res.get("bbox_mm"), "volume_mm3": res.get("volume_mm3")}
     table = describe_faces(step)
@@ -183,7 +188,7 @@ def next_record_path(d, stage):
 
 
 def cancelled_result(job, stage, why, design_rec=None):
-    """The cancelled ResultRecord run_job writes: `stage` is the one that did not start."""
+    """The ResultRecord of a cancelled launch: `stage` is the one that did not start."""
     rec = design_rec or {}
     ok = rec.get("status") == "success"
     return ResultRecord(
@@ -194,7 +199,7 @@ def cancelled_result(job, stage, why, design_rec=None):
 
 
 def finalize_result(base, records):
-    """Add what run_job adds to its record: designs made, seconds per stage, what its launches used.
+    """Add what the whole design took: designs made, seconds per stage, what its launches used.
     base: the ResultRecord of the stage that ended the design; records: every StageRecord of it, oldest first.
     The total is the sum of the stage seconds: it leaves out the time a launch waited in the queue."""
     secs = {"design": 0.0, "setup": 0.0, "simulate": 0.0}
@@ -222,6 +227,10 @@ class Launch:
         self.dir.mkdir(parents=True, exist_ok=True)
         self.path = next_record_path(self.dir, stage)
         self.seconds = None          # the record's seconds; None means the whole launch, under the stage's name
+
+    def fidelity(self):
+        """The mesh level of this launch. None in llm mode, where a model picks the mesh numbers."""
+        return None if self.settings.setup_prepares else self.settings.fidelity
 
     def finish(self, status, reason=None, error=None, result=None, **extra):
         """Build the StageRecord with what the launch used, save it and return it. First counts the CPU time of
@@ -265,8 +274,8 @@ class Launch:
 def design_stage(job: JobSpec, settings: RunSettings, workdir, *, hint=None, launch_no=1, cancel=None,
                  run_id=None) -> StageRecord:
     """One design launch: settings.design_attempts Builder attempts, then the CAD gate result.
-    hint: text appended to the Builder prompt (a rerun). cancel: see pipeline.stop_reason; checked once, before
-    the Builder is called."""
+    hint: text appended to the Builder prompt (a rerun). cancel: see stop_reason; checked once, before the Builder is
+    called."""
     launch = Launch(job, "design", settings, workdir, hint, launch_no, run_id)
     (launch.dir / "job.json").write_text(job.model_dump_json(indent=2))
     try:
@@ -332,19 +341,17 @@ def _make_design(launch):
     return launch.finish("success", script_path=rec["script_path"], step_path=step, geometry=geometry, **info)
 
 
-# ---------------- setup: the setup agent picks the faces ----------------
-def setup_stage(job: JobSpec, settings: RunSettings, workdir, try_dir, *, choice=None, hint=None, launch_no=1,
-                cancel=None, run_id=None) -> StageRecord:
-    """One setup launch on the design saved in try_dir: the setup agent answers (settings.setup_attempts
-    answers; 1 means no double-check and no in-stage repair) and the code check accepts or rejects the choice.
-    Nothing is meshed or solved: a success carries the choice, the chosen faces with their extents, the picture
-    path and the agent's doubts as warnings, and no result record. A failure carries the result record, with
-    run_job's reasons (faces, interface_missing, invalid_choice, llm_error).
+# ---------------- setup: faces, mesh and input deck ----------------
+def setup_stage(job: JobSpec, settings: RunSettings, workdir, try_dir, *, choice=None, view_path=None,
+                setup_warnings=(), hint=None, launch_no=1, cancel=None, run_id=None) -> StageRecord:
+    """One setup launch on the design saved in try_dir: choose the faces, mesh the part, write the input deck.
 
-    With settings.setup_prepares the choice is also checked by a model, and the part is meshed and its input deck
-    written here (setup_agent.run_checked_setup), so the solve only solves. choice then keeps those faces and only
-    meshes again. Further reasons: face_review, redesign, and simulation at stage mesh or inp.
-    cancel is checked once, before the setup agent is called."""
+    choice: keep these faces and only mesh again (a finer re-solve); view_path and setup_warnings are then those of the
+    setup that chose them. With settings.setup_prepares (llm mode) a cloud model checks the faces and picks and judges
+    the mesh; otherwise the mesh is settings.fidelity's level and code judges it.
+
+    A failure carries a result record. Its reason is faces, interface_missing, invalid_choice, llm_error, face_review,
+    redesign, or simulation (stage mesh or inp)."""
     launch = Launch(job, "setup", settings, workdir, hint, launch_no, run_id)
     design_rec = None
     try:
@@ -352,67 +359,72 @@ def setup_stage(job: JobSpec, settings: RunSettings, workdir, try_dir, *, choice
         why = stop_reason(cancel)
         if why:
             return launch.cancelled(why, design_rec, try_dir=str(tdir))
+        setup_dir = fresh(tdir / "setup")
+        volume = design_rec["result"]["volume_mm3"]
         if settings.setup_prepares:
-            return _prepare_setup(launch, tdir, design_rec, script, step, choice)
-        return _choose_faces(launch, tdir, design_rec, script, step)
+            out = run_checked_setup(job, step, volume, setup_dir, radius_file=tdir / "radius.json", choice=choice,
+                                    mesh_numbers={k: getattr(settings, k) for k in MESH_NUMBERS},
+                                    max_nodes=settings.max_nodes, **_agent_options(launch))
+        else:
+            out = _pick_and_mesh(launch, step, volume, setup_dir, choice, view_path, setup_warnings)
+        return _setup_record(launch, design_rec, out, try_dir=str(tdir), script_path=script, step_path=step,
+                             setup_dir=str(setup_dir))
     except processes.Stopped as e:
         return launch.stopped(design_rec, why=str(e), try_dir=str(try_dir))
     except Exception:
         return launch.crashed()
 
 
-def _choose_faces(launch, tdir, design_rec, script, step):
-    """Ask the setup agent for the support and load faces and record its answer."""
-    job, settings = launch.job, launch.settings
-    setup_dir = fresh(tdir / "setup")
-    out = run_setup(job, step, design_rec["result"]["volume_mm3"], workdir=setup_dir,
-                    max_attempts=settings.setup_attempts, profile=settings.profile,
-                    temperature=settings.setup_temperature, seed=settings.seed, solve=False,
-                    use_schema=settings.use_schema, timeout_s=settings.timeout_s, view=settings.view,
-                    list_faces=cached_faces, hint=launch.hint)
-    common = dict(try_dir=str(tdir), script_path=script, step_path=step, setup_dir=str(setup_dir),
-                  view_path=out["view_path"], choice=out.get("choice"),
-                  interface_faces=interface_summary(out.get("choice"), step), warnings=list(out["warnings"]),
-                  signals={"geometry_fault": geometry_fault(out)})
-    if out["status"] == "success":
+def _agent_options(launch):
+    s = launch.settings
+    return dict(max_attempts=s.setup_attempts, profile=s.profile, temperature=s.setup_temperature, seed=s.seed,
+                use_schema=s.use_schema, timeout_s=s.timeout_s, view=s.view, list_faces=cached_faces, hint=launch.hint)
+
+
+def _pick_and_mesh(launch, step, cad_volume_mm3, setup_dir, choice, view_path, warnings):
+    """static, rules and mixed: the setup agent picks the faces (unless `choice` is given), then code meshes at the
+    fidelity level and writes the deck."""
+    if choice is None:
+        out = run_setup(launch.job, step, setup_dir, **_agent_options(launch))
+        if out["status"] != "success":
+            return out
+    else:
+        out = {"status": "success", "reason": None, "stage": "setup", "error": None, "choice": choice,
+               "warnings": list(warnings), "view_path": view_path, "sim": None}
+    table = cached_faces(step)
+    if not table["ok"]:
+        raise RuntimeError("the face list failed: " + table["error"])
+    s, folder = launch.settings, setup_dir / "mesh1"
+    record = prepare_deck(launch.job, step, cad_volume_mm3, table["faces"], out["choice"], folder,
+                          **MESH_LEVELS[s.fidelity], fidelity=s.fidelity, max_nodes=s.max_nodes, timeout_s=s.timeout_s)
+    out["mesh"] = record["mesh"]
+    if record["stage"] is None:
+        save_prepared(setup_dir, folder, record, cad_volume_mm3)
+        return out
+    return {**out, "status": "failed", "reason": "simulation", "stage": record["stage"], "error": record["error"],
+            "sim": {**record, "warnings": record["warnings"] + out["warnings"]}}
+
+
+def _setup_record(launch, design_rec, out, **paths):
+    ok, mesh = out["status"] == "success", out.get("mesh") or {}
+    fault = not ok and (out.get("redesign", False) or geometry_fault(out["reason"], out["stage"], out["error"]))
+    common = dict(view_path=out["view_path"], choice=out["choice"],
+                  interface_faces=interface_summary(out["choice"], paths["step_path"]), warnings=list(out["warnings"]),
+                  mesh={k: mesh[k] for k in MESH_KEYS if k in mesh}, fidelity=launch.fidelity(),
+                  signals={"geometry_fault": fault, "fixable_by_setup": not ok and out["reason"] == "simulation"
+                           and fixable_by_setup(out["stage"], out["error"])}, **paths)
+    if ok:
         return launch.finish("success", **common)
-    res = result_from_records(job, design_rec, out["sim"], view_path=out["view_path"], reason=out["reason"])
+    res = result_from_records(launch.job, design_rec, out["sim"], view_path=out["view_path"], reason=out["reason"])
     return launch.finish("failed", res.reason, res.error, result=res, **common)
 
 
-def _prepare_setup(launch, tdir, design_rec, script, step, choice):
-    """Faces (checked), mesh and input deck: everything before the solve."""
-    job, settings = launch.job, launch.settings
-    setup_dir = fresh(tdir / "setup")
-    out = run_checked_setup(job, step, design_rec["result"]["volume_mm3"], setup_dir,
-                            radius_file=tdir / "radius.json", choice=choice, max_attempts=settings.setup_attempts,
-                            profile=settings.profile, temperature=settings.setup_temperature, seed=settings.seed,
-                            use_schema=settings.use_schema, timeout_s=settings.timeout_s, view=settings.view,
-                            max_nodes=settings.max_nodes,
-                            mesh_numbers={k: getattr(settings, k) for k in MESH_NUMBERS},
-                            list_faces=cached_faces, hint=launch.hint)
-    common = dict(try_dir=str(tdir), script_path=script, step_path=step, setup_dir=str(setup_dir),
-                  view_path=out["view_path"], choice=out["choice"],
-                  interface_faces=interface_summary(out["choice"], step), warnings=list(out["warnings"]),
-                  mesh={k: out["mesh"][k] for k in MESH_KEYS if k in out["mesh"]},
-                  signals={"geometry_fault": out["redesign"] or geometry_fault(out)})
-    if out["status"] == "success":
-        return launch.finish("success", **common)
-    res = result_from_records(job, design_rec, out["sim"], view_path=out["view_path"], reason=out["reason"])
-    return launch.finish("failed", res.reason, res.error, result=res, **common)
-
-
-# ---------------- solve: mesh, input deck, solver, metrics ----------------
-def solve_stage(job: JobSpec, settings: RunSettings, workdir, try_dir, choice, *, setup_dir=None, view_path=None,
+# ---------------- solve: solver and metrics ----------------
+def solve_stage(job: JobSpec, settings: RunSettings, workdir, try_dir, choice, *, setup_dir, view_path=None,
                 setup_warnings=(), hint=None, launch_no=1, cancel=None, run_id=None) -> StageRecord:
-    """One solve launch on the design saved in try_dir with the given face choice ({support_faces, load_faces}):
-    mesh at settings.fidelity under settings.max_nodes, input deck, solve, checks and metrics. No model call.
-    setup_dir, view_path and setup_warnings come from the setup record: the solver files go to
-    <setup_dir>/attempt1 (attempt1_2 and so on for a re-solve), the picture path and the setup agent's doubts
-    are carried into the result record as run_setup does. The record always carries a result.
-    With settings.setup_prepares the mesh and input deck are the ones setup left in setup_dir, and only the solver
-    and the metrics run here.
-    cancel is checked once, before the solve."""
+    """One solve launch of the deck that setup left in setup_dir, in <setup_dir>/attempt1 (attempt1_2 and so on for a
+    re-solve). No model call. choice, view_path and setup_warnings come from the setup record and are carried into
+    the result record, which a solve always has."""
     launch = Launch(job, "solve", settings, workdir, hint, launch_no, run_id)
     launch.seconds = {"simulate": 0.0}
     design_rec, common = None, {}
@@ -420,11 +432,16 @@ def solve_stage(job: JobSpec, settings: RunSettings, workdir, try_dir, choice, *
         tdir, design_rec, script, step = load_design(job, try_dir)
         common = dict(try_dir=str(tdir), script_path=script, step_path=step, setup_dir=setup_dir,
                       view_path=view_path, choice=choice, interface_faces=interface_summary(choice, step),
-                      fidelity=None if settings.setup_prepares else settings.fidelity)
+                      fidelity=launch.fidelity())
         why = stop_reason(cancel)
         if why:
             return launch.cancelled(why, design_rec, **common)
-        sim = _simulate(launch, tdir, design_rec, step, choice, setup_dir)
+        t0 = time.perf_counter()
+        try:
+            sim = solve_deck(setup_dir, fresh(pathlib.Path(setup_dir) / "attempt1"), timeout_s=settings.timeout_s,
+                             threads=settings.solver_threads)
+        finally:
+            launch.seconds["simulate"] = time.perf_counter() - t0
         return _solve_record(launch, design_rec, sim, view_path, setup_warnings, common)
     except processes.Stopped as e:
         return launch.stopped(design_rec, why=str(e), **common)
@@ -432,35 +449,12 @@ def solve_stage(job: JobSpec, settings: RunSettings, workdir, try_dir, choice, *
         return launch.crashed()
 
 
-def _simulate(launch, tdir, design_rec, step, choice, setup_dir):
-    """Mesh, deck, solver and metrics for the chosen faces. The time goes to the record's `simulate` seconds."""
-    job, settings = launch.job, launch.settings
-    solve_dir = fresh(pathlib.Path(setup_dir or tdir / "setup") / "attempt1")
-    extra = {} if settings.solver_threads == 1 else {"solver_threads": settings.solver_threads}
-    t0 = time.perf_counter()
-    try:
-        if settings.setup_prepares:
-            return solve_prepared(setup_dir, solve_dir, timeout_s=settings.timeout_s,
-                                  solver_threads=settings.solver_threads)
-        return run_simulation(step, design_rec["result"]["volume_mm3"], choice["support_faces"],
-                              choice["load_faces"], job.requirements.load, job.requirements.material,
-                              support_dofs=tuple(job.support_dofs), fidelity=settings.fidelity, workdir=solve_dir,
-                              timeout_s=settings.timeout_s, max_nodes=settings.max_nodes,
-                              load_point=job.requirements.load_point, **extra)
-    finally:
-        launch.seconds["simulate"] += time.perf_counter() - t0
-
-
 def _solve_record(launch, design_rec, sim, view_path, setup_warnings, common):
     """The StageRecord of a finished solve, with its result record and the signals the controller reads."""
-    sim = {**sim, "warnings": list(sim.get("warnings", [])) + list(setup_warnings)}
+    sim = {**sim, "warnings": sim["warnings"] + list(setup_warnings)}
     ok = sim["status"] == "success"
-    reason = None if ok else "simulation"
-    res = result_from_records(launch.job, design_rec, sim, view_path=view_path, reason=reason)
-    as_setup_saw_it = {"status": sim["status"], "reason": reason, "stage": sim.get("stage") or "simulate",
-                       "error": str(sim.get("error"))}
-    signals = {"geometry_fault": geometry_fault(as_setup_saw_it),
-               "fixable_by_setup": (not ok) and fixable_by_setup(sim)}
-    mesh = {k: sim["mesh"][k] for k in MESH_KEYS if k in (sim.get("mesh") or {})}
+    res = result_from_records(launch.job, design_rec, sim, view_path=view_path, reason=None if ok else "simulation")
+    signals = {"geometry_fault": False, "fixable_by_setup": not ok and fixable_by_setup(sim["stage"], sim["error"])}
+    mesh = {k: sim["mesh"][k] for k in MESH_KEYS if k in sim["mesh"]}
     return launch.finish("success" if ok else "failed", res.reason, res.error, result=res,
                          warnings=list(res.warnings), signals=signals, mesh=mesh, **common)

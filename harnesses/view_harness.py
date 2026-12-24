@@ -1,4 +1,4 @@
-"""Draws one part with its supports, loaded faces and force. Used by visualize.py.
+"""Draws one part with its supports, loaded faces and force. Used by stages/pictures.py.
 
 Argument: a JSON file holding step_path, out_path, rows, load_force_n, title and info.
 Runs in its own process because Gmsh is not safe to call from several threads.
@@ -144,6 +144,6 @@ def main(spec):
     return {"n_faces": len(faces), "unknown_faces": unknown}
 
 
-with open(sys.argv[1]) as f:
-    result = main(json.load(f))
-print(json.dumps(result))
+if __name__ == "__main__":
+    with open(sys.argv[1]) as f:
+        print(json.dumps(main(json.load(f))))

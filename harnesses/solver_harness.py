@@ -1,7 +1,6 @@
-# harnesses/solver_harness.py
 """Linear static solve of a deck written by inp_harness.py, with torch-fem on the CPU: the stiffness matrix is
 built and solved with several threads (conjugate gradients, torch-fem's "amg" multigrid preconditioner, built with
-pyamg). Run by stages/solver.py with the python that has torch and torch-fem.
+pyamg). Run by stages/solve.py with the python that has torch and torch-fem.
 
 Arguments: job.inp, output .npz, number of CPU threads.
 """
@@ -111,7 +110,7 @@ def main():
     np.savez(out, u=u, u_load=u[d["load"]], reaction=reaction, ip_stress=six.reshape(-1, 6),
              node_ids=d["ids"], node_stress=nodal_stress(six, d["conn"], ipoints, len(d["ids"])))
 
-    print(json.dumps({"solved": True}))     # the last printed line: stages/solver.py reads it
+    print(json.dumps({"solved": True}))
 
 
 if __name__ == "__main__":

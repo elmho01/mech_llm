@@ -179,6 +179,10 @@ def render(spec):
     return {"images": images, "bbox": {"lo": lo.tolist(), "hi": hi.tolist()}}
 
 
-with open(sys.argv[1]) as f:
-    _spec = json.load(f)
-print(json.dumps(fit(_spec) if _spec.get("task") == "fit" else render(_spec)))
+def main(spec):
+    return fit(spec) if spec.get("task") == "fit" else render(spec)
+
+
+if __name__ == "__main__":
+    with open(sys.argv[1]) as f:
+        print(json.dumps(main(json.load(f))))

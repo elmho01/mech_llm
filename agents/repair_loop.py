@@ -11,7 +11,7 @@ import uuid
 from core import llm
 from core import files
 from core import runlog
-from stages.tools import build
+from stages.design import build
 
 # the Builder's system prompt: the rules for the CadQuery scripts it writes (prompts/builder.md)
 SYSTEM = files.prompt("builder", "system")

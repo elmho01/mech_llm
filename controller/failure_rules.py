@@ -10,9 +10,8 @@ import pathlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from stages.pipeline import retry_prompt
 from core.schemas import StageRecord
-from stages.launch import design_hint, length_hint, setup_hint
+from stages.launch import design_hint, length_hint, retry_prompt, setup_hint
 
 if TYPE_CHECKING:
     from controller.campaign_controller import DesignState
@@ -35,10 +34,9 @@ def read_script(path):
 
 def rules_action(st: DesignState, rec: StageRecord, rules: dict) -> Action:
     """What the rules-only controller does after a failed stage. Pure: reads the design state and the failed
-    stage record, returns an Action (rerun or stop). A reason that a new design could cure (run_job's
-    geometry_fault: a missing interface, a failed face list, a failed mesh) reruns the design with the same
-    retry text run_job uses; a rejected or unreadable setup answer, or a solver failure that a new face choice
-    could cure, reruns the setup. A model error, a timeout and anything else stop (a design launch that got no
+    stage record, returns an Action (rerun or stop). A failure that a new design could cure (geometry_fault: a
+    missing interface, a failed face list, a failed mesh) reruns the design; a rejected or unreadable setup answer,
+    or an input deck or solve that new faces could cure, reruns the setup. A model error, a timeout and anything else stop (a design launch that got no
     reply has no script to retry from)."""
     if st.reruns >= rules["rerun_cap"]:
         return Action("stop", why=f"rerun cap of {rules['rerun_cap']} reached")
@@ -56,6 +54,6 @@ def rules_action(st: DesignState, rec: StageRecord, rules: dict) -> Action:
         return Action("rerun", "design", retry_prompt(script, rec.error), f"geometry fault: {rec.reason}")
     if rec.stage == "setup" and rec.reason == "invalid_choice":
         return Action("rerun", "setup", setup_hint(rec.error), "setup: invalid_choice")
-    if rec.stage == "solve" and rec.reason == "simulation" and rec.signals.get("fixable_by_setup"):
-        return Action("rerun", "setup", setup_hint(rec.error), "solve failed, a new face choice could cure it")
+    if rec.signals.get("fixable_by_setup"):
+        return Action("rerun", "setup", setup_hint(rec.error), f"{rec.stage} failed, a new face choice could cure it")
     return Action("stop", why=f"no rule for reason {rec.reason!r} at stage {rec.stage}")

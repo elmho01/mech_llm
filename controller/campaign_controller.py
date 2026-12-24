@@ -75,19 +75,20 @@ from controller.campaign_log import check_lines, narrate, parts, simple_lines, s
 from controller.controller_calls import ModelCalls
 from controller.failure_rules import Action, read_script, rules_action
 from controller.mode_rules import load_mode, mode_names
-from stages.pipeline import PREVIOUS, retry_prompt
 from core.schemas import JobSpec, ResultRecord, RunSettings, StageRecord
 from campaign import calls
 from core import files
 from core import runlog
 from core import processes
 from core import scoring
-from stages.launch import RESULT_STAGE, design_hint, finalize_result, length_hint, setup_hint
+from stages.launch import (PREVIOUS, RESULT_STAGE, design_hint, finalize_result, length_hint, retry_prompt,
+                           setup_hint)
 from core.value_table import STAGES, cpu_threads, for_mode, load_table, local_model_limit
 
 MODES = mode_names()            # the columns of settings/modes.csv
 SETUP_CHECK = checks.load("setup_check")                            # for modes with setup_prepares
 MESH_NUMBERS = ("elements_across", "node_budget", "size_floor_mm")
+MESH_SETTINGS = MESH_NUMBERS + ("fidelity", "max_nodes")            # changing one of these means another mesh
 
 
 STOP_WORDS = ("stop", "q")       # typed in the terminal: end the campaign, no model call
@@ -143,7 +144,7 @@ class DesignState:
     launch_hint: str | None = None       # what its first CAD launch was told; a retry is told it again
     node_floor: int | None = None        # a refine failed on the mesh node limit at this max_nodes: more is needed
     failed_resolve: dict | None = None   # refines that failed since the last good solve: how often, and the last one
-    remeshing: bool = False              # setup_prepares: the setup in flight only meshes solved faces again
+    remeshing: bool = False              # the setup in flight only meshes the same faces again
 
 
 def _priority(name):
@@ -308,7 +309,7 @@ class StageController(ModelCalls, CampaignController):
         return RunSettings.model_validate({**self.settings.model_dump(), **upd})
 
     def _request(self, st, stage, hint=None, priority=LaunchPriority.NORMAL, overrides=None, reuse=None):
-        """reuse (setup_prepares): a stage record whose faces this setup keeps, to mesh them again."""
+        """reuse: a stage record whose faces this setup keeps, to mesh them again."""
         settings = self._settings_for(st, stage, overrides)
         most = cpu_threads(self.table)          # a claim over the capacity would never start
         if settings.solver_threads > most:
@@ -326,12 +327,15 @@ class StageController(ModelCalls, CampaignController):
             ctx.update(choice=s.choice, setup_dir=s.setup_dir, view_path=s.view_path, setup_warnings=s.warnings,
                        try_dir=s.try_dir or ctx["try_dir"])
         elif reuse is not None:
-            ctx.update(choice=reuse.choice, try_dir=reuse.try_dir)
+            first = self._setup_of(st, reuse)
+            ctx.update(choice=reuse.choice, try_dir=reuse.try_dir, view_path=first.view_path,
+                       setup_warnings=first.warnings)
         resources = dict(self.table["claims"][stage])      # design and setup claim the GPU their local model uses
         if stage == "solve":
             resources["cpus"] = settings.solver_threads        # a solve claims the threads it runs with
-        elif reuse is not None and llm.role_settings("setup_check", settings.profile)["placement"] == "cloud":
-            resources.pop("gpus", None)                        # no local model: it only meshes and asks the cloud
+        elif reuse is not None and not (self.rules.setup_prepares and llm.role_settings(
+                "setup_check", settings.profile)["placement"] == "local"):
+            resources.pop("gpus", None)                        # it only meshes: no local model call
         return LaunchRequest.make(stage, priority, context=ctx, requester=f"controller.{self.mode}",
                                   spending_limit=dict(self.table["limits"][stage]),
                                   resources=resources)
@@ -628,10 +632,10 @@ class StageController(ModelCalls, CampaignController):
             return self._finish(st, st.last_failure)
         st.setup = rec
         self._log(st, rec, Action("next", "solve", why="setup succeeded"))
-        over = None
+        over = {"fidelity": rec.settings.fidelity, "max_nodes": rec.settings.max_nodes}    # the mesh it will solve
         if st.remeshing:                        # the solve takes the settings the re-solve was asked with
             st.remeshing = False
-            over = {"solver_threads": rec.settings.solver_threads, "timeout_s": rec.settings.timeout_s}
+            over.update(solver_threads=rec.settings.solver_threads, timeout_s=rec.settings.timeout_s)
         self._queue(st, "solve", priority=LaunchPriority.HIGH, overrides=over)
 
     def _solve_succeeded(self, st, rec):
@@ -657,7 +661,7 @@ class StageController(ModelCalls, CampaignController):
         self._log(st, rec, action)
         if self.rules.after_failure == "rules":
             st.closer = ("rules", action.why)
-        if rec.stage == "solve" and rec.choice is not None:
+        if rec.reason == "simulation" and rec.choice is not None:
             st.failed_choices.append(rec.choice)
         if action.kind != "rerun":
             return self._finish(st, st.last_failure)
@@ -670,7 +674,7 @@ class StageController(ModelCalls, CampaignController):
         if self._in_refine(st, rec):
             return self._refine_failed(st, rec)
         st.remeshing = False
-        if rec.stage == "solve" and rec.choice is not None:
+        if rec.reason == "simulation" and rec.choice is not None:
             st.failed_choices.append(rec.choice)
         if self._routine(st, rec):
             action = self.decide_action(st, rec)
@@ -681,8 +685,8 @@ class StageController(ModelCalls, CampaignController):
         return self._ask(st, rec)
 
     def _in_refine(self, st, rec):
-        """Is this stage part of a refine: its solve, or (setup_prepares) the meshing before it."""
-        return st.refining and (rec.stage == "solve" or (rec.stage == "setup" and self.rules.setup_prepares))
+        """Is this stage part of a refine: the meshing, or the solve after it."""
+        return st.refining and rec.stage in ("setup", "solve")
 
     def _refine_failed(self, st, rec):
         """A re-solve failed: the best earlier solve stands. Remember what failed, for the model."""
@@ -727,8 +731,8 @@ class StageController(ModelCalls, CampaignController):
         if rules_step and self.rules.rerun_temperature_step == "rule_reruns":
             overrides = {**self._rules_step(st, stage), **(overrides or {})}
         reuse = None
-        if (stage == "solve" and self.rules.setup_prepares and st.setup is not None
-                and any((overrides or {}).get(k) is not None for k in MESH_NUMBERS)):
+        if (stage == "solve" and st.setup is not None
+                and any((overrides or {}).get(k) is not None for k in MESH_SETTINGS)):
             stage, reuse, st.remeshing = "setup", st.setup, True        # another mesh is made in setup
         self._queue(st, stage, hint=self._retry_hint(st, stage, hint), priority=priority, overrides=overrides,
                     reuse=reuse)
@@ -1038,9 +1042,9 @@ class StageController(ModelCalls, CampaignController):
         """refine_near_limit code: the same design and faces, one level finer. Not counted against refine_cap."""
         finer = C.next_fidelity(st.best_solve.fidelity)
         why = f"close to the {' and '.join(self._near(st))} limit: solving again at {finer}"
-        self._log(st, rec, Action("next", "solve", why=why), decider="code")
-        st.refining, st.refine_fidelity = True, finer
-        self._queue(st, "solve", priority=LaunchPriority.HIGH, overrides={"fidelity": finer})
+        self._log(st, rec, Action("next", "setup", why=why), decider="code")
+        st.refining, st.remeshing, st.refine_fidelity = True, True, finer
+        self._queue(st, "setup", priority=LaunchPriority.HIGH, overrides={"fidelity": finer}, reuse=st.best_solve)
 
     def _finer_solve_failed(self, st, fidelity):
         """A solve above the best one's level did not finish: stop waiting for it."""
@@ -1402,11 +1406,11 @@ class StageController(ModelCalls, CampaignController):
         t = self.designs[a["design_id"]]
         hint = C.compose_hint(None, a.get("advice"))
         if self.rules.stop_repeats:
-            nodes = self._settings_for(t, "solve", over).max_nodes
+            nodes = self._settings_for(t, "setup", over).max_nodes
             if t.node_floor and nodes is not None and nodes <= t.node_floor:
                 return (f"a solve of this design already failed on the mesh node limit at max_nodes {t.node_floor}: "
                         "raise max_nodes above that, or do not refine it")
-            if self._repeats_launch(t, "solve", over, hint):
+            if self._repeats_launch(t, "setup", over, hint):
                 return "an identical solve was already made"
         if t.awaiting is not None:
             self._drop_call(t.awaiting)
@@ -1414,15 +1418,17 @@ class StageController(ModelCalls, CampaignController):
         if t.terminal:
             t.terminal, t.result = False, None
         t.refines += 1
-        t.refining = True
-        if self.rules.setup_prepares:           # the same faces, meshed again in setup; the solve follows
+        t.refining = t.remeshing = True         # the same faces, meshed again in setup; the solve follows
+        if self.rules.setup_prepares:
             over = self._finer_mesh(t.best_solve, over or {})
-            t.refine_fidelity, t.remeshing = None, True
-            self._queue(t, "setup", hint=hint, priority=prio, overrides=over, reuse=t.best_solve)
-            return None
-        t.refine_fidelity = self._settings_for(t, "solve", over).fidelity
-        self._queue(t, "solve", hint=hint, priority=prio, overrides=over)
+        t.refine_fidelity = None if self.rules.setup_prepares else self._settings_for(t, "setup", over).fidelity
+        self._queue(t, "setup", hint=hint, priority=prio, overrides=over, reuse=t.best_solve)
         return None
+
+    def _setup_of(self, st, rec):
+        """The setup that chose the faces of this record (a solve, or another meshing of them)."""
+        return next((r for r in reversed(st.records) if r.stage == "setup" and r.status == "success"
+                     and self._same_model(r, rec)), rec)
 
     def _finer_mesh(self, best, over):
         """The settings of a re-solve's setup. Mesh numbers the model left out are those of the last mesh; when it

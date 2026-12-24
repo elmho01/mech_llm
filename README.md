@@ -48,7 +48,7 @@ You also need the `aucam` package (AuCaM and `radical.asyncflow`) in the same en
   ~/tfem-env/bin/pip install torch torch-fem numpy
   ```
 
-  Every solve runs on the CPU with `solver_threads` threads (4; multigrid-preconditioned conjugate gradient), as a subprocess (`stages/solver.py`); it was faster than the GPU's Jacobi solve on the meshes measured, so the GPU solve is gone. `MECH_LLM_SOLVER_PYTHON` points to the solver environment's python if it is somewhere else (the old name `MECH_LLM_GPU_PYTHON` still works).
+  Every solve runs on the CPU with `solver_threads` threads (4; multigrid-preconditioned conjugate gradient), as a subprocess (`stages/solve.py`). `MECH_LLM_SOLVER_PYTHON` points to the solver environment's python if it is somewhere else.
 
 On a minimal Linux install, `import gmsh` can fail on a missing system library such as `libXft.so.2` (package `libxft2`).
 
@@ -155,7 +155,7 @@ Local tokens are tracked, never limited. `python -m core.local_cost RUN_FOLDER` 
 ```bash
 python -m ui.live_view                    # http://localhost:8765
 python -m ui.run_flowchart [RUN_FOLDER]   # redraw the flowchart of a finished run
-python -m ui.visualize RUN_FOLDER         # pictures of parts, supports and loads
+python -m stages.pictures RUN_FOLDER         # pictures of parts, supports and loads
 ```
 
 One box at the top holds the campaign: its status, the budget bars, the "New campaign" form, its console, the question it is waiting on and what you send it (answers, messages, stop). Below it are the board and the pictures. The ledger is not shown: it is in the run folder (`ledger.csv`) and printed in the terminal. It works next to the terminal: a campaign started in a terminal can be watched and answered from the page. Start `live_view.py` from the repository root, in the campaign's environment (with `ANTHROPIC_API_KEY` set), if you want to launch from it. A campaign it starts goes on if the page or `live_view.py` is closed, and waits at a question until you answer it there.
@@ -192,61 +192,31 @@ controller/                what follows each stage, and what starts next
 agents/                    the model-driven agents
   planner.py, repair_loop.py, setup_agent.py, cad_review.py, cad_check.py, evolution.py
 stages/                    design, setup and solve
-  launch.py, sim_job.py, mesh_tool.py, tools.py, solver.py, pipeline.py
-ui/                        the browser page and the pictures
-  live_view.py, live_control.py, run_flowchart.py, visualize.py
+  launch.py, design.py, prepare.py, solve.py, pictures.py
+ui/                        the browser page and the flowchart
+  live_view.py, live_control.py, run_flowchart.py
 core/                      shared by all of the above
   llm.py, processes.py, files.py, schemas.py, scoring.py, materials.py, results.py, meter.py, runlog.py,
   value_table.py, checks.py, local_cost.py
-bench/                     solve-speed and process-stop checks, run by hand
-  cpu_bench.py, flow_bridge_test.py, flow_cancel_test.py, watch_procs.sh
 harnesses/                 the subprocess scripts (CAD, faces, mesh, input deck, solver, pictures)
 prompts/                   what each model is told, one file per model
 settings/                  every number, threshold, mode rule and model choice
-experiments/               the tests for the project objectives
+experiments/               the tests of the project objectives (they need the code before the refactoring)
 Modelfile                  Ollama model definition
 runs/                      output (git-ignored)
 ```
 
 ## Using the pieces on their own
 
-Save this as `beam.py`:
-
-```python
-import cadquery as cq
-result = cq.Workplane("XY").box(100, 10, 10, centered=(False, True, True))
-```
-
-Then run:
-
-```python
-from stages.tools import build
-from stages.tools import describe_faces
-from stages.sim_job import run_simulation
-
-cad = build("beam.py", "beam.step")
-
-for face in describe_faces("beam.step")["faces"]:
-    print(face)                           # face 1 is at x=0, face 2 at x=100
-
-rec = run_simulation("beam.step", cad["volume_mm3"],
-                     support_faces=[1], load_faces=[2],
-                     load_force_n=(0, 0, -100),
-                     material="steel_generic", fidelity="medium")
-
-print(rec["status"], rec["metrics"])
-```
-
-Results go to `beam_sim/`. The other entry points:
-
 | Function | Purpose |
 |---|---|
+| `design.build(script, step)` | Run a CadQuery script and check its shape |
 | `repair_loop.run_design(brief, ...)` | A valid STEP file from a text brief, or a failed record |
-| `setup_agent.run_setup(job, step_path, cad_volume_mm3, ...)` | The model picks the faces; with `solve=True` it also simulates and repairs |
-| `pipeline.run_job(job, ...)` | One job spec to one result record: design, setup, simulate, retry |
-| `exec_campaign.run_campaign_sync(jobs, mode=...)` | One round over a list of job specs, in an AuCaM campaign of its own |
+| `setup_agent.run_setup(job, step_path, workdir)` | The model picks the support and load faces |
+| `prepare.prepare_deck(job, step_path, volume, faces, choice, folder, **MESH_LEVELS["coarse"])` | Mesh the part and write the input deck |
+| `solve.solve_deck(setup_dir, workdir, threads=4)` | Solve a prepared deck; also saved as `sim_record.json` |
 
-`run_simulation()` returns a record (also saved as `sim_record.json`) with `status`, `stage`, `error`, `inputs`, `faces`, `mesh`, `inp`, `solver_status`, `metrics`, `warnings` and `cost`. Bad inputs and stage failures come back as a `failed` record with a readable `error`, not as an exception.
+A failure comes back as a record with `status` "failed" and a readable `error`, not as an exception.
 
 **Materials** (`settings/materials.csv`; add a row to add one). These are typical handbook values; confirm them for your stock before relying on stress results.
 

@@ -117,8 +117,7 @@ class LLMStartPolicy(FIFOSchedulingPolicy):
         """The model call, on a worker thread. It runs as an AuCaM workflow (calls.py)."""
         with calls.through(self.c.broker, abandoned=lambda: self.c.ended, row=(self.c.round_no, "controller", "", 0)):
             return llm.complete(
-                "controller", [{"role": "system", "content": P.SCHEDULE_PROMPT_PREPARED
-                                if self.c.rules.setup_prepares else P.SCHEDULE_PROMPT},
+                "controller", [{"role": "system", "content": P.SCHEDULE_PROMPT},
                                {"role": "user", "content": C.snapshot_text("schedule", snap)}],
                 profile=self.c.settings.profile, schema=C.ScheduleIn, timeout_s=self.c.cfg["decide_timeout_s"])
 

@@ -12,7 +12,6 @@ One command runs a whole campaign: `python run_campaign.py "request"`. This page
 | `stages/` | Design, setup and solve |
 | `ui/` | The browser page and the pictures |
 | `core/` | Shared by all of the above |
-| `bench/` | Solve-speed and process-stop checks, run by hand |
 | `harnesses/`, `prompts/`, `settings/` | Subprocess scripts, model prompts, numbers and rules |
 
 File names below are unique, so the folder is left out.
@@ -41,10 +40,10 @@ campaign_controller.py AuCaM polls it; it launches every design, reads each stag
       │                   controller_llm.py what it reads and may do)
       │
 launch.py              what one stage does, as a plain function:
-                         design  repair_loop.py  Builder writes CadQuery, tools.py gates the shape
-                         setup   setup_agent.py  picks the support and load faces, code checks the pick
-                         solve   sim_job.py      mesh_tool.py, tools.py, solver.py (CPU, torch-fem), results.py
-                       each stage writes one record (stage_schemas.py); the last one gives the result (schemas.py)
+                         design  repair_loop.py  Builder writes CadQuery, design.py checks the shape
+                         setup   setup_agent.py  picks the faces; prepare.py meshes and writes the input deck
+                         solve   solve.py        the solver (CPU, torch-fem) and the metrics (core/results.py)
+                       each stage writes one record (a StageRecord, core/schemas.py); the last one gives the result (schemas.py)
 ```
 
 The output of a run is in `runs/campaigns/<timestamp>/` (see README, "What a run writes").

@@ -44,7 +44,7 @@ from core import checks
 from core import llm
 from core import meter
 from core import files
-from stages.tools import build
+from stages.design import build
 from core.processes import run_harness
 from core.schemas import JobSpec
 

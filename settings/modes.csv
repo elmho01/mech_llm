@@ -15,7 +15,7 @@ prompt,standard,standard,standard,free,standard | free. Which controller system 
 caps,true,true,true,false,"true/false. Rerun, refine and fix caps, and the GPU-slot rule for variants"
 stop_repeats,true,true,true,false,true/false. Stop a repeated script or face choice; refuse an identical launch
 rerun_from_solve,false,false,true,true,true/false. A rerun may start from the solve
-setup_prepares,false,false,false,true,"true/false. Setup also checks the faces with a cloud model, meshes and writes the input deck (the model picks the mesh); solve only solves. A re-solve is another mesh in setup. No fidelity levels"
+setup_prepares,false,false,false,true,"true/false. A cloud model also checks the faces, and picks and judges the mesh. No fidelity levels"
 model_sets_solver_threads,never,never,never,never,never | after_operator_message | always
 cad_review,off,table,llm,llm,table | llm | off. Who sets cad_review_rounds; off: no picture review and no rebuild
 round_end,none,budget_share,llm,llm,"what ends a round: llm, budget_share (; between them); none = one campaign"

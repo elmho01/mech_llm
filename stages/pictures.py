@@ -5,10 +5,10 @@ From code:
   render_record("runs/.../sim_record.json")        # or a setup_record.json, or a design record.json
 
 From the command line, on any STEP file, record file or folder:
-  python -m ui.visualize                              every record under runs/
-  python -m ui.visualize PATH [PATH ...]              folders are searched at any depth
-  python -m ui.visualize part.step --support 1 --load 2 --force 0 0 -100
-  python -m ui.visualize part.step                    plain picture with face numbers
+  python -m stages.pictures                              every record under runs/
+  python -m stages.pictures PATH [PATH ...]              folders are searched at any depth
+  python -m stages.pictures part.step --support 1 --load 2 --force 0 0 -100
+  python -m stages.pictures part.step                    plain picture with face numbers
   options: --out DIR (collect pictures in one place), --redo, --watch
 
 Without --out, a picture goes next to its record. A folder also gets views.html listing

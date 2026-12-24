@@ -60,7 +60,6 @@ ABOUT_DESIGN = re.compile(rf"^(\S+): {WORDS} ")
 ANSWERED = re.compile(r"^LLM: (?:answered )?call (\d+) ")
 COST = re.compile(r"^LLM: answered call .*\$([\d.]+)\)")
 OVER = re.compile(r"^AuCaM: (?:campaign|round) over \(([^;)]*).*?(?:cloud \$([\d.]+))?\)?$")
-SOLVING = re.compile(r"^AuCaM: (\S+) simulation solving on the (GPU|CPU)")
 
 
 # ---------------- reading the run folder ----------------
@@ -104,12 +103,8 @@ def read_events(run_dir):
             did, stage = q.group(1), STAGE_OF[q.group(2)]
             s["waiting"].pop(did, None)
             s["deciding"] = {k: v for k, v in s["deciding"].items() if v != did}
-            s["running"][did] = {"stage": stage, "launch_no": int(q.group(3) or 1), "at": at, "fidelity": q.group(4),
-                                 "cpu": False}
+            s["running"][did] = {"stage": stage, "launch_no": int(q.group(3) or 1), "at": at, "fidelity": q.group(4)}
             s["started"][(did, stage, int(q.group(3) or 1))] = at
-        elif q := SOLVING.match(line):
-            if q.group(1) in s["running"]:
-                s["running"][q.group(1)]["cpu"] = q.group(2) == "CPU"
         elif q := MOVED.match(line):
             s["waiting"][q.group(1) or q.group(2)] = STAGE_OF[q.group(3)]
         elif q := REFINE.match(line):
@@ -528,7 +523,7 @@ def build_state(run_dir, painter=None):
             if run["fidelity"] and run["stage"] == "solve":
                 title += f" ({run['fidelity']})"
             epoch = ev["mtime"] - ev["last"] + run["at"] if ev["mtime"] else None
-            sub, res = f"running, {max(0.0, clock - run['at']):.0f} s", "CPU" if run["cpu"] else "GPU"
+            sub, res = f"running, {max(0.0, clock - run['at']):.0f} s", "CPU" if run["stage"] == "solve" else "GPU"
             if run["stage"] == "design" and partial:      # the design is built: what runs now is a review or a redesign
                 title = partial.get("now") or title
                 sub = f"running, {max(0.0, now - (partial.get('now_at') or now)):.0f} s"

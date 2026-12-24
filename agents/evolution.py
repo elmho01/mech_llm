@@ -148,8 +148,7 @@ def seed_hint(start, criteria, change):
     report = limit_report(start, criteria)
     if report is not None:
         mesh = start.result.mesh or {}
-        sized = f"{mesh['n_nodes']:,}-node" if "elements_across" in mesh else "coarse"   # setup_prepares: no levels
-        report["fidelity"] = report.get("fidelity") or sized
+        report["fidelity"] = mesh.get("fidelity") or f"{mesh.get('n_nodes', 0):,}-node"     # llm mode: no levels
         if report["feasible"]:
             base = "\n".join([P.SEED_PASSING_INTRO, "```python", script, "```", *C.limit_lines(report),
                               P.SEED_PASSING_TASK])

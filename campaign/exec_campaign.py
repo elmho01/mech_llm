@@ -59,7 +59,6 @@ from campaign import calls
 from campaign.flow_bridge import FlowBridge
 from core import processes
 from core import runlog
-from stages import sim_job
 from controller.campaign_controller import MODES, StageController
 from controller.campaign_log import stage_word
 from core.meter import Meter
@@ -133,7 +132,8 @@ def _extra_stage_args(stage, ctx):
     if stage == "design":
         return (), {}
     if stage == "setup":
-        return (ctx["try_dir"],), ({"choice": ctx["choice"]} if ctx.get("choice") else {})
+        again = ("choice", "view_path", "setup_warnings")       # only when the same faces are meshed again
+        return (ctx["try_dir"],), ({k: ctx[k] for k in again} if ctx.get("choice") else {})
     return (ctx["try_dir"], ctx["choice"]), {"setup_dir": ctx["setup_dir"], "view_path": ctx["view_path"],
                                               "setup_warnings": ctx["setup_warnings"]}
 
@@ -207,7 +207,6 @@ async def _run_stage(stage, reporter, ctx, flow):
     # the threads this launch claimed: its subprocesses are told to use no more (processes.py)
     processes.THREADS.set(settings.solver_threads if stage == "solve" else run["claims"][stage].get("cpus", 1))
     run["event"](_start_text(stage, ctx, settings))
-    sim_job.ON_DEVICE.set(lambda text: run["event"](f"AuCaM: {design_id} {stage_word(stage)} solving {text}"))
 
     call = functools.partial(
         STAGE_FUNCTIONS[stage], job, settings, ctx["workdir"], *args, **kwargs, hint=ctx.get("hint"),
