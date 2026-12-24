@@ -1,7 +1,8 @@
 """The logs of a campaign: what CampaignLog writes, and the plain-language lines it writes them in.
 
     log = CampaignLog(workdir, mode)
-    log.event("queued D1 ...")       a short status line: events.txt, and the screen
+    log.event("D1  CAD started")     a short status line: events.txt, and the screen
+    log.quiet("...")                 a line for the live view only: events.txt
     log.say("...")                   a detailed line: decisions.txt
     log.both("...")                  both
     log.action(st, rec, action)      a decision of the rules or the code on a design
@@ -14,6 +15,7 @@ together with the regular expressions there.
 import json
 import time
 
+from core import scoring
 
 
 def _what_happened(row):
@@ -64,10 +66,10 @@ def narrate(row):
             parts = [f"{stage} {k} {v}" for stage, s in d.items() for k, v in s.items()]
             lines.append("Start of campaign: the LLM picked its first-launch settings: " + "; ".join(parts) + ".")
         elif decider == "llm":
-            lines.append("Start of campaign: the LLM kept the table's default settings.")
+            lines.append("Start of campaign: the LLM kept the default settings.")
         else:
             lines.append(f"Start of campaign: the LLM could not be used ({decider.replace('fallback: ', '')}), "
-                         "so the table's default settings are used.")
+                         "so the default settings are used.")
         return lines
     seen = _what_happened(row)
     if row.get("after") is None:
@@ -109,25 +111,39 @@ def narrate(row):
     return lines
 
 
-STAGE_WORDS = {"design": "CAD creation", "setup": "face selection", "solve": "simulation"}
+STAGE_WORDS = {"design": "CAD", "setup": "face selection", "solve": "simulation"}
 
 
 def stage_word(stage):
     return STAGE_WORDS.get(stage, str(stage))
 
 
-def _seen(row):
-    """What just ended, with its reason: 'CAD creation failed (gate) - no valid solid', 'simulation succeeded'."""
-    a = row.get("after")
-    if not a:
-        return ""
-    w = stage_word(a["stage"])
-    if a["status"] == "failed":
-        err = [ln.strip() for ln in str((row.get("snapshot") or {}).get("error") or "").splitlines() if ln.strip()]
-        return f"{w} failed ({a['reason']})" + (f" - {err[0][:120]}" if err else "")
-    if a["status"] == "cancelled":
-        return f"{w} was cancelled"
-    return f"{w} succeeded"
+METRIC_WORDS = {"displacement": "deflection", "mass": "mass", "safety_factor": "safety factor"}
+
+
+def _short_error(rec):
+    """Why a stage failed, in one line: 'over mass: The design weighs 153 g ...'."""
+    if rec.reason == "builder_length":
+        return "the reply ran out of room"
+    lines = [x.strip() for x in str(rec.error or "").splitlines() if x.strip()]
+    text = "" if not lines else lines[-1] if lines[0].startswith("Traceback") else lines[0]     # a traceback ends with it
+    if text and str(rec.reason).startswith("gate: "):       # the reason is the same words, cut short
+        return text[:160]
+    return parts(str(rec.reason or "failed").replace("_", " "), text[:160])
+
+
+def finished_line(rec, limits):
+    """'D1  CAD done (37 s)', 'D1  simulation done (6 s): 117.2 g, 0.387 mm, SF 2.21, passes'."""
+    head = f"{rec.design_id}  {stage_word(rec.stage)}"
+    took = f"({sum(rec.seconds.values()):.0f} s)"
+    if rec.status == "failed":
+        return f"{head} failed {took}: {_short_error(rec)}"
+    if rec.stage != "solve":
+        return f"{head} done {took}"
+    m = (rec.result or {}).get("metrics") or {}
+    missed = [METRIC_WORDS[c["metric"]] for c in scoring.check(m, limits)["limits"] if not c["ok"]]
+    return (f"{head} done {took}: {m['mass_g']:.1f} g, {m['max_disp_mm']:.3f} mm, SF {m['safety_factor']:.2f}, "
+            + ("misses " + ", ".join(missed) if missed else "passes"))
 
 
 def parts(head, *rest):
@@ -136,60 +152,44 @@ def parts(head, *rest):
     return head + (": " + "; ".join(rest) if rest else "")
 
 
-def _rule_line(did, act, seen, who=""):
-    """One plain line for a next / rerun / stop / done action. who: a prefix such as 'LLM'."""
-    kind, stage, why = act.get("kind"), act.get("stage"), act.get("why") or ""
-    pre = f"{who}: " if who else ""
-    if kind == "next":
-        return parts(f"moved {did} to {stage_word(stage)}", seen)
+def _rule_lines(did, act, who):
+    """The line of a rerun or stop. Going on to the next stage and keeping a result need none: finished_line and the
+    next start say it."""
+    kind, why = act.get("kind"), act.get("why") or ""
     if kind == "rerun":
-        return parts(f"sent {did} back to {stage_word(stage)}", seen, pre + why)
+        return [parts(f"{did}  redo {stage_word(act.get('stage'))} ({who})", why)]
     if kind == "stop":
-        return parts(f"stopped {did}", seen, pre + why)
-    if kind == "done":
-        return parts(f"finished {did}", pre + why)
-    return parts(f"{did}: {kind}", seen, pre + why)
+        return [parts(f"{did}  stopped ({who})", why)]
+    return []
 
 
 def simple_lines(row):
-    """The shortest useful lines for one decision row: 'started D1 on CAD creation', 'moved D1 to simulation',
-    'sent D1 back to CAD creation', 'stopped D1', 'finished D1', each with the reason. Works for every mode.
-    A new variant's start line is written where the variant is created, and an idle decision that does
-    nothing writes no line."""
+    """The shortest useful lines for one decision row: 'D1  redo CAD (LLM): why', 'D1  stopped (rules): why'. A
+    decision that changes nothing writes no line, and a new design's line is written where it is queued."""
     did, act = row.get("design_id"), row.get("action") or {}
-    decider, seen = str(row.get("decider") or ""), _seen(row)
-    if row.get("controller") and row["controller"].get("kind") == "start":
-        return narrate(row)
-    if "applied" not in row:                       # a rules or static row
-        return [_rule_line(did, act, seen, "rules" if decider == "rules" else "")]
+    decider, call = str(row.get("decider") or ""), row.get("controller") or {}
     applied = row.get("applied") or []
+    if call.get("kind") == "start":
+        return narrate(row) if applied or decider != "llm" else []
+    if "applied" not in row:                       # the rules or the code
+        return _rule_lines(did, act, "rules" if decider == "rules" else "code")
     if decider.startswith("fallback"):
         reason = decider[len("fallback: "):].replace(" -> rules", "")
-        who = f"LLM unavailable ({reason}), rules" if "-> rules" in decider else f"LLM unavailable ({reason})"
-        return [_rule_line(did, act, seen, who)] if did else []
+        lines = [f"no usable answer from the LLM ({reason})"]
+        return lines + (_rule_lines(did, act, "rules" if "-> rules" in decider else "code") if did else [])
     lines = []
     for x in applied:
-        k, xid, why = x.get("action"), x.get("design_id") or did, x.get("why") or ""
-        pre = "LLM: " + why if why else "LLM"
-        over = x.get("settings") or {}
-        extra = (" (" + ", ".join(f"{a} {b}" for a, b in over.items()) + ")") if over else ""
-        if k == "keep":
-            lines.append(parts(f"finished {xid}", pre))
-        elif k == "rerun":
-            lines.append(parts(f"sent {xid} back to {stage_word(x.get('from_stage'))}{extra}", seen, pre))
-        elif k == "refine":
-            lines.append(parts(f"re-running {xid} on simulation{extra}", pre))
-        elif k == "cancel":
-            lines.append(parts(f"dropped {xid}", pre))
-        elif k == "end_round":
-            lines.append(parts("ending the round", pre))
-    if not applied and (row.get("controller") or {}).get("kind") == "round":
-        why = (row.get("proposed") or {}).get("why")
-        lines.append(parts("the round goes on", "LLM: " + why if why else "LLM"))
-    if did and _closed_by_code(row):
-        lines.append(_rule_line(did, act, seen, "code"))
-    elif not applied and did and row.get("after"):
-        lines.append(_rule_line(did, act, seen, "LLM"))
+        kind, xid, why = x.get("action"), x.get("design_id") or did, x.get("why") or ""
+        over = "".join(f", {k} {v}" for k, v in (x.get("settings") or {}).items())
+        head = {"keep": f"{xid}  kept (LLM)", "cancel": f"{xid}  discarded (LLM)",
+                "rerun": f"{xid}  redo {stage_word(x.get('from_stage'))} (LLM{over})",
+                "refine": f"{xid}  solving again (LLM{over})", "end_round": "the LLM ends the round"}.get(kind)
+        if head:
+            lines.append(parts(head, why))
+    if not applied and call.get("kind") == "round":
+        lines.append(parts("the LLM lets the round go on", (row.get("proposed") or {}).get("why")))
+    if did and row.get("after") and (_closed_by_code(row) or not applied):
+        lines += _rule_lines(did, act, "code")
     return lines
 
 
@@ -277,6 +277,10 @@ class CampaignLog:
             if self.echo:
                 print(text, end="", flush=True)
 
+    def quiet(self, line):
+        """A line only the live view needs."""
+        self._append("events.txt", self._stamp() + line + "\n")
+
     def say(self, lines):
         """Detailed lines: decisions.txt. A line that starts with four spaces goes under the one above."""
         stamp, text = self._stamp(), ""
@@ -310,10 +314,10 @@ class CampaignLog:
         """What the cloud model decided (st, rec and call can each be None)."""
         if call is not None:                      # what the model did, before the decision it led to
             if reply is not None:
-                self.event(f"LLM: answered call {call['id']} in {reply.seconds:.1f}s "
+                self.quiet(f"LLM: answered call {call['id']} in {reply.seconds:.1f}s "
                            f"({reply.input_tokens} tokens in, {reply.output_tokens} out, ${reply.usd:.4f})")
             else:
-                self.event(f"LLM: call {call['id']} gave no usable answer ({err})")
+                self.quiet(f"LLM: call {call['id']} gave no usable answer ({err})")
         self._decision({
             "design_id": st.job.design_id if st is not None else None,
             "after": _after(rec) if rec is not None else None,

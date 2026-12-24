@@ -101,7 +101,6 @@ Ranges:
 - elements_across: {elements_low} to {elements_high}, elements across the shortest edge
 - node_budget: {nodes_low} to {nodes_high}, about how many nodes the whole part may have
 - size_floor_mm: {floor_low} to {floor_high}, smallest element size
-- stress_radius_mm: {radius_low} to {radius_high}, stress closer than this to a support is ignored
 
 How they interact:
 - Element size is the largest of: shortest edge / elements_across, the size floor,
@@ -109,18 +108,18 @@ How they interact:
 - If the budget is setting the size, raising elements_across changes nothing.
 
 Useful to know:
-- A finer mesh can change the verdict when deflection or safety factor is within 10% of its limit.
+- A finer mesh can change the verdict when deflection or safety factor is within 20% of its limit.
 - Larger meshes take longer and can pass the time limit.
-- Stress right at a held face grows without limit as the mesh gets finer.
+- Stress right at a held face grows without limit as the mesh gets finer. Code leaves it out of the safety factor.
 
 The actions:
-- accept: the faces are right. Give all four numbers.
+- accept: the faces are right. Give all three numbers.
 - repick: the faces are wrong and the part has the right ones. Say in why which and why.
 - redesign: the part itself lacks a required interface.
 
 Reply with only one JSON object:
 {"action": "accept" or "repick" or "redesign", "elements_across": number, "node_budget": integer,
- "size_floor_mm": number, "stress_radius_mm": number, "why": "one or two sentences"}
+ "size_floor_mm": number, "why": "one or two sentences"}
 
 === face_check_picture ===
 The picture shows the part with the chosen faces. Blue faces are held, red faces carry the load, purple faces are both. With a load position, a flat red face is drawn whole but carries the force only near that position.

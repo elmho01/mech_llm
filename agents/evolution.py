@@ -16,7 +16,7 @@ from controller import controller_prompts as P
 from core import loading
 from core import llm
 from core import scoring
-from core.schemas import JobSpec, PlanItem, ResultRecord
+from core.schemas import JobSpec, PlanItem, ResultRecord, changed_intent
 
 LIMIT_CHARS = {"diagnosis": 600, "feedback": 1500, "change": 400}      # characters; also written into the prompt
 SYSTEM = loading.fill(loading.prompt("evolution", "system"), diagnosis_max=LIMIT_CHARS["diagnosis"],
@@ -130,10 +130,10 @@ def pick_start(wanted, outcomes, criteria):
     return min(able, key=distance)
 
 
-def seed_job(start, criteria, round_no, seed):
-    """A job that carries the earlier design's instructions."""
+def seed_job(start, criteria, round_no, seed, change):
+    """A job that carries the earlier design's instructions, with the change to it in its one-line idea."""
     old = start.job
-    item = PlanItem(intent=old.intent, prompt=old.prompt, setup_prompt=old.setup_prompt,
+    item = PlanItem(intent=changed_intent(old.intent, change), prompt=old.prompt, setup_prompt=old.setup_prompt,
                     param_ranges=old.param_ranges, parent_ids=[start.design_id])
     return JobSpec.from_plan(criteria.brief, item, round=round_no, seed=seed,
                              support_dofs=list(criteria.support_dofs.value))

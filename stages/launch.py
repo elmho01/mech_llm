@@ -282,7 +282,8 @@ def _make_design(launch):
     job, settings = launch.job, launch.settings
     folder = launch.dir / f"try{len(try_dirs(launch.dir)) + 1}"
     seed = job.seed if settings.seed is None else settings.seed
-    builder = dict(temperature=settings.design_temperature, profile=settings.profile, timeout_s=settings.timeout_s)
+    builder = dict(temperature=settings.design_temperature, profile=settings.profile, timeout_s=settings.timeout_s,
+                   think=settings.think)
     rec = run_design(job.builder_prompt(), workdir=folder, design_id=job.design_id, parent_context=launch.hint,
                      max_attempts=settings.design_attempts, seed=seed, **builder)
     review = None
@@ -347,7 +348,7 @@ def setup_stage(job: JobSpec, settings: RunSettings, workdir, try_dir, *, choice
         setup_dir = fresh(tdir / "setup")
         volume = design_rec["result"]["volume_mm3"]
         if settings.model_checks_setup:
-            out = run_checked_setup(job, step, volume, setup_dir, radius_file=tdir / "radius.json", choice=choice,
+            out = run_checked_setup(job, step, volume, setup_dir, choice=choice,
                                     mesh_numbers={k: getattr(settings, k) for k in MESH_NUMBERS},
                                     max_nodes=settings.max_nodes, **_agent_options(launch))
         else:

@@ -22,11 +22,11 @@ from campaign.aucam_run import CLAIMS, CPUS, GPU_SLOTS, LIMITS, PARALLEL, STAGES
 from controller import controller_llm as C
 from controller import controller_prompts as P
 from controller.base import Action, DesignState, StageController, read_script
-from controller.campaign_log import parts
 from controller.controller_calls import ModelCalls
 from controller.rules_mode import rules_action
 from core import llm
 from core import scoring
+from core.schemas import changed_intent
 from stages.launch import design_hint, length_hint, retry_prompt, setup_hint
 
 # what the model may set per launch: [lowest, highest]
@@ -621,7 +621,7 @@ class LLMMode(ModelCalls, StageController):
         (_, finest), (smallest, _) = MESH_RANGES["elements_across"], MESH_RANGES["size_floor_mm"]
         low, high = MESH_RANGES["node_budget"]
         budget = int(min(max(2 * best.mesh.get("n_nodes", low), low), high))
-        self.log.event(f"{best.design_id}: the re-solve named no mesh numbers: code asks for up to {budget:,} nodes")
+        self.log.say(f"{best.design_id}: the re-solve named no mesh numbers: code asks for up to {budget:,} nodes")
         return {**over, "elements_across": finest, "size_floor_mm": smallest, "node_budget": budget}
 
     def _rerun_hint(self, st, rec, stage):
@@ -665,16 +665,16 @@ class LLMMode(ModelCalls, StageController):
         self.variant_n += 1                       # counts every variant, for its seed; the id has its own number
         source = None if update else base.design_id           # whose instructions the new design carries
         new_id = C.variant_id(set(self.designs), self.template.design_id, source)
-        job = base.model_copy(update={**(update or {}), "design_id": new_id,
+        update = update or {"intent": changed_intent(base.intent, a.get("advice"))}
+        job = base.model_copy(update={**update, "design_id": new_id,
                                       "seed": (base.seed or 0) + 7919 * self.variant_n,
                                       "parent_ids": [parent_id] if parent_id else []})
         nd = DesignState(job=job, parent=parent_id, launch_hint=hint)
         self.designs[new_id] = nd
         self._queue(nd, "design", hint=hint, priority=prio, overrides=over)
-        what = ("a fix of " + parent_id if parent_id else
+        what = ("fix of " + parent_id if parent_id else
                 "another try of " + source if source and a.get("parent_id") else "new variant")
-        self.log.event(parts(f"queued {new_id} for CAD creation ({what})",
-                           ("LLM: " + a["why"]) if a.get("why") else ""))
+        self.log.event(f"{new_id}  queued ({what}): {job.intent}")
         return None
 
     # ---- fresh variants written by the planner ----
@@ -705,7 +705,6 @@ class LLMMode(ModelCalls, StageController):
                 "history": self._history()}
         call["future"] = self.pool.submit(self._plan_worker, call)
         self.calls.append(call)
-        self.log.event(parts("LLM: asked the planner for a new design", a.get("advice") or ""))
         return None
 
     def _plan_worker(self, call):
@@ -719,15 +718,15 @@ class LLMMode(ModelCalls, StageController):
             return
         if item is None:
             self.plan_failures += 1
-            self.log.both(f"no variant added: the planner gave no design ({err})")
+            self.log.both(f"no new design: the planner gave none ({err})")
             return
         self.plan_failures = 0
         if not self.costs.has_room():
-            self.log.both("no variant added: the compute budget cannot afford another launch")
+            self.log.both("no new design: the budget has no room for it")
             return
         update = {"intent": item.intent, "prompt": item.prompt, "setup_prompt": item.setup_prompt,
                   "param_ranges": item.param_ranges}
-        self.log.both(f"the planner's new design: {item.intent}")
+        self.log.say(f"the planner's new design: {item.intent}")
         self._add_variant(call["action"], self.template, call["priority"], call["over"], None, None, update)
 
     def _discard(self, st, why):
@@ -905,5 +904,5 @@ class LLMStartPolicy(FIFOSchedulingPolicy):
         with open(self.c.workdir / "schedule.jsonl", "a") as f:
             f.write(json.dumps({"ts": round(time.time(), 3), "start": start, "why": why, "error": error,
                                 "snapshot": snap}, default=str) + "\n")
-        what = "start " + ", ".join(start) if start else "wait"
-        self.c.log.event(f"LLM: {what} ({why})" if error is None else f"no scheduling answer ({error}): {what}")
+        if error is not None:
+            self.c.log.event(f"no scheduling answer from the LLM ({error})")

@@ -155,7 +155,7 @@ class Ledger:
             row["status"] = row["status"] or "ok"
             row["wall_s"] += result.wall_time_s or 0.0
 
-    def book(self, key, used, wall_s):
+    def book(self, key, used):
         """Add what the model calls between rounds used (meter.py) to the row `key`."""
         with self._lock:
             row = self._rows.setdefault(tuple(key), _blank(tuple(key)))
@@ -166,7 +166,7 @@ class Ledger:
             if used["local_tokens"]:
                 row["local_in_tokens"] += used["input_tokens"]
                 row["local_out_tokens"] += used["output_tokens"]
-            row["wall_s"] += wall_s
+            row["wall_s"] += used["call_s"]
             row["status"] = row["status"] or "ok"
             self._save()
 
@@ -219,12 +219,12 @@ def spending(rows):
 
 def table(rows):
     """The rows as text for the terminal, with a total."""
-    lines = [f"{'rnd':>3s} {'stage':10s} {'design':10s} {'try':>3s} {'status':10s} {'wall_s':>7s} {'cpu_s':>7s} "
+    lines = [f"{'rnd':>3s} {'stage':10s} {'design':12s} {'try':>3s} {'status':10s} {'wall_s':>7s} {'cpu_s':>7s} "
              f"{'gpu_s':>7s} {'calls':>5s} {'local_tok':>9s} {'cloud_tok':>9s} {'usd':>9s}"]
     everything = {**_blank(("", "TOTAL", "", 0)), **total(rows)}
     for r in list(rows) + [everything]:
         lines.append(
-            f"{str(r['round']):>3s} {r['stage'][:10]:10s} {r['design_id'][:10]:10s} {str(r['launch_no'] or ''):>3s} "
+            f"{str(r['round']):>3s} {r['stage'][:10]:10s} {r['design_id'][:12]:12s} {str(r['launch_no'] or ''):>3s} "
             f"{r['status'][:10]:10s} {r['wall_s']:7.1f} {r['cpu_hours'] * 3600:7.1f} {r['gpu_hours'] * 3600:7.1f} "
             f"{r['model_calls']:5d} {r['local_in_tokens'] + r['local_out_tokens']:9d} {r['cloud_tokens']:9d} "
             f"{r['usd']:9.5f}")

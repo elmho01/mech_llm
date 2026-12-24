@@ -43,11 +43,12 @@ PARALLEL = {"design": 2, "setup": 2, "solve": 4}      # launches of a stage at o
 CLAIMS = {"design": {"cpus": 1, "gpus": 1},
           "setup": {"cpus": 1, "gpus": 1},
           "solve": {"cpus": 4}}                       # a solve claims its solver_threads
-# AuCaM cancels a launch that spends more. 0.10 gpu_hours is 360 s of a design. Keep the solve limit above timeout_s
-# times solver_threads (300 s x 4 = 0.33 cpu_hours), or AuCaM cancels a solve before its own timeout
+# AuCaM cancels a launch that spends more. 0.10 gpu_hours is 360 s of a design. A solve has no real limit here: its own
+# timeout_s ends it, and AuCaM sets a launch's whole limit aside when it starts, so a large one would keep solves from
+# starting. AuCaM wants some limit, so it gets a dollar one: a solve makes no paid calls
 LIMITS = {"design": {"cpu_hours": 0.10, "gpu_hours": 0.10},
           "setup": {"cpu_hours": 0.15, "gpu_hours": 0.15},
-          "solve": {"cpu_hours": 0.35}}
+          "solve": {"usd": 0.001}}
 STAGES = tuple(CLAIMS)
 
 LLM_MAX_RUNNING = 16      # in place of PARALLEL when the model starts the launches: only a guard
@@ -135,14 +136,10 @@ def _stage_call(controller, stage, ctx, job, settings):
 def _start_text(stage, ctx, settings):
     """The event line for a launch that really begins now (AuCaM starts it when what it claims is free)."""
     n, waited = ctx["launch_no"], time.time() - ctx["requested_at"]
-    detail = ""
-    if stage == "solve":
-        level = "" if settings.model_checks_setup else f"{settings.fidelity} fidelity, "
-        detail = f" ({level}{settings.solver_threads} solver thread(s))"
-    elif stage == "setup" and ctx.get("choice"):
-        detail = " (same faces, another mesh)"
-    return (f"AuCaM: started {ctx['design_id']} on {stage_word(stage)}" + (f" (try {n})" if n > 1 else "") + detail
-            + (f", after {waited:.0f}s in the queue" if waited >= 1 else ""))
+    return (f"{ctx['design_id']}  {stage_word(stage)} started" + (f" (try {n})" if n > 1 else "")
+            + (", fine mesh" if stage != "design" and settings.fidelity == "fine" else "")
+            + (", same faces" if stage == "setup" and ctx.get("choice") else "")
+            + (f", waited {waited:.0f} s" if waited >= 10 else ""))
 
 
 async def _watch(task, report, each=None):
@@ -186,7 +183,6 @@ async def _run_stage(stage, reporter, ctx, flow):
         await _watch(done, report)
         rec = done.result()
     except asyncio.CancelledError:      # AuCaM cancelled this launch
-        controller.log.event(f"AuCaM: cancelled {design_id} {stage_word(stage)}")
         broker.refuse(key, "AuCaM cancelled it")
         switch.stop_now("AuCaM cancelled it")
         raise
@@ -312,12 +308,11 @@ class AucamSession:
     @contextlib.contextmanager
     def model_calls(self, stage, round_no):
         """Model calls on this thread inside the block run outside AuCaM and are booked on the row (round, stage)."""
-        started = time.time()
         with meter.counting() as used, runlog.about(round=round_no, stage=stage):
             try:
                 yield
             finally:
-                self.book.book((round_no, stage, "", 0), used, time.time() - started)
+                self.book.book((round_no, stage, "", 0), used)
 
     def spent(self):
         """What the session has been charged so far, in the dimensions of a spending limit."""
@@ -358,9 +353,9 @@ class AucamSession:
             why = "compute_exhausted"
         rows = [r for r in self.book.rows(round=controller.round_no) if r["stage"] not in ("plan", "evolution")]
         spent = books.spending(rows)
-        shown = {k: round(spent.get(k, 0), 4) for k in controller.costs.limits or ("cpu_hours", "gpu_hours", "usd")}
         word = "round" if controller.round is not None else "campaign"
-        controller.log.event(f"AuCaM: {word} over ({why}; spent {shown})")
+        controller.log.event(f"{word} over ({why}): ${spent['usd']:.4f}, {spent['cpu_hours']:.2f} CPU h, "
+                             f"{spent['gpu_hours']:.2f} GPU h")
         return RoundRun(results={d: s.result for d, s in controller.designs.items()},
                         dispositions={d: s.disposition for d, s in controller.designs.items()},
                         controller=controller, end_reason=why)

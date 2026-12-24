@@ -27,21 +27,24 @@ NEAR = 0.30                       # a near miss: the summed miss, as a fraction 
 CONSOLE_BYTES = 40_000            # how much of the end of console.txt the page shows
 BUDGET_KEYS = ("usd", "cpu_hours", "gpu_hours", "cloud_tokens", "local_tokens")
 
-STAGE_OF = {"CAD creation": "design", "face selection": "setup", "simulation": "solve"}
+STAGE_OF = {"CAD": "design", "face selection": "setup", "simulation": "solve"}
 NAMES = {"design": "Design attempt", "setup": "Face selection", "solve": "Simulation"}
-WORDS = "(CAD creation|face selection|simulation)"
+NEXT = {"design": "setup", "setup": "solve"}
+WORDS = "(CAD|face selection|simulation)"
 
+# the lines of events.txt, written by campaign_log.py, base.py, llm_mode.py and aucam_run.py
 LINE = re.compile(r"^\[\s*([\d.]+)s\] (.*)$")
-QUEUED = re.compile(r"^queued (\S+) for CAD creation(?: \(([^)]*)\))?")
-STARTED = re.compile(rf"^AuCaM: started (\S+) on {WORDS}(?: \(try (\d+)\))?(?: \((coarse|medium|fine) fidelity)?")
-MOVED = re.compile(rf"^(?:moved (\S+) to|sent (\S+) back to) {WORDS}")
-REFINE = re.compile(r"^re-running (\S+) on simulation")
-CLOSED = re.compile(r"^(?:finished|stopped|dropped) ([^\s:]+)")
+QUEUED = re.compile(r"^(\S+)  queued(?: \(([^)]*)\))?")
+STARTED = re.compile(rf"^(\S+)  {WORDS} started(?: \(try (\d+)\))?")
+ENDED = re.compile(rf"^(\S+)  {WORDS} (done|failed)")
+REDO = re.compile(rf"^(\S+)  redo {WORDS}")
+AGAIN = re.compile(r"^(\S+)  (?:solving again|close to)")
+CLOSED = re.compile(r"^(\S+)  (?:kept|stopped|discarded)")
 ASKED = re.compile(r"^LLM: asked the cloud model \(call (\d+)\) about (.*)$")
 ABOUT_DESIGN = re.compile(rf"^(\S+): {WORDS} ")
 ANSWERED = re.compile(r"^LLM: (?:answered )?call (\d+) ")
 COST = re.compile(r"^LLM: answered call .*\$([\d.]+)\)")
-OVER = re.compile(r"^AuCaM: (?:campaign|round) over \(([^;)]*)")
+OVER = re.compile(r"^(?:AuCaM: )?(?:campaign|round) over \(([^;)]*)")
 
 
 # ---------------- finding the run ----------------
@@ -182,12 +185,17 @@ def read_events(run_dir):
             did, stage = q.group(1), STAGE_OF[q.group(2)]
             s["waiting"].pop(did, None)
             s["deciding"] = {k: v for k, v in s["deciding"].items() if v != did}
-            s["running"][did] = {"stage": stage, "launch_no": int(q.group(3) or 1), "at": at, "fidelity": q.group(4)}
+            s["running"][did] = {"stage": stage, "launch_no": int(q.group(3) or 1), "at": at}
             s["started"][(did, stage, int(q.group(3) or 1))] = at
-        elif q := MOVED.match(line):
-            s["waiting"][q.group(1) or q.group(2)] = STAGE_OF[q.group(3)]
-        elif q := REFINE.match(line):
-            s["waiting"][q.group(1)] = "solve"
+        elif q := ENDED.match(line):
+            did, stage = q.group(1), STAGE_OF[q.group(2)]
+            s["running"].pop(did, None)
+            if q.group(3) == "done" and stage in NEXT and s["status"] == "running":
+                s["waiting"][did] = NEXT[stage]
+        elif q := REDO.match(line):
+            s["waiting"][q.group(1)] = STAGE_OF[q.group(2)]
+        elif q := AGAIN.match(line):                # the same faces are meshed again first
+            s["waiting"][q.group(1)] = "setup"
         elif q := CLOSED.match(line):               # a design that ended takes no pending decision with it
             s["waiting"].pop(q.group(1), None)
             s["deciding"] = {k: v for k, v in s["deciding"].items() if v != q.group(1)}
@@ -207,7 +215,7 @@ def read_events(run_dir):
             s["waiting"], s["deciding"], s["busy"] = {}, {}, {}
         elif q := OVER.match(line):
             s["status"] = "over"
-            s["end"] = s["end"] or f"AuCaM: {q.group(1)}"
+            s["end"] = s["end"] or q.group(1).replace("_", " ")
             s["running"], s["waiting"], s["deciding"], s["busy"] = {}, {}, {}, {}
     return s
 
@@ -481,7 +489,7 @@ def solves(design_dir):
 
 
 def mesh_name(level):
-    """"coarse mesh", or "212,000 nodes" for a mesh that is named by its size."""
+    """"medium mesh", or "212,000 nodes" for a mesh that is named by its size."""
     return level if level.endswith("nodes") else f"{level} mesh"
 
 
@@ -596,8 +604,6 @@ def build_state(run_dir, painter=None):
             run = None
         if run:
             title = f"{NAMES[run['stage']]} {run['launch_no']}"
-            if run["fidelity"] and run["stage"] == "solve":
-                title += f" ({run['fidelity']})"
             epoch = ev["mtime"] - ev["last"] + run["at"] if ev["mtime"] else None
             sub, res = f"running, {max(0.0, clock - run['at']):.0f} s", "CPU" if run["stage"] == "solve" else "GPU"
             if run["stage"] == "design" and partial:      # the design is built: what runs now is a review or a redesign

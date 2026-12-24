@@ -64,7 +64,7 @@ def _attempt_row(design_id, k, had_parent, reply, res, cad_s, script, step, temp
             "design_id": design_id, "attempt": k, "had_parent": had_parent,
             "model": reply.model, "backend": reply.backend, "temperature": temperature,
             "ok": res["ok"], "stage": res["stage"], "error_class": error_class(res),
-            "error": res.get("error") or res.get("problems"),
+            "error": res.get("error") or "; ".join(res.get("problems") or []) or None,
             "finish_reason": reply.finish_reason,
             "prompt_tokens": reply.input_tokens, "completion_tokens": reply.output_tokens,
             "llm_s": round(reply.seconds, 2), "cad_s": round(cad_s, 2),
@@ -74,19 +74,21 @@ def _attempt_row(design_id, k, had_parent, reply, res, cad_s, script, step, temp
 
 
 def run_design(brief, *, workdir, design_id, max_attempts=2, temperature=0.4, parent_context=None, seed=None,
-               profile=None, timeout_s=None):
+               profile=None, timeout_s=None, think=True):
     """Make one valid design: a record with status "success" (script_path, result) or "failed", and its attempts.
 
     Files go to <workdir>/<design_id>/: attemptK.py, attemptK.step and record.json.
     parent_context: text added to the brief (an earlier script and what to change). timeout_s: time limit of each model
-    call; None keeps the one in llm_config.json."""
+    call; None keeps the one in llm_config.json. think False: a local model answers without reasoning first."""
     d = pathlib.Path(workdir) / design_id
     d.mkdir(parents=True, exist_ok=True)
     attempts, last_text, feedback = [], None, None
 
     for k in range(1, max_attempts + 1):
         reply = llm.complete("builder", _messages(brief, parent_context, last_text, feedback), profile=profile,
-                             temperature=temperature, seed=None if seed is None else seed + k, timeout_s=timeout_s)
+                             temperature=temperature, seed=None if seed is None else seed + k,
+                             timeout_s=timeout_s, think=think)
+        think = think and reply.finish_reason != "length"        # it ran out of room: answer directly next time
         last_text = reply.text
         script, step = d / f"attempt{k}.py", d / f"attempt{k}.step"
         script.write_text(extract_code(last_text))

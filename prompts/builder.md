@@ -112,6 +112,7 @@ The reviewer's advice: {hint}
 
 === controller_note ===
 Controller note: {advice}
+Where this note and the instructions above disagree, follow this note.
 
 === seed_intro ===
 Here is a design from an earlier round. Use it as a starting point:

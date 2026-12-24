@@ -81,7 +81,7 @@ The live view does the same from the browser (see "Watching and running from the
 | `--goal N` | Stop early when N designs meet every limit (counted across rounds) |
 | `--rounds N` | The most rounds to run (default 3, `max_rounds` in the mode's file); 1 turns rounds off. `static` always runs one |
 | `--cad-review N` | Rebuilds the CAD picture review may ask for, 0 to 3 (0: no review; default 3). No effect in `static`; in `llm` the model may change it per design |
-| `--round-check N` | `llm` only: ask the model whether to end the round after every N failed designs (default 0: never) |
+| `--round-check N` | `mixed` and `llm`: ask the model whether to end the round after every N failed designs (default 0: never) |
 | `--spending JSON` | Cap for all rounds together, for example `'{"usd": 0.05, "cpu_hours": 1, "gpu_hours": 1}'` (the default in `llm` and `mixed`, and in `rules` when it runs rounds) |
 | `--profile P` | Model placement: `hybrid`, `all_cloud`, `all_local` |
 | `--workdir DIR` | Where the run is written (default `runs/campaigns/<timestamp>`) |
@@ -91,13 +91,13 @@ The live view does the same from the browser (see "Watching and running from the
 
 ### Ending a campaign or round
 
-Type `stop` (or `q`) and press Enter while a campaign runs, in any mode, or at the plan and design prompts between rounds, to end the run. A campaign or round also ends on the goal, the failure limit, a used-up budget or the model's decision. In each case nothing new starts, and what is still running is stopped at once and not kept, simulations included: its processes are killed and its local model calls are cut off. A cloud call already sent is left to answer. Ctrl+C stops everything at once.
+Type `stop` (or `q`) and press Enter while a campaign runs, in any mode, or at the plan and design prompts between rounds, to end the run. A campaign or round also ends on the goal, a used-up budget or the model's decision. In each case nothing new starts, and what is still running is stopped at once and not kept, simulations included: its processes are killed and its local model calls are cut off. A cloud call already sent is left to answer. Ctrl+C stops everything at once.
 
 The live view's last tile of each design says who ended it (LLM, rules, code, you or AuCaM) and why; the run folder has the same in `<design>/ended.json`.
 
 ### Rounds
 
-In `rules`, `mixed` and `llm` mode a request runs in up to three rounds. A round ends on a failure limit (4 designs dead or missing a limit; `rules` and `mixed`), when the model decides the current inputs cannot give a feasible design (`mixed` and `llm`), when its share of the budget is used (`rules`), or when nothing is left to do. Then:
+In `rules`, `mixed` and `llm` mode a request runs in up to three rounds. A round ends when the model decides the current inputs cannot give a feasible design (`mixed` and `llm`), when its share of the budget is used (`rules`), or when nothing is left to do. Then:
 
 1. The evolution agent reads every design's outcome and writes a plan: feedback for the planner, and maybe an earlier script to start from.
 2. You read the plan, then type your feedback. The agent redoes the plan with it and shows it again. Press Enter to accept the plan, `d` to drop its written feedback, or `q` to stop.
@@ -116,7 +116,7 @@ In `rules`, `mixed` and `llm` mode a request runs in up to three rounds. A round
 
 `static` and `rules` are the baselines. Neither has a cloud controller; `static` also has no CAD picture review, so it differs from `rules` by more than who decides. In every mode a design that leaves the envelope or has material inside a keep-out box fails (`out_of_bounds`) and is not simulated. `llm` and `mixed` need a spending budget, because they end when enough designs meet every limit or compute runs out.
 
-Each mode is one file in `controller/`, with its settings at the top: who decides after a failure and after a solve, which caps apply, who starts the launches. `mixed` is the model inside the caps, with code starting the launches; `llm` is the model with full control (it also starts every launch, and the caps are lifted). `settings/modes.md` explains each rule. A new mode is a new column: `--mode my_mode`.
+Each mode is one file in `controller/`, with its settings at the top: who decides after a failure and after a solve, which caps apply, who starts the launches. `mixed` is the model inside the caps, with code starting the launches; `llm` is the model with full control (it also starts every launch, and the caps are lifted). A new mode is a new class, added to `MODES` in `run_campaign.py`.
 
 ### What a run writes
 
@@ -233,4 +233,4 @@ Displacement is within about 1% of beam theory at all three levels. Peak stress 
 - **Supports are modelled stiffer than a real bolt.** The setup prompt tells the agent to treat bolted or pinned holes as their whole bore faces, which are fixed or loaded over the full surface. Deflection comes out low.
 - **The singularity radius is a starting value.** The automatic radius (1.5 times the support hole radius) has not been checked against reference parts.
 - **Analysis scope is narrow:** linear static, one material, one total force vector, and the same blocked directions on all support faces.
-- **Mesh convergence is not checked automatically.** Compare `coarse`, `medium` and `fine` yourself for stress.
+- **Mesh convergence is not checked automatically.** `static`, `rules` and `mixed` start on a `coarse` mesh; in `llm` the model picks it. `rules`, `mixed` and `llm` solve again on a finer mesh when a result is within 20% of a limit. The safety factor of the same part has moved by up to about 25% between meshes, up and down.

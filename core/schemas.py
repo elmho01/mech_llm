@@ -3,6 +3,7 @@ one stage launch.
 
 Units are mm, N, MPa and grams.
 """
+import textwrap
 import uuid
 from typing import Generic, Literal, TypeVar
 
@@ -142,12 +143,20 @@ class PlanItem(Strict):
     setup_prompt: str = ""            # instructions for the setup agent; empty for hand-written jobs
 
 
+CHANGED = " | Changed: "
+
+
+def changed_intent(intent, change):
+    """The one-line idea of a design that was made by changing another: the first idea and the latest change."""
+    first = intent.split(CHANGED)[0]
+    return first + CHANGED + textwrap.shorten(change, 120, placeholder="...") if change and change.strip() else first
+
+
 class JobSpec(PlanItem):
     design_id: str = Field(default_factory=lambda: uuid.uuid4().hex[:8])
     round: int = Field(ge=1)
     requirements: Requirements
     support_dofs: list[Literal[1, 2, 3]] = [1, 2, 3]
-    fidelity: Literal["coarse", "medium", "fine"] = "coarse"
     attempt_budget: int = Field(default=2, ge=1)
     seed: int | None = None
     request: str = ""      # the user's original request, in their words; the picture reviewer (cad_review.py) reads it
@@ -278,11 +287,12 @@ class RunSettings(Strict):
     in mixed and llm the controller model sets some of them per launch."""
     design_attempts: int = Field(1, ge=1)         # Builder attempts in one design launch
     design_temperature: float = Field(0.4, ge=0)
+    think: bool = True                            # may the local Builder reason first; off after a cut-off reply
     seed: int | None = None                       # None: the job spec's seed
     setup_attempts: int = Field(1, ge=1)          # setup agent answers; 1 also turns its double-check off
     setup_temperature: float = Field(0.1, ge=0)
     view: bool = False                            # draw setup/view.png
-    timeout_s: int = Field(300, ge=1)             # of each model call of design and setup, of the mesh, the input deck and the solve
+    timeout_s: int = Field(600, ge=1)             # the most for one model call, mesh, input deck or solve
     fidelity: Literal["coarse", "medium", "fine"] = "coarse"
     max_nodes: int | None = Field(None, ge=1)  # None: no node limit
     profile: str | None = None                    # hybrid, all_cloud, all_local; None: the default

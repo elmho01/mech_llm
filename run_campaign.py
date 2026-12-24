@@ -174,7 +174,8 @@ def load_plan(path):
                   request=saved.get("brief_request", saved["request"]),     # driver.py keeps the replies here
                   frame=c["frame"])
     criteria = planner.Criteria(brief, Tagged[list[int]](**c["support_dofs"]), tuple(c.get("not_tested", ())))
-    return criteria, [JobSpec.model_validate(j) for j in saved["jobs"]]
+    jobs = [{k: v for k, v in j.items() if k != "fidelity"} for j in saved["jobs"]]      # plans before 2026-12-24 have it
+    return criteria, [JobSpec.model_validate(j) for j in jobs]
 
 
 def read_intake(request, args, keyboard):

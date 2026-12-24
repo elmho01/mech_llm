@@ -245,8 +245,8 @@ def _plan_until_approved(s, advice, feedback, k, n):
     seed = 12345 + 1000 * (k - 1)
     first_jobs, hints = [], {}
     if start is not None:
-        job = evolution.seed_job(start, s.criteria, k, seed + 9)
         change = advice.change if advice.start_from == start.design_id else None
+        job = evolution.seed_job(start, s.criteria, k, seed + 9, change)
         first_jobs, hints = [job], {job.design_id: evolution.seed_hint(start, s.criteria, change)}
     n_new = max(0, n - len(first_jobs))
     history = [evolution.summary_row(o, s.criteria) for o in s.outcomes]

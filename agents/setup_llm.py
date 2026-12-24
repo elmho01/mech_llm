@@ -1,7 +1,7 @@
 """Setup in llm mode: a cloud model (role setup_check) checks the faces the setup agent picked, sets the mesh, and
 judges the mesh and input deck.
 
-    record = run_checked_setup(job, step_path, volume, workdir, radius_file=...)
+    record = run_checked_setup(job, step_path, volume, workdir)
 
 Code keeps the numbers inside the ranges below, stops the loops, and refuses only what cannot be solved at all. When the
 model gives no usable answer the rules of the other modes apply. Nothing is solved here.
@@ -17,16 +17,14 @@ from core import llm
 from core import processes
 from core.schemas import Strict
 from stages import pictures
-from stages.prepare import (LOAD_PATCH_RADIUS_MM, MAX_LOAD_MOVED, MIN_QUALITY, describe_faces, measure, prepare_deck,
-                            save_prepared, support_hole_radius)
+from stages.prepare import (LOAD_PATCH_RADIUS_MM, MAX_LOAD_MOVED, MESH_LEVELS, MIN_QUALITY, describe_faces, measure,
+                            prepare_deck, save_prepared)
 
 FACE_REPICKS = 1                            # how often the check may send the faces back in one setup
 REMESHES = 2                                # how often it may ask for another mesh
 MESH_RANGES = {"elements_across": (2.0, 4.0), "node_budget": (150_000, 1_600_000), "size_floor_mm": (0.25, 2.0)}
-MESH_DEFAULTS = {"elements_across": 2.0, "node_budget": 150_000, "size_floor_mm": 0.5}    # when it gives no number
+MESH_DEFAULTS = MESH_LEVELS["coarse"]       # when the model gives no number
 MESH_NUMBERS = tuple(MESH_RANGES)
-RADIUS_HOLE_FACTOR = (1.0, 2.0)             # the ignored distance from a support hole, as a multiple of its radius
-RADIUS_FLAT_MM = (2.0, 4.0)                 # the same distance when no support is a hole
 
 
 class FaceCheck(Strict):
@@ -34,7 +32,6 @@ class FaceCheck(Strict):
     elements_across: float | None = None
     node_budget: int | None = None
     size_floor_mm: float | None = None
-    stress_radius_mm: float | None = None
     why: str = ""
 
 
@@ -44,14 +41,6 @@ class MeshCheck(Strict):
     node_budget: int | None = None
     size_floor_mm: float | None = None
     why: str = ""
-
-
-def radius_range(faces, support_faces):
-    """[low, high] in mm of the distance from the supports inside which stress may be ignored."""
-    hole = support_hole_radius(faces, support_faces)
-    if hole is None:
-        return list(RADIUS_FLAT_MM)
-    return [round(k * hole, 3) for k in RADIUS_HOLE_FACTOR]
 
 
 def _within(name, value, low, high, warnings):
@@ -80,10 +69,10 @@ class _Repick(Exception):
 class _CheckedSetup:
     """One run_checked_setup call. picking: options for run_setup."""
 
-    def __init__(self, job, step, cad_volume_mm3, workdir, *, radius_file, seed, view, max_nodes, mesh_numbers,
+    def __init__(self, job, step, cad_volume_mm3, workdir, *, seed, view, max_nodes, mesh_numbers,
                  list_faces, hint, **picking):
         self.job, self.step, self.cad_volume_mm3, self.workdir = job, step, cad_volume_mm3, workdir
-        self.radius_file, self.seed, self.view, self.max_nodes = radius_file, seed, view, max_nodes
+        self.seed, self.view, self.max_nodes = seed, view, max_nodes
         self.asked = {k: v for k, v in mesh_numbers.items() if v is not None}      # those the controller set
         self.list_faces, self.hint, self.picking = list_faces, hint, picking
         self.profile, self.timeout_s = picking["profile"], picking["timeout_s"]
@@ -104,7 +93,7 @@ class _CheckedSetup:
             else:                                   # a re-solve: these faces, another mesh
                 self.out["choice"] = choice
                 self.out["attempts"].append({"attempt": 1, "outcome": "kept", **choice})
-                self._prepare(choice, self._numbers({}), self._radius(choice, None), fixed=True)
+                self._prepare(choice, self._numbers({}), fixed=True)
         except _Ended as e:
             return self._finish("failed", e.reason, e.error, e.stage, e.sim)
         return self._finish("success")
@@ -121,8 +110,7 @@ class _CheckedSetup:
                 if review is not None and review.action == "repick":
                     raise _Repick(review.why)
                 given = review.model_dump() if review is not None else {}
-                radius = self._radius(picked, given.get("stress_radius_mm"))
-                return self._prepare(picked, self._numbers(given), radius, fixed=False)
+                return self._prepare(picked, self._numbers(given), fixed=False)
             except _Repick as e:
                 why = str(e)
                 if self.repicks_left <= 0:
@@ -163,33 +151,6 @@ class _CheckedSetup:
             out[name] = _within(name, value, *MESH_RANGES[name], self.out["warnings"])
         out["node_budget"] = int(out["node_budget"])
         return out
-
-    def _radius_key(self, picked):
-        return json.dumps([picked["support_faces"], picked["load_faces"]])
-
-    def _radius(self, picked, given):
-        """The stress-exclusion radius of these faces on this design. The first one used is kept (radius_file), so
-        that it is never chosen again after a stress result was seen."""
-        try:
-            kept = json.loads(self.radius_file.read_text()).get(self._radius_key(picked))
-        except (OSError, ValueError):
-            kept = None
-        if kept is not None:
-            if given is not None and abs(given - kept) > 1e-6:
-                self.out["warnings"].append(f"stress radius {kept:g} mm kept from the earlier solve of these faces")
-            return kept
-        if given is None:
-            return None                     # prepare_deck's own rule
-        return _within("stress_radius_mm", given, *radius_range(self.faces, picked["support_faces"]),
-                       self.out["warnings"])
-
-    def _keep_radius(self, picked, radius):
-        try:
-            data = json.loads(self.radius_file.read_text())
-        except (OSError, ValueError):
-            data = {}
-        data[self._radius_key(picked)] = radius
-        self.radius_file.write_text(json.dumps(data))
 
     # ---- the model ----
     def _prompt(self, name, **slots):
@@ -235,8 +196,6 @@ class _CheckedSetup:
             lines.append(f"The controller set these mesh numbers, which are used as given: {self.asked}")
         if self.hint:
             lines += ["", self.hint]
-        low, high = radius_range(self.faces, picked["support_faces"])
-        system = self._prompt("face_check", radius_low=f"{low:g}", radius_high=f"{high:g}")
         content = "\n".join(lines)
         if _sees_pictures(self.profile):
             picture = self.workdir / f"check{self.picks}.png"
@@ -247,15 +206,15 @@ class _CheckedSetup:
                             + loading.prompt("setup", "face_check_picture")}, image_block(picture)]
             else:
                 self.out["warnings"].append("the check had no picture: " + str(drawn["error"])[-200:])
-        return self._ask(f"face_check{self.picks}", system, content, FaceCheck)
+        return self._ask(f"face_check{self.picks}", self._prompt("face_check"), content, FaceCheck)
 
     # ---- mesh and input deck ----
-    def _build(self, picked, numbers, radius):
+    def _build(self, picked, numbers):
         self.decks += 1
         folder = self.workdir / f"mesh{self.decks}"
         record = prepare_deck(self.job, self.step, self.cad_volume_mm3, self.faces, picked, folder, **numbers,
                               min_quality=0, max_load_moved=None,           # the model judges both
-                              max_nodes=self.max_nodes, stress_radius_mm=radius, timeout_s=self.timeout_s)
+                              max_nodes=self.max_nodes, timeout_s=self.timeout_s)
         return folder, record
 
     def _report(self, picked, numbers, record, fixed):
@@ -280,12 +239,12 @@ class _CheckedSetup:
                      f"Times the faces may still be chosen again: {self.repicks_left}.")
         return "\n".join(lines)
 
-    def _prepare(self, picked, numbers, radius, *, fixed):
+    def _prepare(self, picked, numbers, *, fixed):
         """Mesh and write the deck until the model accepts one or no other mesh is allowed."""
         good, tried = None, []
         while True:
             tried.append(numbers)
-            folder, record = self._build(picked, numbers, radius)
+            folder, record = self._build(picked, numbers)
             built = record["stage"] is None
             if built:
                 good = (folder, record)
@@ -339,7 +298,6 @@ class _CheckedSetup:
         if moved > MAX_LOAD_MOVED:
             self.out["warnings"].append(f"solved with {moved:.0%} of the load area moved off the supports")
         save_prepared(self.workdir, folder, record, self.cad_volume_mm3)
-        self._keep_radius(picked, record["inputs"]["singular_radius_mm"])
         self.out["mesh"] = record["mesh"]
 
     # ---- the record ----
@@ -357,20 +315,19 @@ class _CheckedSetup:
         return save_record(out, self.workdir, self.view)
 
 
-def run_checked_setup(job, step_path, cad_volume_mm3, workdir, *, radius_file, choice=None, max_attempts=2,
-                      profile=None, temperature=0.1, seed=None, timeout_s=300, view=False, max_nodes=None,
+def run_checked_setup(job, step_path, cad_volume_mm3, workdir, *, choice=None, max_attempts=2,
+                      profile=None, temperature=0.1, seed=None, timeout_s=600, view=False, max_nodes=None,
                       mesh_numbers=None, list_faces=describe_faces, hint=None):
     """Choose faces, have them checked, mesh the part and write its input deck in workdir, ready for solve.solve_deck.
 
     choice: keep these faces and only mesh again. mesh_numbers: those of MESH_NUMBERS the controller set.
-    radius_file: where the design's stress-exclusion radius is kept per face choice.
 
     Returns run_setup's record plus "reviews", "mesh" and "redesign". reason may also be face_review or redesign, or
     simulation with stage mesh or inp."""
     workdir = pathlib.Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     session = _CheckedSetup(job, pathlib.Path(step_path), cad_volume_mm3, workdir,
-                            radius_file=pathlib.Path(radius_file), seed=job.seed if seed is None else seed, view=view, max_nodes=max_nodes,
+                            seed=job.seed if seed is None else seed, view=view, max_nodes=max_nodes,
                             mesh_numbers=mesh_numbers or {}, list_faces=list_faces, hint=hint,
                             max_attempts=max_attempts, profile=profile, temperature=temperature, timeout_s=timeout_s)
     return session.run(choice)

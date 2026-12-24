@@ -5,7 +5,8 @@
     save_prepared(setup_dir, folder, record, cad_volume_mm3)     # solve.solve_deck solves this one
 
 Every mode meshes through prepare_deck and only the numbers differ: static, rules and mixed use a level of MESH_LEVELS
-and the two limits below; in llm mode a model picks the mesh and judges it, so it passes its own.
+and the two limits below; in llm mode a model picks the mesh and judges it. The stress rule is the
+same in every mode.
 """
 import json
 import pathlib
@@ -120,24 +121,20 @@ def _patch_point(load_point, faces, load_faces):
 
 # ---------------- both, in order ----------------
 def prepare_deck(job, step_path, cad_volume_mm3, faces, choice, folder, *, elements_across, node_budget, size_floor_mm,
-                 min_quality=MIN_QUALITY, max_load_moved=MAX_LOAD_MOVED, max_nodes=None, stress_radius_mm=None,
-                 fidelity=None, timeout_s=300):
+                 min_quality=MIN_QUALITY, max_load_moved=MAX_LOAD_MOVED, max_nodes=None, fidelity=None,
+                 timeout_s=600):
     """Mesh the part and write its input deck in `folder`.
 
     faces: the face table. choice: {"support_faces", "load_faces"}. min_quality 0 and max_load_moved None: nothing is
-    rejected for them, because the caller judges. stress_radius_mm None: from the support holes. fidelity: the name of
-    the mesh level, for the record only.
+    rejected for them, because the caller judges. fidelity: the name of the mesh level, for the record only.
 
     Returns the simulation record so far. Its stage is None when the deck is ready, else "mesh" or "inp" with the
     error; solve_deck fills in the rest."""
     folder = pathlib.Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    if stress_radius_mm is None:
-        hole = support_hole_radius(faces, choice["support_faces"])
-        stress_radius_mm, basis = ((STRESS_RADIUS_FLAT_MM, "default") if hole is None else
-                                   (round(STRESS_RADIUS_FACTOR * hole, 3), "hole"))
-    else:
-        basis = "given"
+    hole = support_hole_radius(faces, choice["support_faces"])
+    stress_radius_mm, basis = ((STRESS_RADIUS_FLAT_MM, "default") if hole is None else
+                               (round(STRESS_RADIUS_FACTOR * hole, 3), "hole"))
     r = job.requirements
     record = {"status": "failed", "stage": None, "error": None,
               "inputs": {"step_path": str(step_path), "support_faces": list(choice["support_faces"]),

@@ -144,6 +144,8 @@ def _send_ollama(s, messages, temperature, seed, schema):
     loading the model."""
     b = config()["backends"][s["backend"]]
     body = {"model": s["model"], "messages": messages, "stream": False}
+    if not s["think"]:
+        body["think"] = False
     options = {}
     if temperature is not None:
         options["temperature"] = temperature
@@ -172,16 +174,17 @@ SENDERS = {"anthropic": _send_anthropic, "ollama": _send_ollama}
 
 
 def complete(role, messages, *, profile=None, backend=None, model=None,
-             temperature=None, seed=None, schema=None, timeout_s=None):
+             temperature=None, seed=None, schema=None, timeout_s=None, think=True):
     """Send chat messages ({"role", "content"}) for one pipeline role.
 
     schema: a pydantic model class or a JSON schema dict for structured output.
     backend, model: per-call override, for example from a controller launch context.
     timeout_s: time limit of this call in seconds; None keeps the backend's limit from llm_config.json.
+    think: False has a local model answer without reasoning first.
     Raises on API errors and refusals. Every call, failed ones too, is written to the run's trace.jsonl (runlog.py).
     Inside a campaign the call runs as an AuCaM workflow; see calls.py for what is raised if it is not made.
     """
-    s = role_settings(role, profile, backend=backend, model=model, timeout_s=timeout_s)
+    s = {**role_settings(role, profile, backend=backend, model=model, timeout_s=timeout_s), "think": think}
     if schema is not None and not isinstance(schema, dict):
         schema = schema.model_json_schema()
     make = functools.partial(_call, s, messages, temperature, seed, schema)
@@ -207,7 +210,7 @@ def _call(s, messages, temperature, seed, schema):
         reply = send(s, messages, temperature, seed, schema)
     finally:                                   # a stopped or failed call counts too
         seconds = time.perf_counter() - t0
-        meter.add(calls=1, local_s=seconds if local else 0)
+        meter.add(calls=1, call_s=seconds, local_s=seconds if local else 0)
     reply.seconds = seconds
     if not local:   # priced by the configured ID; the reply may carry a longer one
         reply.usd = price(s["model"], reply.input_tokens, reply.output_tokens,

@@ -11,6 +11,7 @@ t0, snapshot (what the model is shown), text, schema, future, raw, rules_would, 
   _collect       on every poll: hands a finished or timed-out call to _resolve
 """
 import time
+import traceback
 
 from campaign import calls
 from controller import controller_llm as C
@@ -59,7 +60,7 @@ class ModelCalls:
             what = "what to do with idle " + "/".join((snapshot.get("focus") or {}).get("idle") or ["resources"])
         else:
             what = f"{st.job.design_id}: {stage_word(rec.stage)} {rec.status}"
-        self.log.event(f"LLM: asked the cloud model (call {call['id']}) about {what}")
+        self.log.quiet(f"LLM: asked the cloud model (call {call['id']}) about {what}")
         return call, None
 
     def _drop_call(self, call, mark=True):
@@ -83,10 +84,25 @@ class ModelCalls:
                     reply, err = future.result(), None
                 except Exception as e:             # an API error, a refusal, a time limit
                     reply, err = None, f"{type(e).__name__}: {e}"[:300]
-                self._resolve(call, reply, err)
+                self._handle(call, reply, err)
             elif now - call["t0"] > call.get("timeout", self.decide_timeout_s):
                 self._drop_call(call)              # a late answer is never read: nothing reads this future again
-                self._resolve(call, None, "timeout")
+                self._handle(call, None, "timeout")
+
+    def _handle(self, call, reply, err):
+        """_resolve, but an unexpected error in it is logged, and the design it was about goes on without the model."""
+        try:
+            self._resolve(call, reply, err)
+        except Exception as e:
+            runlog.write("controller_reply_error", round=self.round_no, controller_call=call["id"], about=call["kind"],
+                         error=traceback.format_exc())
+            why = f"error while handling its reply, {type(e).__name__}: {e}"[:160]
+            st = call["st"]
+            if call["kind"] == "stage" and not (st.terminal or st.inflight or self.ended):
+                self._fallback(st, call["rec"], why, None, None, why)
+            else:
+                self.fallbacks += 1
+                self.log.both(f"no usable answer from the LLM ({why})")
 
     def _resolve(self, call, reply, err):
         {"start": self._resolve_start, "idle": self._resolve_idle, "stage": self._resolve_stage,

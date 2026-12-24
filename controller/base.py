@@ -28,7 +28,7 @@ from campaign import calls
 from campaign.aucam_run import CLAIMS, CPUS, LIMITS, STAGES
 from campaign.books import Budget
 from controller import controller_llm as C
-from controller.campaign_log import CampaignLog, check_lines, stage_word
+from controller.campaign_log import CampaignLog, check_lines, finished_line, stage_word
 from core import loading
 from core import processes
 from core import runlog
@@ -133,7 +133,7 @@ class StageController(CampaignController):
     # ---- settings: a mode file may change any of these ----
     mode = ""
     run_settings = dict(             # of every launch; what each one means is in schemas.RunSettings
-        design_attempts=1, design_temperature=0.4, setup_attempts=1, setup_temperature=0.1, timeout_s=300,
+        design_attempts=1, design_temperature=0.4, setup_attempts=1, setup_temperature=0.1, timeout_s=600,
         fidelity="coarse", solver_threads=4, cad_review_rounds=3, view=True)
     goal = 3                         # the run ends when this many designs meet every limit (--goal)
     max_rounds = 1                   # the most rounds of a session (--rounds); 1: the mode runs no rounds
@@ -144,7 +144,7 @@ class StageController(CampaignController):
     stop_repeats = True              # stop a design whose rerun made the same script or chose the same faces again
     picture_review = True            # may the CAD picture review ask for rebuilds
     confirm_near_limit = True        # a result close to a limit needs a finer solve before it counts
-    refine_margin = 0.10             # what counts as close, as a fraction of the limit
+    refine_margin = 0.20             # what counts as close, as a fraction of the limit
     model_decides = False            # a cloud model decides what follows a stage; the run then needs a budget
     splits_budget = False            # each round gets an equal share of what is left, instead of all of it
     cloud_reserve_usd = 0.005        # held back from a round for the model calls before the next one
@@ -284,7 +284,7 @@ class StageController(CampaignController):
         self.started = True
         result.launch_requests += [self._request(st, "design", hint=self.first_hints.get(d))
                                    for d, st in self.designs.items()]
-        self.log.event([f"queued {d} for CAD creation" + (f" (a fix of {st.parent})" if st.parent else "")
+        self.log.event([f"{d}  queued" + (f" (fix of {st.parent})" if st.parent else "") + f": {st.job.intent}"
                         for d, st in self.designs.items()])
 
     def decide(self, obs):
@@ -327,7 +327,6 @@ class StageController(CampaignController):
             # the workflow ended without its stage record: AuCaM cancelled it, or it crashed
             stage, why = score.get("stage"), aucam_cancel_reason(result)
             if st.discarded:
-                self.log.event(f"finished {st.job.design_id}: the LLM cancelled it during {stage_word(stage)}")
                 st.last_failure = None              # it was cancelled, whatever failed before
                 self._settle(st, why="the LLM cancelled this design")
                 return
@@ -354,9 +353,7 @@ class StageController(CampaignController):
         st.closer = ("AuCaM", "it cancelled the stage") if cancelled else ("code", "the stage crashed")
         self.log.record({"design_id": st.job.design_id, "after": None, "decider": "AuCaM" if cancelled else "crash",
                          "action": {"kind": "stop", "stage": None, "hint": False, "why": base.error}})
-        self.log.both(f"{base.error}; {st.job.design_id} is stopped" if cancelled else
-                   f"stopped {st.job.design_id}: its {base.stage} workflow crashed before it wrote a stage record "
-                   f"({str(base.error)[:200]}); nothing was decided")
+        self.log.both(f"{st.job.design_id}  stopped: {str(base.error)[:200]}")
         if st.refining:
             self._finer_solve_failed(st, st.refine_fidelity)
         self._settle(st)
@@ -365,8 +362,8 @@ class StageController(CampaignController):
         st.records.append(rec)
         st.local_tokens += rec.spend.local_tokens
         self.log.say(check_lines(st.job.design_id, rec))        # what the checks on this stage found
-        self.log.event(f"AuCaM: {st.job.design_id} {stage_word(rec.stage)} finished ({rec.status}, "
-                    f"{sum(rec.seconds.values()):.0f}s)")
+        if rec.status != "cancelled":
+            self.log.event(finished_line(rec, C.limits_from_job(st.job)))
         if st.cancelled or self.ended:
             if rec.stage == "solve" and rec.status == "success":
                 self._note_solve(st, rec)            # a simulation that finished is kept
@@ -403,7 +400,6 @@ class StageController(CampaignController):
             st.last_failure = ResultRecord.model_validate(rec.result)
         why = f"{st.failure_events} failure events: the design is stopped"
         self._log(st, rec, Action("stop", why=why), decider="code")
-        self.log.both(f"{st.job.design_id}: {why}")
         self._settle(st, rec)
 
     def _design_succeeded(self, st, rec):
@@ -469,6 +465,8 @@ class StageController(CampaignController):
         temperature step of a rerun."""
         st.reruns += 1
         if stage == "design":
+            if rec.reason == "builder_length":
+                overrides = {**(overrides or {}), "think": False}       # its reply ran out of room
             sha = rec.script_sha if rec.stage == "design" else (st.design.script_sha if st.design else None)
             if sha:
                 st.failed_shas.add(sha)
@@ -530,6 +528,7 @@ class StageController(CampaignController):
         finer = C.next_fidelity(st.best_solve.fidelity)
         why = f"close to the {' and '.join(self._near(st))} limit: solving again at {finer}"
         self._log(st, rec, Action("next", "setup", why=why), decider="code")
+        self.log.event(f"{st.job.design_id}  {why}")
         st.refining, st.remeshing, st.refine_fidelity = True, True, finer
         self._queue(st, "setup", priority=LaunchPriority.HIGH, overrides={"fidelity": finer}, reuse=st.best_solve)
 
@@ -649,14 +648,16 @@ class StageController(CampaignController):
                      running=[d for d, st in self.designs.items() if st.inflight])
         self.switch.stop_now(why)
         word = "Round" if self.round is not None else "Campaign"      # AuCaM's campaign runs all the rounds
+        n = self.goal
         said = {"llm_end_round": "the LLM ended the round.",
-                "requirements_met": f"{self.goal} designs meet every limit.",
+                "requirements_met": f"{n} design{'s meet' if n > 1 else ' meets'} every limit.",
                 "compute_exhausted": "the budget AuCaM tracks is used up.",
                 "stopped_by_user": "you asked to stop.",
                 "no_further_work": "every design is finished, the goal is not met, and the LLM has nothing more "
                                    "to try."}.get(why, f"{why}.")
-        self.log.both(f"{word} ends: {said} Ended by {ENDED_BY.get(why, ('code', ''))[0]}."
-                   + (" Running stages are stopped now." if any(st.inflight for st in self.designs.values()) else ""))
+        open_launches = sum(bool(st.inflight) for st in self.designs.values()) - len(self.pending_ids)
+        self.log.both(f"{word} ends: {said}"
+                      + (f" Unfinished launches stopped: {open_launches}." if open_launches > 0 else ""))
         for did, stage in self.pending_ids:
             d = self.designs[did]
             d.inflight = None
