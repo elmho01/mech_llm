@@ -8,8 +8,8 @@
     log.llm(...)                     a decision of the cloud model
 
 Every decision is also a row of decisions.jsonl, and each call of the model has its full snapshot and reply in
-controller/NNN_<kind>.json. live_view.py and run_flowchart.py parse the wording of the events.txt lines, so change
-those phrases together with the regular expressions there.
+controller/NNN_<kind>.json. ui/board.py parses the wording of the events.txt lines, so change those phrases
+together with the regular expressions there.
 """
 import json
 import time

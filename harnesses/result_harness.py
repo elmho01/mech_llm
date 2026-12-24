@@ -1,4 +1,4 @@
-"""Draws one simulation's results on the deformed part: von Mises stress and deflection. Used by live_view.py.
+"""Draws one simulation's results on the deformed part: von Mises stress and deflection. Used by ui/board.py.
 
 Argument: a JSON file holding folder (a solve's folder), out_path and title.
 Reads job.inp, job.nodes.npz, sim_record.json and job.solve.npz.

@@ -85,7 +85,6 @@ The live view does the same from the browser (see "Watching and running from the
 | `--spending JSON` | Cap for all rounds together, for example `'{"usd": 0.05, "cpu_hours": 1, "gpu_hours": 1}'` (the default in `llm` and `mixed`, and in `rules` when it runs rounds) |
 | `--profile P` | Model placement: `hybrid`, `all_cloud`, `all_local` |
 | `--workdir DIR` | Where the run is written (default `runs/campaigns/<timestamp>`) |
-| `--ui` | Set by the live view when it starts a campaign: questions are answered there, not in a terminal |
 | `--intake-only` | Only read the request into criteria, save them to `intake.json`, and stop |
 | `--plan-only` | Plan the designs, save `plan.json`, and stop |
 | `--from-plan PATH` | Start from the criteria and designs of a saved `plan.json`, with no planner call |
@@ -133,7 +132,7 @@ Each mode is one file in `controller/`, with its settings at the top: who decide
 | `<design_id>/result.json` | The design's final result |
 | `flowchart.svg` | The run as a picture |
 
-At the top of `<timestamp>/`: `ledger.csv` (AuCaM's ledger, one row per stage), `budget.json` (AuCaM's limits, totals and what it holds for running work), `console.txt`, `inbox.jsonl` (what was typed in the live view) and `prompt.json` (the question waiting for an answer, while there is one).
+At the top of `<timestamp>/`: `ledger.csv` (AuCaM's ledger, one row per stage), `budget.json` (AuCaM's limits, totals and what it holds for running work), and `console.txt` (what the terminal showed).
 
 ### Budget and ledger
 
@@ -143,7 +142,7 @@ AuCaM charges a launch the CPUs and GPUs it claims times its run time (`CLAIMS` 
 
 Local tokens are tracked, never limited. They are in the `local_in_tokens` and `local_out_tokens` columns of `ledger.csv`; the watts and $/kWh for their electricity cost are in `settings/llm_config.json`, `local_power`.
 
-### Watching and running from the browser
+### Watching in the browser
 
 ```bash
 python -m ui.live_view                    # http://localhost:8765
@@ -151,19 +150,7 @@ python -m ui.run_flowchart [RUN_FOLDER]   # redraw the flowchart of a finished r
 python -m stages.pictures RUN_FOLDER         # pictures of parts, supports and loads
 ```
 
-One box at the top holds the campaign: its status, the budget bars, the "New campaign" form, its console, the question it is waiting on and what you send it (answers, stop). Below it are the board and the pictures. The ledger is not shown: it is in the run folder (`ledger.csv`) and printed in the terminal. It works next to the terminal: a campaign started in a terminal can be watched and answered from the page. Start `live_view.py` from the repository root, in the campaign's environment (with `ANTHROPIC_API_KEY` set), if you want to launch from it. A campaign it starts goes on if the page or `live_view.py` is closed, and waits at a question until you answer it there.
-
-Launching and sending work only on the default address (this machine). With `--host 0.0.0.0` other machines can watch but not act; to act from another machine, forward the port over SSH (`ssh -L 8765:localhost:8765 you@machine`).
-
-### Starting it from a phone
-
-`start_live_view.sh` starts the live view in the background, so a phone shortcut can run it over SSH:
-
-```bash
-bash ~/Rutgers/hpc/mech_llm/start_live_view.sh
-```
-
-An SSH command does not read your shell settings, so put the key in `~/.config/mech_llm.env` as `export ANTHROPIC_API_KEY=...` (readable by you only: `chmod 600`). What it prints goes to `runs/live_view.log`. To use the page on the phone, forward port 8765 to `localhost:8765` with an SSH app and open `http://localhost:8765`.
+The page only shows the run; you start, answer and stop it in the terminal. The box at the top has the status, the budget bars and the terminal's output. Below it are the board (one row per design, one tile per step) and the pictures. It follows the newest run, or the folder you give it. With `--host 0.0.0.0` other machines on your network can watch too.
 
 ## The full record of a run
 
@@ -177,7 +164,7 @@ Run `run_campaign.py` from the top folder. The browser page and the viewers run 
 run_campaign.py            the command: request in, campaign out
 OVERVIEW.md                the map: the flow, what to read first, where to change things
 campaign/                  a session and its AuCaM campaigns (one per round), the budget and ledger
-  session.py, aucam_run.py, books.py, calls.py, CODE_STRUCTURE.md
+  session.py, keyboard.py, aucam_run.py, books.py, calls.py, CODE_STRUCTURE.md
 controller/                what follows each stage, and what starts next
   base.py, static_mode.py, rules_mode.py, mixed_mode.py, llm_mode.py, controller_llm.py,
   controller_calls.py, controller_prompts.py, campaign_log.py
@@ -186,7 +173,7 @@ agents/                    the model-driven agents
 stages/                    design, setup and solve
   launch.py, design.py, prepare.py, solve.py, pictures.py
 ui/                        the browser page and the flowchart
-  live_view.py, live_control.py, run_flowchart.py
+  live_view.py, page.html, board.py, run_flowchart.py
 core/                      shared by all of the above
   llm.py, processes.py, loading.py, schemas.py, scoring.py, meter.py, runlog.py
 harnesses/                 the subprocess scripts (CAD, faces, mesh, input deck, solver, pictures)

@@ -3,166 +3,55 @@
     campaign = aucam_run.AucamSession(name=..., workdir=..., mode=LLMMode)
     run_session(criteria, jobs, campaign=campaign, workdir=..., name=..., spending=spending)
 
-Each round has its own controller (controller/). When a round ends and the session goes on:
+run_session() at the bottom is the whole story. One round, then:
 
-  1. the evolution agent (evolution.py) reads every design's outcome and returns feedback for the planner, a design
-     to start from
-  2. the user reads that plan, then has the one place to type: feedback has the plan redone with it, Enter accepts
-     the plan, d drops its written feedback, q stops (not with --yes)
-  3. the planner writes the next round's designs, and the user approves them (not with --yes)
+  1. the evolution agent (evolution.py) reads every design's outcome and writes feedback for the planner
+  2. you read it and may answer: feedback has it redone, Enter accepts it, d drops its written feedback, q stops
+  3. the planner writes the next round's designs, and you approve them
+  (with --yes nothing is asked)
 
-Every question can be answered in the terminal or in the live view (Keyboard).
-
-A design that fails too often is stopped on its own (failure_limit): that never ends a round.
 The session ends when `goal` designs of all rounds meet every limit, the budget is used up, `rounds` rounds have run, or
-the user stops it.
+you stop it. A design that fails too often is stopped on its own (failure_limit); that never ends a round.
 
-Budget. The spending limits are for the whole session, and the ledger (books.py) is what counts: it holds what
-AuCaM charged every round and what the plain calls between rounds cost. A round is a campaign whose limits are
-what is left, divided by the rounds left when the mode says splits_budget, otherwise all of it. While rounds remain,
-cloud_reserve_usd is held back for the calls between rounds. Every call counts, the first plan included.
+The spending limits are for the whole session. A round gets what is left (books.round_share): divided by the rounds left
+when the mode says splits_budget, otherwise all of it. While rounds remain, cloud_reserve_usd is held back for the calls
+between rounds.
 """
 import json
 import pathlib
-import queue
 import sys
-import threading
-import time
 from dataclasses import dataclass, field
 
-from core import scoring
-from agents import evolution
+from agents import evolution, planner
 from campaign import books
-from agents import planner
-from core import runlog
+from campaign.keyboard import STOP_WORDS, Keyboard
 from controller.base import RoundInfo
-
-STOP_WORDS = ("stop", "q")
+from core import runlog, scoring
 
 # round end reasons after which another round may follow; "compute_exhausted" too, when the round had only a share
 NEXT_ROUND_AFTER = ("llm_end_round", "no_further_work", "all_finished")
 
 
-class Keyboard:
-    """The one reader of what you type: answers to the questions between rounds, and "stop" (or "q") at any time.
-
-    Lines come from the terminal and, with a session folder, from the live view (<folder>/inbox.jsonl, one
-    {"text": ...} per line). The question waiting for an answer is in <folder>/prompt.json, which the live view shows.
-    `stop` is an Event that is set for good once stop was typed: the running round ends at once, and every later
-    question is answered "q"."""
-
-    def __init__(self, folder=None, from_view=False):
-        self.folder = pathlib.Path(folder) if folder else None
-        self.from_view = from_view           # started by the live view: there is no terminal
-        self.lines = queue.Queue()
-        self.threads = None
-        self.closed = False                  # the terminal's input is closed
-        self.stop = threading.Event()
-
-    def _put(self, line):
-        line = line.strip()
-        runlog.write("typed", text=line)
-        if line.lower() in STOP_WORDS:
-            self.stop.set()
-        self.lines.put(line)
-
-    def _read_terminal(self):
-        try:
-            for line in sys.stdin:
-                self._put(line)
-        except (OSError, ValueError):
-            pass
-        self.closed = True
-
-    def _read_inbox(self):
-        path, done = self.folder / "inbox.jsonl", 0
-        while True:
-            try:
-                data = path.read_bytes()
-            except OSError:
-                data = b""
-            end = data.rfind(b"\n") + 1          # whole lines only
-            for raw in data[done:end].splitlines():
-                try:
-                    text = str(json.loads(raw)["text"])
-                except (ValueError, KeyError, TypeError):
-                    continue
-                print(f"[live view] {text}", flush=True)
-                self._put(text)
-            done = max(done, end)
-            time.sleep(0.5)
-
-    def feed(self):
-        """The queue of typed lines; starts reading on the first call."""
-        if self.threads is None:
-            targets = [] if self.from_view else [self._read_terminal]
-            if self.folder is not None:
-                targets.append(self._read_inbox)
-            self.threads = [threading.Thread(target=t, daemon=True) for t in targets]
-            for t in self.threads:
-                t.start()
-        return self.lines
-
-    def drain(self):
-        """Lines typed before the question was asked: taken off the queue, so they cannot answer it."""
-        out = []
-        while True:
-            try:
-                line = self.lines.get_nowait()
-            except queue.Empty:
-                if out:
-                    runlog.write("typed_before_question", lines=out)
-                return out
-            if line:
-                out.append(line)
-
-    def _show(self, question):
-        """Keep the question waiting for an answer where the live view can see it (None: answered)."""
-        if self.folder is None:
-            return
-        path = self.folder / "prompt.json"
-        if question is None:
-            path.unlink(missing_ok=True)
-        else:
-            path.write_text(json.dumps({"question": question.strip(), "asked": time.time()}))
-
-    def ask(self, prompt):
-        """The next line typed or sent. Raises EOFError when nothing can answer. After stop the answer is always "q"."""
-        self.feed()
-        if self.stop.is_set():
-            print(prompt + "q (stopped)", flush=True)
-            runlog.write("answer", question=prompt.strip(), answer="q", by="code: stopped earlier")
-            return "q"
-        print(prompt, end="", flush=True)
-        self._show(prompt)
-        runlog.write("question", question=prompt.strip())
-        try:
-            while True:
-                try:
-                    answer = self.lines.get(timeout=0.5)
-                    runlog.write("answer", question=prompt.strip(), answer=answer, by="user")
-                    return answer
-                except queue.Empty:
-                    if self.closed:
-                        runlog.write("answer", question=prompt.strip(), answer=None, by="nobody: input closed")
-                        raise EOFError
-        finally:
-            self._show(None)
-
-
-def _ask(keyboard, prompt, on_eof):
-    try:
-        return keyboard.ask(prompt)
-    except EOFError:
-        return on_eof
-
-
 @dataclass
 class Session:
+    # what was asked for
+    criteria: object                     # planner.Criteria, the same in every round
+    campaign: object                     # aucam_run.AucamSession
+    workdir: pathlib.Path
+    name: str
+    goal: int                            # designs that must meet every limit, over all rounds
+    spending: dict | None                # the limits of the whole session
+    max_rounds: int
+    keyboard: Keyboard
+    profile: str | None = None
+    approve: bool = True                 # show each round's designs and wait
+    interactive: bool = True             # someone can type
+    # what happened
     rounds: list = field(default_factory=list)       # one dict per round, as written to session.json
     outcomes: list = field(default_factory=list)     # evolution.Outcome, every design of every round
-    criteria: object = None                          # planner.Criteria, the same in every round
-    end_reason: str = ""
+    tips: list = field(default_factory=list)         # what you typed about the evolution agent's plans
+    earlier: list = field(default_factory=list)      # the evolution agent's feedback of the earlier rounds
+    end_reason: str = ""                             # set by the step that ends the session
 
     def meeting(self):
         """The designs that meet every limit. A script seen twice counts once."""
@@ -186,25 +75,53 @@ class Session:
         ranked = scoring.rank(rows, evolution.limits_of(self.criteria), self.criteria.value("priorities"))
         return [meeting[int(d["design_id"])] for d in ranked]
 
+    def budget_used_up(self):
+        return books.used_up(self.spending, self.campaign.spent())
 
-# ---------------- the end of a round ----------------
-def next_step(end_reason, mode, round_no, rounds, met, goal, used_up):
-    """Why the session ends after this round, or None when another round follows."""
-    if met >= goal:
-        return "requirements_met"
-    # "requirements_met" with too few here: the campaign counted a design that repeats an earlier round's script
-    goes_on = end_reason in NEXT_ROUND_AFTER + ("requirements_met",) or (
-        end_reason == "compute_exhausted" and mode.splits_budget)
-    if not goes_on:
-        return end_reason
-    if used_up:
-        return "compute_exhausted"
-    return "max_rounds" if round_no >= rounds else None
+    def save(self):
+        """Write session.json."""
+        best = [{"design_id": o.design_id, "round": o.round} for o in self.best_first()]
+        (self.workdir / "session.json").write_text(json.dumps(
+            {"name": self.name, "request": self.criteria.brief.request, "end_reason": self.end_reason,
+             "rounds": self.rounds, "meeting": best}, indent=1, default=str))
 
 
-# ---------------- what a round produced ----------------
+# ---------------- a round ----------------
+def check_before_round(s):
+    if s.keyboard.stop.is_set():
+        s.end_reason = "stopped_by_user"
+    elif s.budget_used_up():                         # the plan or an earlier round took it
+        s.end_reason = "compute_exhausted"
+
+
+def play_round(s, k, jobs, feedback, hints, save_plan, report):
+    """Round k as one AuCaM campaign. Returns its aucam_run.RoundRun."""
+    multi, mode = s.max_rounds > 1, s.campaign.mode
+    folder = s.workdir / f"round_{k}" if multi else s.workdir
+    run_id = f"{s.name}_r{k}" if multi else s.name
+    if save_plan:
+        save_plan(folder, s.criteria.brief.request, s.criteria, jobs)
+    share = books.round_share(s.spending, s.campaign.spent(), s.max_rounds - k + 1, mode.splits_budget,
+                              mode.cloud_reserve_usd)
+    if multi:
+        print(f"\n=== round {k} of at most {s.max_rounds} ===" + (f"  budget {share}" if share else ""))
+    run = s.campaign.run_round(
+        jobs, workdir=folder, name=run_id, spending=share, echo=True, stop=s.keyboard.stop, first_hints=hints,
+        goal=max(1, s.goal - len(s.meeting())),      # designs of earlier rounds count
+        variant_planner=planner.variant_planner(s.criteria, profile=s.profile, feedback=feedback),
+        round_info=RoundInfo(k, s.max_rounds, feedback or "") if multi else None)
+    s.outcomes += collect(run, k)
+    s.rounds.append({"round": k, "run_id": run_id, "folder": str(folder), "end_reason": run.end_reason,
+                     "criteria": s.criteria.as_dict(),
+                     "designs": [evolution.summary_row(o, s.criteria) for o in s.outcomes if o.round == k]})
+    s.save()
+    if report:
+        report(run, run_id, folder)
+    return run
+
+
 def collect(run, round_no):
-    """One Outcome per design of a finished campaign."""
+    """One Outcome per design of a finished round."""
     out = []
     for design_id, result in run.results.items():
         state = run.controller.designs[design_id]
@@ -215,10 +132,72 @@ def collect(run, round_no):
     return out
 
 
+def check_after_round(s, run, k):
+    """Set s.end_reason unless another round follows."""
+    if s.max_rounds == 1:
+        s.end_reason = run.end_reason
+        return
+    met = len(s.meeting())
+    print(f"\nround {k} ended: {run.end_reason}; {met} of {s.goal} designs needed meet every limit")
+    # "requirements_met" with too few here: the round counted a design that repeats an earlier round's script
+    goes_on = run.end_reason in NEXT_ROUND_AFTER + ("requirements_met",) or (
+        run.end_reason == "compute_exhausted" and s.campaign.mode.splits_budget)
+    if met >= s.goal:
+        s.end_reason = "requirements_met"
+    elif not goes_on:
+        s.end_reason = run.end_reason
+    elif s.budget_used_up():
+        s.end_reason = "compute_exhausted"
+    elif k >= s.max_rounds:
+        s.end_reason = "max_rounds"
+    elif s.keyboard.stop.is_set():
+        s.end_reason = "stopped_by_user"
+
+
+# ---------------- between rounds: the evolution agent ----------------
+def agree_on_advice(s, run, k):
+    """The evolution agent's advice for round k + 1, redone for as long as you type feedback on it."""
+    typed, draft = [], None
+    while True:
+        with s.campaign.model_calls("evolution", k + 1):
+            print("\nasking the evolution agent...")
+            advice = evolution.review(
+                s.criteria, s.outcomes, round_no=k, rounds=s.max_rounds, end_reason=run.end_reason,
+                notes=controller_notes(run), earlier=s.earlier, tips=s.tips, draft=draft, profile=s.profile)
+        show_advice(s, advice, k + 1)
+        runlog.write("evolution_advice", round=k + 1, diagnosis=advice.diagnosis, feedback=advice.feedback,
+                     start_from=advice.start_from, change=advice.change, error=advice.error)
+        if not (s.approve and s.interactive):
+            break
+        text = s.keyboard.ask_or("\nYour feedback (the plan is redone with it), or Enter to accept the plan, d to "
+                                 "drop its written feedback, q to stop: ", "")
+        if text.lower() in STOP_WORDS:
+            s.end_reason = "stopped_by_user"
+            return advice
+        if text.lower() == "d":
+            advice.feedback, advice.change = "", None
+        if text.lower() in ("", "d"):
+            break
+        s.tips.append(text)
+        typed.append(text)
+        draft = None if advice.error else advice     # what you were answering
+        if s.budget_used_up():
+            print("the budget is used up, so the agent cannot be asked again")
+            break
+    if advice.feedback:
+        s.earlier.append(advice.feedback)
+    s.rounds[-1].update(tips=typed, diagnosis=advice.diagnosis, feedback=advice.feedback,
+                        start_from=advice.start_from, agent_error=advice.error)
+    s.save()
+    if s.budget_used_up():
+        s.end_reason = "compute_exhausted"
+    return advice
+
+
 def controller_notes(run, limit=15):
     """What the controller decided and advised during the round, newest last."""
     notes = []
-    for row in run.decisions:
+    for row in run.controller.log.decisions:
         for a in row.get("applied") or []:
             text = " ".join(x for x in (a.get("why"), a.get("advice")) if x)
             if text:
@@ -226,21 +205,21 @@ def controller_notes(run, limit=15):
     return notes[-limit:]
 
 
-# ---------------- between rounds ----------------
-def show_proposal(advice, session, round_no):
+def show_advice(s, advice, round_no):
     """Everything the evolution agent wants to send on to round round_no."""
     if advice.error:
         print(f"evolution agent unavailable ({advice.error}): a plain summary of the failures would be sent")
     else:
         print(f"\nEvolution agent:\n  diagnosis: {advice.diagnosis}")
     print(f"\nWhat would be sent to the planner of round {round_no}:\n  feedback: {advice.feedback}")
-    start = evolution.pick_start(advice.start_from, session.outcomes, session.criteria)
+    start = evolution.pick_start(advice.start_from, s.outcomes, s.criteria)
     if start is not None:
         print(f"  one design starts from the script of {start.design_id} (round {start.round})")
         if advice.change and advice.start_from == start.design_id:
             print(f"  change to that script: {advice.change}")
 
 
+# ---------------- between rounds: the planner ----------------
 def planner_feedback(advice, tips):
     parts = [advice.feedback] if advice.feedback else []
     if tips:
@@ -248,190 +227,95 @@ def planner_feedback(advice, tips):
     return "\n\n".join(parts)
 
 
-def next_jobs(criteria, session, advice, feedback, *, round_no, n, profile, approve, keyboard):
-    """(jobs, first_hints) of round `round_no`, or None when the user stops the session."""
-    start = evolution.pick_start(advice.start_from, session.outcomes, criteria)
-    runlog.write("start_design", round=round_no, asked_for=advice.start_from,
+def plan_round(s, advice, feedback, k, n):
+    """(jobs, first hints) of round k: n designs, one of them from the script the evolution agent picked."""
+    try:
+        with s.campaign.model_calls("plan", k):
+            return _plan_until_approved(s, advice, feedback, k, n)
+    except Exception as e:                           # keep the results so far
+        print("the planner could not write the next round:", f"{type(e).__name__}: {e}"[:300])
+        s.end_reason = "planner_failed"
+        return [], {}
+
+
+def _plan_until_approved(s, advice, feedback, k, n):
+    start = evolution.pick_start(advice.start_from, s.outcomes, s.criteria)
+    runlog.write("start_design", round=k, asked_for=advice.start_from,
                  chosen=None if start is None else start.design_id)
-    n_new = max(0, n - 1) if start is not None else n
-    history = [evolution.summary_row(o, criteria) for o in session.outcomes]
-    base_seed = 12345 + 1000 * (round_no - 1)
-    notes = []
+    seed = 12345 + 1000 * (k - 1)
+    first_jobs, hints = [], {}
+    if start is not None:
+        job = evolution.seed_job(start, s.criteria, k, seed + 9)
+        change = advice.change if advice.start_from == start.design_id else None
+        first_jobs, hints = [job], {job.design_id: evolution.seed_hint(start, s.criteria, change)}
+    n_new = max(0, n - len(first_jobs))
+    history = [evolution.summary_row(o, s.criteria) for o in s.outcomes]
+    changes = []                                     # what you asked to change
     while True:
-        items = (planner.plan(criteria, n_new, notes, feedback=feedback, history=history, profile=profile)
-                 if n_new else [])
-        jobs = planner.jobs_from(criteria, items, seed=base_seed, round=round_no)
-        hints = {}
-        if start is not None:
-            job = evolution.seed_job(start, criteria, round_no, base_seed + 9)
-            change = advice.change if advice.start_from == start.design_id else None
-            hints[job.design_id] = evolution.seed_hint(start, criteria, change)
-            jobs = [job] + jobs
-        if not approve:
+        items = planner.plan(s.criteria, n_new, changes, feedback=feedback, history=history,
+                             profile=s.profile) if n_new else []
+        jobs = first_jobs + planner.jobs_from(s.criteria, items, seed=seed, round=k)
+        if not s.approve:
             return jobs, hints
-        print("\n" + planner.describe(criteria))
-        print(f"\nDesigns of round {round_no}:")
+        print("\n" + planner.describe(s.criteria))
+        print(f"\nDesigns of round {k}:")
         for job in jobs:
-            origin = f"  (starts from {job.parent_ids[0]})" if job.parent_ids else ""
-            print(f"  - {job.intent}{origin}")
-        keyboard.drain()
-        text = _ask(keyboard, f"\nEnter to launch round {round_no}, q to stop, or type a change to the designs: ", "q")
-        if not text:
-            return jobs, hints
+            print(f"  - {job.intent}" + (f"  (starts from {job.parent_ids[0]})" if job.parent_ids else ""))
+        text = s.keyboard.ask_or(f"\nEnter to launch round {k}, q to stop, or type a change to the designs: ", "q")
         if text.lower() in STOP_WORDS:
-            return None
-        notes.append(text)
+            s.end_reason = "stopped_by_user"
+        if not text or s.end_reason:
+            return jobs, hints
+        changes.append(text)
 
 
 # ---------------- the session ----------------
+def finish(s):
+    """Save and print how the session ended."""
+    s.save()
+    best = s.best_first()
+    runlog.write("session_end", rounds=len(s.rounds), reason=s.end_reason,
+                 meet_every_limit=[{"design_id": o.design_id, "round": o.round} for o in best])
+    if s.max_rounds > 1:
+        print(f"\nsession {s.name} ended after {len(s.rounds)} round(s): {s.end_reason}")
+    names = ", ".join(f"{o.design_id} (round {o.round})" for o in best)
+    print(f"designs that meet every limit, best first by the request's priorities: {names or 'none'}")
+    if s.max_rounds > 1:                             # a single round's report has shown the ledger
+        print("\nThe ledger, one row per stage (also in", str(s.campaign.book.path) + ")")
+        print(books.table(s.campaign.book.rows()))
+        if s.spending:
+            spent = s.campaign.spent()
+            print("charged against the limits:", {k: spent.get(k, 0) for k in s.spending}, "of", s.spending)
+        print("session log", s.workdir / "session.json")
+
+
 def run_session(criteria, jobs, *, campaign, workdir, name, goal=None, spending=None, rounds=1, profile=None,
-                approve=True, save=None, report=None, keyboard=None, interactive=None, echo=True):
-    """Run the rounds of one request in `campaign` (an aucam_run.AucamSession) and return a Session.
-
-    criteria, jobs: the first round's, already approved. goal: designs that must meet every limit, over all rounds
-    (None: the mode's). spending: the campaign's limits. rounds: the most rounds to run.
-    save(folder, request, criteria, jobs): writes a round's plan.json. report(run, run_id, folder): prints a round's results."""
-    multi = rounds > 1
-    keyboard = keyboard or Keyboard()
-    interactive = sys.stdin.isatty() if interactive is None else interactive
-    keyboard.feed()
-    n, mode = len(jobs), campaign.mode
-    goal = goal or mode.goal
-    request = criteria.brief.request
-    session = Session(criteria=criteria)
-    tips, earlier = [], []
-    feedback, hints = None, {}
-    workdir.mkdir(parents=True, exist_ok=True)
-
-    def write():
-        (workdir / "session.json").write_text(json.dumps(
-            {"name": name, "request": request, "end_reason": session.end_reason,
-             "rounds": session.rounds,
-             # the designs that meet every limit, best first: what experiments/results.py counts
-             "meeting": [{"design_id": o.design_id, "round": o.round} for o in session.best_first()]},
-            indent=1, default=str))
-
-    def show_meeting():
-        names = ", ".join(f"{o.design_id} (round {o.round})" for o in session.best_first())
-        print(f"designs that meet every limit, best first by the request's priorities: {names or 'none'}")
-
-    k = 1
-    while True:
-        if keyboard.stop.is_set():
-            session.end_reason = "stopped_by_user"
+                approve=True, save_plan=None, report=None, keyboard=None):
+    """Run the rounds of one request and return the Session. criteria, jobs: the first round's, already approved.
+    save_plan(folder, request, criteria, jobs) writes a round's plan.json; report(run, run_id, folder) prints a round's
+    results. The others are fields of Session."""
+    s = Session(criteria=criteria, campaign=campaign, workdir=workdir, name=name, goal=goal or campaign.mode.goal,
+                spending=spending, max_rounds=rounds, keyboard=keyboard or Keyboard(), profile=profile,
+                approve=approve, interactive=sys.stdin.isatty())
+    s.workdir.mkdir(parents=True, exist_ok=True)
+    s.keyboard.start()
+    n = len(jobs)
+    k, feedback, hints = 1, None, {}
+    while True:                          # a step that ends the session sets s.end_reason
+        check_before_round(s)
+        if s.end_reason:
             break
-        if books.used_up(spending, campaign.spent()):    # the plan or an earlier round took it
-            session.end_reason = "compute_exhausted"
+        run = play_round(s, k, jobs, feedback, hints, save_plan, report)
+        check_after_round(s, run, k)
+        if s.end_reason:
             break
-        folder = workdir / f"round_{k}" if multi else workdir
-        run_id = f"{name}_r{k}" if multi else name
-        if save:
-            save(folder, request, session.criteria, jobs)
-        share = books.round_share(spending, campaign.spent(), rounds - k + 1, mode.splits_budget,
-                                  mode.cloud_reserve_usd)
-        kept = len(session.meeting())
-        if multi:
-            print(f"\n=== round {k} of at most {rounds} ===" + (f"  budget {share}" if share else ""))
-        run = campaign.run_round(
-            jobs, workdir=folder, name=run_id, spending=share, echo=echo, stop=keyboard.stop,
-            goal=max(1, goal - kept),                   # designs of earlier rounds count
-            variant_planner=planner.variant_planner(session.criteria, profile=profile, feedback=feedback),
-            round_info=RoundInfo(k, rounds, feedback or "") if multi else None,
-            first_hints=hints)
-        session.outcomes += collect(run, k)
-        record = {"round": k, "run_id": run_id, "folder": str(folder), "end_reason": run.end_reason,
-                  "criteria": session.criteria.as_dict(),
-                  "designs": [evolution.summary_row(o, session.criteria) for o in session.outcomes if o.round == k]}
-        session.rounds.append(record)
-        if multi:
-            write()
-        if report:
-            report(run, run_id, folder)
-        if not multi:
-            session.end_reason = run.end_reason
-            write()
-            runlog.write("session_end", rounds=k, reason=session.end_reason,
-                         meet_every_limit=[{"design_id": o.design_id, "round": o.round} for o in session.best_first()])
-            show_meeting()
-            return session
-
-        met = len(session.meeting())
-        why = next_step(run.end_reason, mode, k, rounds, met, goal,
-                        books.used_up(spending, campaign.spent()))
-        print(f"\nround {k} ended: {run.end_reason}; {met} of {goal} designs needed meet every limit")
-        if why:
-            session.end_reason = why
+        advice = agree_on_advice(s, run, k)
+        if s.end_reason:
             break
-
-        # ---- between rounds ----
-        if keyboard.stop.is_set():
-            session.end_reason = "stopped_by_user"
+        feedback = planner_feedback(advice, s.tips)
+        jobs, hints = plan_round(s, advice, feedback, k + 1, n)
+        if s.end_reason:
             break
-        messages = []                               # what the user typed about this plan
-        stopped, draft = False, None
-        while True:                                 # again for each piece of feedback on the plan
-            with campaign.model_calls("evolution", k + 1):
-                print("\nasking the evolution agent...")
-                advice = evolution.review(
-                    session.criteria, session.outcomes, round_no=k, rounds=rounds, end_reason=run.end_reason,
-                    notes=controller_notes(run), earlier=earlier, tips=tips, draft=draft, profile=profile)
-            show_proposal(advice, session, k + 1)
-            runlog.write("evolution_advice", round=k + 1, diagnosis=advice.diagnosis, feedback=advice.feedback,
-                         start_from=advice.start_from, change=advice.change, error=advice.error)
-            if not (approve and interactive):
-                break
-            keyboard.drain()
-            text = _ask(keyboard, "\nYour feedback (the plan is redone with it), or Enter to accept the plan, d to "
-                                  "drop its written feedback, q to stop: ", "")
-            if not text:
-                break
-            if text.lower() in STOP_WORDS:
-                stopped = True
-                break
-            if text.lower() == "d":
-                advice.feedback, advice.change = "", None
-                break
-            tips.append(text)
-            messages.append(text)
-            draft = None if advice.error else advice     # what the user was answering
-            if books.used_up(spending, campaign.spent()):
-                print("the budget is used up, so the agent cannot be asked again")
-                break
-        if stopped:
-            session.end_reason = "stopped_by_user"
-            break
-        if advice.feedback:
-            earlier.append(advice.feedback)
-        record.update(tips=messages, diagnosis=advice.diagnosis, feedback=advice.feedback,
-                      start_from=advice.start_from, agent_error=advice.error)
-        write()
-        if books.used_up(spending, campaign.spent()):
-            session.end_reason = "compute_exhausted"
-            break
-        feedback = planner_feedback(advice, tips)
-        try:
-            with campaign.model_calls("plan", k + 1):
-                planned = next_jobs(session.criteria, session, advice, feedback, round_no=k + 1, n=n,
-                                    profile=profile, approve=approve, keyboard=keyboard)
-        except Exception as e:                       # keep the results so far
-            print("the planner could not write the next round:", f"{type(e).__name__}: {e}"[:300])
-            session.end_reason = "planner_failed"
-            break
-        if planned is None:
-            session.end_reason = "stopped_by_user"
-            break
-        jobs, hints = planned
         k += 1
-
-    write()
-    print(f"\nsession {name} ended after {k} round(s): {session.end_reason}")
-    runlog.write("session_end", rounds=k, reason=session.end_reason,
-                 meet_every_limit=[{"design_id": o.design_id, "round": o.round} for o in session.best_first()])
-    show_meeting()
-    print("\nThe ledger, one row per stage (also in", str(campaign.book.path) + ")")
-    print(books.table(campaign.book.rows()))
-    if spending:
-        spent = campaign.spent()
-        print("charged against the limits:", {k: spent.get(k, 0) for k in spending}, "of", spending)
-    print("session log", workdir / "session.json")
-    return session
+    finish(s)
+    return s

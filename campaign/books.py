@@ -183,7 +183,7 @@ class Ledger:
             return [dict(r) for r in self._rows.values() if all(r.get(k) == v for k, v in match.items())]
 
     def save_budget(self, view):
-        """Keep AuCaM's totals of the running round (obs["budget"]) on disk for live_view.py."""
+        """Keep AuCaM's totals of the running round (obs["budget"]) on disk for the live view."""
         now = {k: dict(view.get(k) or {}) for k in ("limits", "spent", "in_flight")}
         if now != self._budget:
             self._budget = now

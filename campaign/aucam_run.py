@@ -332,7 +332,7 @@ class AucamSession:
         if stop is not None:
             controller.stop = stop
             controller.log.event("type stop (or q) and press Enter to end the run")
-        # live_view.py: where this round's session is, and the limits of the round
+        # for the live view: where this round's session is, and the limits of the round
         (controller.workdir / "run.json").write_text(json.dumps(
             {"run_id": name, "session": str(self.workdir), "round": controller.round_no, "spending": spending or {}}))
         spec = build_spec(controller, {k: v for k, v in (spending or {}).items() if v}, self.summary_path)

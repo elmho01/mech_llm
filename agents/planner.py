@@ -15,6 +15,7 @@ Two model calls with code between them:
 """
 import json
 import pathlib
+import textwrap
 from dataclasses import dataclass
 from typing import Optional
 
@@ -211,6 +212,8 @@ def _check_plan(obj, n, used):
             text[name] = getattr(d, name).strip()
             if not text[name]:
                 raise ValueError(f"{name} is empty")
+            if name == "intent":                     # one line about the design: not worth asking again for
+                text[name] = textwrap.shorten(text[name], limit, placeholder="...")
             if len(text[name]) > limit:
                 raise ValueError(f"{name} is {len(text[name])} characters, at most {limit}")
         if _key(text["intent"]) in seen:

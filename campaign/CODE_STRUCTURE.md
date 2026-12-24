@@ -33,7 +33,8 @@ waiting threads (the broker), the stage functions, and the books (the ledger).
 ### campaign/ — a session and its AuCaM campaigns
 | File | What it holds |
 |---|---|
-| `session.py` | `run_session`: the rounds, the questions between rounds (evolution agent, plan, approvals), `Keyboard` (the one reader of what you type), `next_step`. |
+| `session.py` | `run_session`: the loop over the rounds, one function per step (`play_round`, `check_after_round`, `agree_on_advice`, `plan_round`, `finish`). `Session` holds what was asked for and what happened. |
+| `keyboard.py` | `Keyboard`: the one reader of what you type (answers and stop). |
 | `aucam_run.py` | What the machine has and each stage takes (`CPUS`, `GPU_SLOTS`, `PARALLEL`, `CLAIMS`, `LIMITS`). The workflows: `_run_stage`, `call_block`, `_watch` (the heartbeat), `FlowBridge` (a stage's programs as AsyncFlow tasks). `build_spec`. `AucamSession`: `run_round`, `model_calls` for the calls between rounds, `spent()`. |
 | `calls.py` | Model calls inside a round: `Broker` (the waiting threads), `Request` (what a call workflow runs), `through` / `run_in` (route a thread's calls through the broker). |
 | `books.py` | `Ledger`: `file` (an AuCaM result), `book` (calls between rounds); `ledger.csv`, `budget.json`. `Budget`: a round's limits, what AuCaM charged it, `has_room()`. `round_share`, `used_up`. |
@@ -61,7 +62,7 @@ switch), `loading.py` (prompts and materials), `schemas.py` (every record, `RunS
 `runlog.py`.
 
 ### Others
-`agents/` the model agents (planner, setup, CAD review, evolution) · `ui/live_view.py` the live page ·
+`agents/` the model agents (planner, setup, CAD review, evolution) · `ui/` the live page (`live_view.py`, `page.html`) and what it shows (`board.py`) ·
 `prompts/` · `settings/`.
 
 ## The life of a round

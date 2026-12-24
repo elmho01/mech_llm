@@ -43,15 +43,13 @@ Every round is one AuCaM campaign (aucam_run.py): AuCaM starts every stage and m
 the ledger (ledger.csv in the run folder, one row per stage) is the only book. The planner and the evolution agent
 between rounds are plain calls, booked in the same ledger.
 
-The live view (python -m ui.live_view) can also launch a campaign, answer its questions and stop it. It
-starts this script with --ui.
+To watch a run in the browser: python -m ui.live_view. You start, answer and stop it here, in the terminal.
 
 The cloud models need ANTHROPIC_API_KEY. Output goes to runs/campaigns/.
 """
 import argparse
 import datetime
 import json
-import os
 import pathlib
 import select
 import sys
@@ -64,6 +62,7 @@ from ui import run_flowchart
 from core import runlog
 from campaign import session
 from campaign.aucam_run import AucamSession
+from campaign.keyboard import Keyboard
 from controller.llm_mode import BOUNDS, LLMMode
 from controller.mixed_mode import MixedMode
 from controller.rules_mode import RulesMode
@@ -246,7 +245,7 @@ def print_report(run, name, workdir, book):
         print("flowchart skipped:", repr(e))
 
 
-# ---------------- what the live view reads ----------------
+# ---------------- the output, for the live view ----------------
 class _Tee:
     """The terminal's output, also kept in <run folder>/console.txt for the live view."""
 
@@ -264,12 +263,6 @@ class _Tee:
 
     def __getattr__(self, name):
         return getattr(self.stream, name)
-
-
-def announce(workdir):
-    """OUT/live.json: the run the live view shows unless it is given another."""
-    OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "live.json").write_text(json.dumps({"pid": os.getpid(), "workdir": str(workdir.resolve())}))
 
 
 # ---------------- the command ----------------
@@ -291,8 +284,6 @@ def parse_args(argv=None):
     ap.add_argument("--spending", help='JSON cap, for example \'{"usd": 0.05, "cpu_hours": 1, "gpu_hours": 1}\'')
     ap.add_argument("--profile", choices=list(llm.config()["profiles"]))
     ap.add_argument("--workdir", help="where the run is written")
-    ap.add_argument("--ui", action="store_true",
-                    help="started by the live view: questions are answered there, not in a terminal")
     ap.add_argument("--intake-only", action="store_true", help="save the criteria to intake.json and stop")
     ap.add_argument("--plan-only", action="store_true", help="save plan.json and stop")
     ap.add_argument("--from-plan", metavar="PATH", help="start from a saved plan.json instead of the planner")
@@ -316,33 +307,28 @@ def main(argv=None):
     name = f"campaign_{mode.mode}_{stamp}"
     workdir = pathlib.Path(args.workdir) if args.workdir else OUT / stamp
     workdir.mkdir(parents=True, exist_ok=True)
+    OUT.mkdir(parents=True, exist_ok=True)      # for the summary
     spending = books.limits_from_option(args.spending, mode.model_decides or rounds > 1)
 
-    keyboard = session.Keyboard(workdir, from_view=args.ui)
-    console = None
-    if not args.ui:                  # with --ui the live view already sends the output to console.txt
-        (workdir / "inbox.jsonl").unlink(missing_ok=True)
-        console = open(workdir / "console.txt", "a")
-        sys.stdout = _Tee(sys.stdout, console)
-    announce(workdir)
+    keyboard = Keyboard()
+    console = open(workdir / "console.txt", "a")
+    sys.stdout = _Tee(sys.stdout, console)
     if not (args.intake_only or args.plan_only):
         print(describe_checks(mode, changed, goal, rounds, round_check))
     campaign = AucamSession(name=name, workdir=workdir, mode=mode, settings=changed, round_check_every=round_check,
                             summary_path=str(OUT / f"{name}_summary.txt"))
-    interactive = args.ui or sys.stdin.isatty()
-    runlog.write("request", request=request, spending=spending, options=vars(args), interactive=interactive)
+    runlog.write("request", request=request, spending=spending, options=vars(args),
+                 interactive=sys.stdin.isatty())
     try:
-        return drive(campaign, request, args, workdir, name, goal, spending, rounds, keyboard, interactive, saved)
+        return drive(campaign, request, args, workdir, name, goal, spending, rounds, keyboard, saved)
     finally:
-        (workdir / "prompt.json").unlink(missing_ok=True)
-        if console is not None:
-            sys.stdout = sys.stdout.stream
-            console.close()
+        sys.stdout = sys.stdout.stream
+        console.close()
 
 
-def drive(campaign, request, args, workdir, name, goal, spending, rounds, keyboard, interactive, saved=None):
+def drive(campaign, request, args, workdir, name, goal, spending, rounds, keyboard, saved=None):
     """The plan, then the rounds. Returns the exit code."""
-    keyboard.feed()
+    keyboard.start()
     planned = saved
     try:
         if args.intake_only:
@@ -374,8 +360,7 @@ def drive(campaign, request, args, workdir, name, goal, spending, rounds, keyboa
 
     session.run_session(
         criteria, jobs, campaign=campaign, workdir=workdir, name=name, goal=goal, spending=spending,
-        rounds=rounds, profile=args.profile, approve=not args.yes, save=save_plan, keyboard=keyboard,
-        interactive=interactive,
+        rounds=rounds, profile=args.profile, approve=not args.yes, save_plan=save_plan, keyboard=keyboard,
         report=lambda run, run_id, folder: print_report(run, run_id, folder, campaign.book))
     return 0
 

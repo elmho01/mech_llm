@@ -61,8 +61,7 @@ The output of a run is in `runs/campaigns/<timestamp>/` (see README, "What a run
 | Tokens and dollars of a model call, which only our code sees; its workflow reports them to AuCaM | `llm.py`, `meter.py` |
 | Each model call of a campaign run as an AuCaM workflow | `calls.py`, `aucam_run.call_block` |
 | The price of a cloud call (token prices per model) | `llm.py`, `settings/llm_config.json` |
-| Local tokens: electricity cost (`local_power` watts and $/kWh); never limited | `settings/llm_config.json`, shown by `live_view.py` |
-| Starting, answering and stopping a campaign from the browser | `live_view.py`, `live_control.py` |
+| Local tokens: electricity cost (`local_power` watts and $/kWh); never limited | `settings/llm_config.json` |
 | The limits of a campaign (enforced by AuCaM), what AuCaM says is spent, whether there is room for more | `books.py`, `aucam_run.build_spec` |
 | The default limits (`campaign/books.py`, `DEFAULT_LIMITS`) and the `--spending` option | `run_campaign.py` |
 | The limits AuCaM enforces per stage | `aucam_run.py`, `LIMITS` |

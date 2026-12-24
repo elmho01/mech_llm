@@ -213,7 +213,7 @@ class StageController(CampaignController):
         self.started = False
         self.ended = False
         self.end_reason = None
-        self.stop = threading.Event()           # set when you type stop (session.Keyboard)
+        self.stop = threading.Event()           # set when you type stop (keyboard.py)
         self.switch = processes.Switch()        # fired by _end: stops what is running
         self.broker = calls.Broker(self.switch, name)     # model calls waiting to become workflows (calls.py)
         self.lost = 0                           # completions that matched no design
