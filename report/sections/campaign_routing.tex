@@ -8,13 +8,15 @@
 
 In this implementation, a session proceeds in rounds, and each round is run as one campaign. A campaign contains five kinds of workflow: design, setup, solve, local model call, and cloud model call. Between campaigns, the results are reviewed, new designs are planned, and the user approves the plan. The next campaign then draws on the budget that remains and works toward the designs that are still needed.
 
-\subsection{Why a Campaign Manager}
+\subsection{Benefits of a Campaign Manager}
 
 A typical script fixes the order and number of runs in advance, handles only the failures that its author foresaw, and leaves budget and parallelism to be managed by hand. A campaign manager, particularly an agile one, can instead choose the next step while the campaign is running, based on the current results and the spending so far.
 
 Asynchronous execution is central to this. A long solve does not hold up the other designs, and processor work, local model calls on the GPU, and cloud model calls can overlap. Each result is acted on as soon as it arrives rather than after a whole batch has finished, and the controller stays responsive while work is still running.
 
 The controller and scheduler are built on those that \aucam{} provides, but the decisions themselves are separate from the machinery that runs the work. Depending on the operating mode, the controller either follows rules written in code or hands some or all of its decisions to a large language model (LLM). The model chooses from a fixed set of actions, such as keeping a result, rerunning a stage, solving on a finer mesh, starting a new design, cancelling a design, or ending the round. \aucam{} serves as the execution layer beneath the controller: it launches the requested work, reports the results back, and enforces the budget and resource limits, whether a rule or a model made the request.
+
+A campaign can limit dollars, CPU hours, and GPU hours. Compute is charged as the resources a workflow claimed multiplied by its run time, while model calls report their own cost. \aucam{} cancels a workflow that exceeds its limit and ends a campaign that overspends its budget. Solves instead rely on their own timeout, and the planning and review calls made between rounds are tracked separately, outside the campaign.
 
 \subsection{Workflow Execution and Routing}
 
@@ -26,8 +28,5 @@ The controller is consulted every second and again after each workflow completes
 
 A request starts only when the CPUs or GPU slots it needs are free, the concurrency caps leave room, and the remaining budget covers it. Otherwise it waits, and a request that could never fit is dropped. By default, at most two designs, two setups, and four solves run at once.
 
-\subsection{Budget and Enforcement}
-
-A campaign can limit dollars, CPU hours, and GPU hours. Compute is charged as the resources a workflow claimed multiplied by its run time, while model calls report their own cost. \aucam{} cancels a workflow that exceeds its limit and ends a campaign that overspends its budget. Solves instead rely on their own timeout, and the planning and review calls made between rounds are tracked separately, outside the campaign.
 
 \input{graphics/campaign_run}

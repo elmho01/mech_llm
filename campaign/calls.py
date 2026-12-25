@@ -177,8 +177,8 @@ class Broker:
                     row = state["row"]
                     refused = refused or state["refused"]
             if not refused:
-                if launch is not None:      # the stage's workflow holds the GPU and its limit
-                    limit.pop("gpu_hours", None)
+                if launch is not None:      # the stage's workflow holds the GPU and its limit. 0, not left out: AuCaM
+                    limit["gpu_hours"] = 0.0      # fills in a missing one from the workflow and sets that much aside
                 req = Request(next(_IDS), kind, role, fn, launch, limit, self.switch.child(), row)
                 self._open[req.id] = req
         if req is None:

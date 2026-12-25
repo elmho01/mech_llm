@@ -274,12 +274,15 @@ class StageController(CampaignController):
             ctx.update(choice=reuse.choice, try_dir=reuse.try_dir, view_path=first.view_path,
                        setup_warnings=first.warnings)
         resources = dict(CLAIMS[stage])      # design and setup claim the GPU their local model uses
+        limit = dict(LIMITS[stage])
         if stage == "solve":
             resources["cpus"] = settings.solver_threads        # a solve claims the threads it runs with
         elif reuse is not None and not self._meshing_needs_gpu(settings):
             resources["gpus"] = 0       # it only meshes. Left out, AuCaM would fill in the GPU of the stage's claim
+            # as good as no GPU time set aside. AuCaM drops a 0 and then holds the type's learned GPU time instead
+            limit["gpu_hours"] = 1e-6
         return LaunchRequest.make(stage, priority, context=ctx, requester=f"controller.{self.mode}",
-                                  spending_limit=dict(LIMITS[stage]), resources=resources)
+                                  spending_limit=limit, resources=resources)
 
     def _queue(self, st, stage, **kw):
         self.pending.append(self._request(st, stage, **kw))
