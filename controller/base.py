@@ -108,6 +108,7 @@ def call_requests(broker):
 
 
 CAMPAIGN_CUT = "the campaign's budget ran out or it was ending"      # not the fault of the launch
+DROPPED_AFTER_S = 10        # how long AuCaM must be empty before a launch still waited for counts as dropped
 
 
 def aucam_cancel_reason(result):
@@ -222,6 +223,7 @@ class StageController(CampaignController):
         self.switch = processes.Switch()        # fired by _end: stops what is running
         self.broker = calls.Broker(self.switch, name)     # model calls waiting to become workflows (calls.py)
         self.lost = 0                           # completions that matched no design
+        self.empty_since = None                 # since when AuCaM has held nothing while a design waits for a launch
         self.n_calls = self.fallbacks = 0       # model decisions, and those the model could not make
 
     def shutdown(self):
@@ -302,8 +304,33 @@ class StageController(CampaignController):
         result.launch_requests += self.pending
         self.pending, self.pending_ids = [], []
         result.launch_requests += call_requests(self.broker)     # every model call asked for becomes a workflow
+        self._end_if_dropped(obs, result)
         result.terminate = self.is_goal_reached()
         return result
+
+    def _end_if_dropped(self, obs, result):
+        """AuCaM drops a launch that the budget left cannot pay for, and does not report it. Such a design would be
+        waited for forever. When AuCaM has nothing queued or running, and this poll hands it nothing, a design that
+        still waits for a launch has lost it: the budget is used up."""
+        waiting = [st for st in self.designs.values() if st.inflight and not st.terminal]
+        queue = obs.get("queue_snapshot")
+        empty = (queue is not None and queue.total_queued == 0 and not sum(obs.get("running", {}).values())
+                 and not result.launch_requests)
+        if not (waiting and empty):
+            self.empty_since = None
+            return
+        if self.empty_since is None:
+            self.empty_since = time.monotonic()
+        if time.monotonic() - self.empty_since < DROPPED_AFTER_S:
+            return
+        for st in waiting:                      # the launch never ran
+            st.launches[st.inflight] -= 1
+            st.inflight = None
+        self.log.both("no room in the budget for: " + ", ".join(st.job.design_id for st in waiting))
+        self._end("compute_exhausted")          # does nothing if the round had already ended, such as by stop
+        for st in waiting:
+            if not st.terminal:
+                self._settle(st, why=self.end_reason)
 
     def cancel_reason(self, design_id):
         """Why a stage of this design must not run (the stage functions ask once, before they start): the campaign
