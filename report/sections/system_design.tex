@@ -195,7 +195,3 @@ The safety factor therefore affects feasibility but earns no score, and designs 
 The evolution agent is a cloud model that reviews a finished round and tells the next round what to do differently. It runs only between rounds, when the goal of three passing designs has not been met and rounds remain. It returns a diagnosis and written feedback for the planner, and it may select one earlier design for a new design to build on, along with the changes to make to it. The planner then writes the remaining designs for the next round based on the previous rounds feedback. The agent may also propose a change when the requirements or run settings, and not the designs, appear to block success, but no change is applied without the user's approval. The user can also comment on the plan to have it redone. 
 
 The diagnosis is written by the model in the same call that produces the feedback, and it is not calculated or checked by any fixed procedure. It is based on a text summary of every design from every round, including its intent, the design it came from, its results against each limit, any warnings, and, for failed designs, the stage and reason of the failure. The summary also includes why the round ended, notes from the controller, the user's request and requirements, earlier feedback, the user's messages, and previously approved or rejected changes.
-
-\subsection{Steering Modes}
-\label{sec:design:modes}
-\todo{Define the three modes (rules, LLM, mixed) and which decisions each mode controls.}

@@ -221,6 +221,13 @@ class Broker:
                 r.state, r.since = "queued", time.monotonic()
         return new
 
+    def unstarted(self, older_than):
+        """The stage launches with a call that AuCaM has held for `older_than` seconds without starting it."""
+        with self._lock:
+            now = time.monotonic()
+            return {r.launch for r in self._open.values()
+                    if r.launch is not None and r.state == "queued" and now - r.since >= older_than}
+
     def start(self, call_id):
         """The request a call workflow was launched for, now running; None if nothing waits for it any more."""
         with self._lock:

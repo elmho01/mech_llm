@@ -109,6 +109,7 @@ def call_requests(broker):
 
 CAMPAIGN_CUT = "the campaign's budget ran out or it was ending"      # not the fault of the launch
 DROPPED_AFTER_S = 10        # how long AuCaM must be empty before a launch still waited for counts as dropped
+BLOCKED_AFTER_S = 10        # how long a stage's model call may stay unstarted before it counts as blocked
 
 
 def aucam_cancel_reason(result):
@@ -305,6 +306,7 @@ class StageController(CampaignController):
         self.pending, self.pending_ids = [], []
         result.launch_requests += call_requests(self.broker)     # every model call asked for becomes a workflow
         self._end_if_dropped(obs, result)
+        self._end_if_blocked(obs)
         result.terminate = self.is_goal_reached()
         return result
 
@@ -331,6 +333,19 @@ class StageController(CampaignController):
         for st in waiting:
             if not st.terminal:
                 self._settle(st, why=self.end_reason)
+
+    def _end_if_blocked(self, obs):
+        """A running stage holds its whole limit, so what is left may not pay for a model call it asks for. AuCaM then
+        keeps the call queued until a workflow gives budget back. When every running stage waits for such a call and
+        no call runs, none will: the budget is used up."""
+        running = obs.get("running", {})
+        stages = sum(running.get(s, 0) for s in STAGES)
+        if self.ended or not stages or sum(running.values()) > stages:      # over, or nothing runs, or a call does
+            return
+        if len(self.broker.unstarted(BLOCKED_AFTER_S)) < stages:
+            return
+        self.log.both("no room in the budget for the model calls of the running stages")
+        self._end("compute_exhausted")          # stops the stages that wait, and their designs are settled
 
     def cancel_reason(self, design_id):
         """Why a stage of this design must not run (the stage functions ask once, before they start): the campaign
