@@ -33,19 +33,105 @@
 
 \subsection{Experiment 1: Input Understanding}
 \label{sec:res:o1}
-\todo{Table: fields filled and accuracy by prompt level. Figure: active vs.\ inactive. Then 2--3 sentences of reading.}
+\begin{figure*}[t]
+  \centering
+  \begin{subfigure}[t]{0.35\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{graphics/o1a_v2.png}
+    \caption{}
+    \label{fig:o1a_left}
+  \end{subfigure}\hfill
+  \begin{subfigure}[t]{0.275\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{graphics/o1a_v2_2.png}
+    \caption{}
+    \label{fig:o1a_right}
+  \end{subfigure}\hfill
+  \begin{subfigure}[t]{0.355\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{graphics/o1b_change.png}
+    \caption{}
+    \label{fig:o1b}
+  \end{subfigure}
+  \caption{\subref{fig:o1a_left} shows the assumption breakdown, \subref{fig:o1a_right} shows the number of fields recovered based on level of prompt detail, and \subref{fig:o1b} shows the change in best score with clarifying questions for each part. Error bars show the standard error across the five parts in \subref{fig:o1a_left} and \subref{fig:o1a_right}, and the 95\% confidence interval of the mean change in \subref{fig:o1b}. Designs that failed the manual interface check are not counted in \subref{fig:o1b}.}
+  \label{fig:o1}
+\end{figure*}
+
+Clarifying questions substantially improved how accurately the requirements were recovered (Fig.~\ref{fig:o1a_left} and Fig.~\ref{fig:o1a_right}). Before any questions, the number of correct requirements fell from 7.0 of 7 for full descriptions to 5.0 for partial and 3.1 for vague ones. Asking clarifying questions raised these to 6.8 and 5.2 correct requirements, gains of 1.8 and 2.1 respectively. Every wrong value that was asked about was corrected, and all remaining errors were in requirements that were never asked about, mostly the safety factor and mass limit. This suggests that the limit on recovery lies in how many questions are asked and which ones are chosen, not in how the answers are used.
+
+Confirming that the requirements were actually met also required a manual check. The automatic checks compare each design with the true material, load magnitude, deflection, mass, safety factor and envelope, but not with the mounting holes, pin diameter or point where the load acts, so a design that assumes a smaller part can pass by solving an easier problem. In one case, the full description called for a copper lug with four bolt holes and a 14~mm pin hole 68~mm from its mounting face, but a run given only a vague description designed lugs of about $50 \times 30 \times 10$~mm with no bolt holes and a 10~mm pin hole 35~mm from the face. Fifteen of these designs passed every automatic check, and the best scored 0.91, higher than any design made from a full description. Comparing the interfaces recorded for each run with those of the full descriptions rejected 10 of the 25 runs that had passed, which held 49 of the 91 passing designs. Automatic checks are therefore only as complete as the requirements they encode, and mounting and load geometry should be verified before a design is accepted.
+
+With the rejected designs removed, clarifying questions showed a positive but not statistically significant effect on the finished designs (Fig.~\ref{fig:o1b}). With each part weighted equally and a run without a valid design scored as zero, questions raised the mean best score from 0.15 to 0.26 for partial descriptions and from 0.00 to 0.19 for vague ones, compared with 0.30 for full descriptions. The mean number of valid designs per run rose from 0.3 to 1.0 at the partial level and from zero to 1.6 at the vague level, and the number of runs with a valid design rose from three to four and from none to three out of ten. 
 
 \subsection{Experiment 2: Steering Modes}
 \label{sec:res:o2}
-\todo{Scatter plots of score vs.\ cost per mode; table of valid-result rates. State which balance of rules and LLM worked best.}
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.85\textwidth]{graphics/o2_steering_modes.png}
+  \caption{Best score (left) and number of valid designs (right) against the cost of each run for the four steering modes. Filled circles are single runs, and a run without a valid design is placed at zero. Hollow diamonds are means over the parts.}
+  \label{fig:o2a}
+\end{figure*}
+\begin{table}[t]
+  \centering
+  \caption{Results of the four steering modes. A run without a valid design counts as a score of zero.}
+  \label{tab:o2a}
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{lccccc}
+    \toprule
+    \textbf{Mode} & \textbf{Runs with a} & \textbf{Best} & \textbf{Valid} & \textbf{USD} & \textbf{USD per} \\
+     & \textbf{valid design} & \textbf{score} & \textbf{per run} & \textbf{per run} & \textbf{valid design} \\
+    \midrule
+    Static & 20\% & 0.13 & 0.2 & 0.013 & 0.066 \\
+    Rules  & 40\% & 0.27 & 2.8 & 0.085 & 0.030 \\
+    Mixed  & 60\% & 0.31 & 2.8 & 0.089 & 0.032 \\
+    LLM    & 80\% & 0.46 & 2.8 & 0.114 & 0.041 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The four steering modes differed mainly in how often they found a valid design (Fig.~\ref{fig:o2a} and Table~\ref{tab:o2a}). The share of runs with at least one valid design rose with each increase in model control, from 20\% in the static mode to 40\% with rules, 60\% in the mixed mode and 80\% in the LLM mode. With a run without a valid design scored as zero, the mean best score followed the same order, at 0.13, 0.27, 0.31 and 0.46. Among only the runs that succeeded, mean best scores were closer together, between 0.52 and 0.67, and did not rise with model control. This suggests that the model mainly helped runs reach a valid design rather than improve the best one.
+
+The static mode was by far the cheapest, at \$0.013 and about five minutes per run compared with 26 to 30 minutes for the other modes, but it rarely succeeded. Only 30\% of its designs were solved, compared with 42\% to 48\% in the other modes, which can rerun failed stages. The rules, mixed and LLM modes each averaged 2.8 valid designs per run, although most of those in the rules mode came from a single run. The LLM mode cost the most, at \$0.114 per run compared with \$0.085 for rules and \$0.089 for mixed, largely because it made more use of the cloud model, compared to local resources which are more affordable.
+
+The best balance between rules and the model depends on which cost matters. Among the modes that rerun failed stages, rules produced valid designs most cheaply, at \$0.030 each compared with \$0.032 for mixed and \$0.041 for LLM. Many of those designs came from the same run, however, and extra designs for one part do not help a part that has none. Measured as total spending for each run that reached at least one valid design, the LLM mode was cheapest at \$0.14, followed by mixed at \$0.15 and rules at \$0.21. The static mode was lower still at \$0.066, but it succeeded too rarely to supply a design for most parts. Since the aim is a usable design for each part, these results favor the LLM mode, with the mixed mode as a middle ground between cost and reliability.
+
+\todo{Experiment 2b: feedback rounds against a single batch.}
 
 \subsection{Experiment 3: External Validation}
 \label{sec:res:o3}
-\todo{Table: pipeline vs.\ Inventor values and error. Mention any mismatches.}
+One design of each part was solved again in Autodesk Inventor with the same geometry, material, constrained faces and load (Table~\ref{tab:o3}). For Parts 3 to 5, the element size in Inventor was set close to that used by the implementation, while the meshes for Parts 1 and 2 were not matched in this way.
+
+\begin{table*}[t]
+\centering
+\caption{Implementation (Impl.) and Inventor (Inv.) results for one design of each part. Percent error is taken relative to the implementation's value, with limits of 2\% on mass, 10\% on maximum displacement and 20\% on maximum stress. Stress is the largest von Mises stress away from the constrained faces.}
+\label{tab:o3}
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{clccccccccc}
+\toprule
+ & & \multicolumn{3}{c}{Mass (g)} & \multicolumn{3}{c}{Max.\ displacement ($\mu$m)} & \multicolumn{3}{c}{Max.\ stress (MPa)} \\
+\cmidrule(lr){3-5} \cmidrule(lr){6-8} \cmidrule(lr){9-11}
+Part & Material & Impl. & Inv. & Error (\%) & Impl. & Inv. & Error (\%) & Impl. & Inv. & Error (\%) \\
+\midrule
+1 & Al 6061 & 141.5 & 141.5 & 0.00 & 1.98 & 1.90 & 4.0 & 3.23 & 3.23 & 0.1 \\
+2 & Maple & 1272.3 & 1272.3 & 0.00 & 66.4 & 66.4 & 0.0 & 1.51 & 1.56 & 3.3 \\
+3 & Steel & 319.5 & 319.3 & 0.06 & 5.42 & 5.45 & 0.6 & 22.8 & 26.4 & 16.0 \\
+4 & Pine & 1304.0 & 1304.1 & 0.01 & 57.3 & 57.4 & 0.1 & 3.70 & 6.20 & 67.8 \\
+5 & SS 304 & 346.8 & 346.5 & 0.09 & 4.12 & 4.25 & 3.1 & 15.5 & 14.3 & 7.7 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Mass agreed within 0.1\% for every part, which indicates that geometry and material were transferred consistently. Maximum displacement was within 4.0\% for all five parts, inside the 10\% limit. Peak stress agreed less well. Parts 1, 2, 3 and 5 were within the 20\% limit, at errors of 0.1\%, 3.3\%, 16.0\% and 7.7\%, while Part 4 differed by 67.8\% and was the only part that did not meet all three criteria. Peak stress also depended on the mesh used in Inventor. With the element size set close to that of the implementation, Part 1 gave 4.95~MPa instead of 3.23~MPa, which would also have exceeded the limit. For Part 4, where displacement agreed, the stress gap may come from how the peak was found, since it is local, sensitive to the mesh and was read by hand with probes in Inventor. Safety factors close to their limit should therefore be checked independently.
 
 \subsection{Analysis}
 \label{sec:analysis}
-\todo{What the results mean together, surprises, and failure cases.}
+The first two experiments point to different weak spots in an automated design process: knowing what to design, and getting a design to meet it. Clarifying questions addressed the first well for the quantities they asked about, such as loads, limits and material, but much less for the geometry that fixes a part to its surroundings. Mounting faces, hole patterns and load positions define the problem as much as any numerical limit, yet a short description rarely states them and the questions did not reliably recover them. Some runs that asked questions therefore still designed for the wrong mounting or the wrong reach. In practice, this suggests that interface geometry should be asked about first, or shown to the user for confirmation before any design is created.
+
+The most important failure was one that looked like success. A run that assumed a smaller or shorter part faced an easier problem, so its designs passed the automatic checks and could score higher than designs made for the correct part. Before the manual check, vague descriptions without questions appeared to perform at least as well as detailed ones, which was the opposite of what remained afterwards. A generative process tends to benefit from whatever its checks leave open, and more designs or a higher score do not show that the intended problem was solved. Verification therefore has to cover the definition of the problem as well as the solution, and until it can do so automatically, a person needs to review the assumed interfaces. The steering mode comparison was not affected in the same way, because it used full descriptions and the recorded interfaces matched them.
+
+The steering results indicate where a language model adds the most. Rerunning failed stages helped every mode other than the static one solve more of its designs, and fixed rules were enough to provide that. The rules and LLM modes solved a similar share of designs, yet the LLM mode reached a valid design twice as often, which suggests that its advantage came from choosing what to change and what to pursue next rather than from solving more designs. The quality of the best design did not improve in the same way, so the model was more useful for recovering a run that would otherwise end empty than for optimizing one that was already succeeding. The added cost was about three cents per run over the rules mode, which is small if it avoids repeating a run that found nothing.
+
+Taken together, the results support using the implementation to produce candidate designs for an engineer to review, not to approve parts on its own. Its automated steps can turn a plain description into solved and scored designs for about ten cents per run, but some runs still ended without a valid design, and a design that passed could still be for the wrong part. The comparison with Inventor leads to the same view, since mass and displacement matched closely but peak stress did not always. Effort spent on capturing requirements and checking them is likely to be worth as much as effort spent on steering the design search.
 
 \subsection{Limitations}
 \label{sec:limitations}

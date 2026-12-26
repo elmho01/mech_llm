@@ -7,7 +7,8 @@ run_session() at the bottom is the whole story. One round, then:
 
   1. the evolution agent (evolution.py) reads every design's outcome and writes feedback for the planner
   2. you read it and may answer: feedback has it redone, Enter accepts it, d drops its written feedback, q stops
-  3. the planner writes the next round's designs, and you approve them
+  3. the planner writes the next round's designs, and you approve them. Up to half of them (at least one) start from
+     the CAD scripts of earlier designs
   (with --yes nothing is asked)
 
 The session ends when `goal` designs of all rounds meet every limit, the budget is used up, `rounds` rounds have run, or
@@ -155,7 +156,12 @@ def check_after_round(s, run, k):
 
 
 # ---------------- between rounds: the evolution agent ----------------
-def agree_on_advice(s, run, k):
+def starts_wanted(n):
+    """How many of a round's n designs start from an earlier script."""
+    return max(1, n // 2)
+
+
+def agree_on_advice(s, run, k, n):
     """The evolution agent's advice for round k + 1, redone for as long as you type feedback on it."""
     typed, draft = [], None
     while True:
@@ -163,10 +169,10 @@ def agree_on_advice(s, run, k):
             print("\nasking the evolution agent...")
             advice = evolution.review(
                 s.criteria, s.outcomes, round_no=k, rounds=s.max_rounds, end_reason=run.end_reason,
-                notes=controller_notes(run), earlier=s.earlier, tips=s.tips, draft=draft)
-        show_advice(s, advice, k + 1)
+                n_starts=starts_wanted(n), notes=controller_notes(run), earlier=s.earlier, tips=s.tips, draft=draft)
+        show_advice(s, advice, k + 1, n)
         runlog.write("evolution_advice", round=k + 1, diagnosis=advice.diagnosis, feedback=advice.feedback,
-                     start_from=advice.start_from, change=advice.change, error=advice.error)
+                     starts=advice.starts, error=advice.error)
         if not (s.approve and s.interactive):
             break
         text = s.keyboard.ask_or("\nYour feedback (the plan is redone with it), or Enter to accept the plan, d to "
@@ -175,7 +181,7 @@ def agree_on_advice(s, run, k):
             s.end_reason = "stopped_by_user"
             return advice
         if text.lower() == "d":
-            advice.feedback, advice.change = "", None
+            advice.feedback, advice.starts = "", [(d, None) for d, _ in advice.starts]
         if text.lower() in ("", "d"):
             break
         s.tips.append(text)
@@ -187,7 +193,7 @@ def agree_on_advice(s, run, k):
     if advice.feedback:
         s.earlier.append(advice.feedback)
     s.rounds[-1].update(tips=typed, diagnosis=advice.diagnosis, feedback=advice.feedback,
-                        start_from=advice.start_from, agent_error=advice.error)
+                        starts=advice.starts, agent_error=advice.error)
     s.save()
     if s.budget_used_up():
         s.end_reason = "compute_exhausted"
@@ -205,18 +211,16 @@ def controller_notes(run, limit=15):
     return notes[-limit:]
 
 
-def show_advice(s, advice, round_no):
+def show_advice(s, advice, round_no, n):
     """Everything the evolution agent wants to send on to round round_no."""
     if advice.error:
         print(f"evolution agent unavailable ({advice.error}): a plain summary of the failures would be sent")
     else:
         print(f"\nEvolution agent:\n  diagnosis: {advice.diagnosis}")
     print(f"\nWhat would be sent to the planner of round {round_no}:\n  feedback: {advice.feedback}")
-    start = evolution.pick_start(advice.start_from, s.outcomes, s.criteria)
-    if start is not None:
-        print(f"  one design starts from the script of {start.design_id} (round {start.round})")
-        if advice.change and advice.start_from == start.design_id:
-            print(f"  change to that script: {advice.change}")
+    for start, change in evolution.pick_starts(advice.starts, s.outcomes, s.criteria, starts_wanted(n)):
+        print(f"  one design starts from the script of {start.design_id} (round {start.round})"
+              + (f", change: {change}" if change else ""))
 
 
 # ---------------- between rounds: the planner ----------------
@@ -228,7 +232,7 @@ def planner_feedback(advice, tips):
 
 
 def plan_round(s, advice, feedback, k, n):
-    """(jobs, first hints) of round k: n designs, one of them from the script the evolution agent picked."""
+    """(jobs, first hints) of round k: n designs, up to half of them from scripts of earlier designs."""
     try:
         with s.campaign.model_calls("plan", k):
             return _plan_until_approved(s, advice, feedback, k, n)
@@ -239,20 +243,20 @@ def plan_round(s, advice, feedback, k, n):
 
 
 def _plan_until_approved(s, advice, feedback, k, n):
-    start = evolution.pick_start(advice.start_from, s.outcomes, s.criteria)
-    runlog.write("start_design", round=k, asked_for=advice.start_from,
-                 chosen=None if start is None else start.design_id)
+    starts = evolution.pick_starts(advice.starts, s.outcomes, s.criteria, starts_wanted(n))
+    runlog.write("start_designs", round=k, asked_for=advice.starts,
+                 chosen=[start.design_id for start, _ in starts])
     seed = 12345 + 1000 * (k - 1)
     history = [evolution.summary_row(o, s.criteria) for o in s.outcomes]
     changes = []                                     # what you asked to change
     while True:
         criteria = planner.with_changes(s.criteria, changes)
         first_jobs, hints = [], {}
-        if start is not None:                        # the design that starts from an earlier script takes them too
-            change = advice.change if advice.start_from == start.design_id else None
+        for i, (start, change) in enumerate(starts):    # the designs from earlier scripts take your changes too
             change = "; ".join(x for x in (change, *changes) if x) or None
-            job = evolution.seed_job(start, criteria, k, seed + 9, change)
-            first_jobs, hints = [job], {job.design_id: evolution.seed_hint(start, criteria, change)}
+            job = evolution.seed_job(start, criteria, k, seed + 9 + 10 * i, change)
+            first_jobs.append(job)
+            hints[job.design_id] = evolution.seed_hint(start, criteria, change)
         n_new = max(0, n - len(first_jobs))
         items = planner.plan(criteria, n_new, changes, feedback=feedback, history=history) if n_new else []
         jobs = first_jobs + planner.jobs_from(criteria, items, seed=seed, round=k)
@@ -311,7 +315,7 @@ def run_session(criteria, jobs, *, campaign, workdir, name, goal=None, spending=
         check_after_round(s, run, k)
         if s.end_reason:
             break
-        advice = agree_on_advice(s, run, k)
+        advice = agree_on_advice(s, run, k, n)
         if s.end_reason:
             break
         feedback = planner_feedback(advice, s.tips)

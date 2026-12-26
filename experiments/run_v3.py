@@ -27,7 +27,8 @@ AUTO_ANSWER = True      # --active questions are answered from the true values. 
 
 PROMPTS = T.load_prompts()
 TRUTH = T.load_truth()
-PARTS = sorted(name.split(".")[0] for name in PROMPTS if name.endswith(".full"))[:5]     # test1 to test5
+PARTS = sorted((n.split(".")[0] for n in PROMPTS if re.fullmatch(r"test\d+\.full", n)),
+               key=lambda p: int(p[4:]))        # every scenario in prompts.txt, in number order
 _unfilled = [f"{p}.{w}" for p in PARTS for w in ("full", "partial", "vague")
              if not PROMPTS.get(f"{p}.{w}") or PROMPTS[f"{p}.{w}"].startswith("<")]
 assert not _unfilled, f"write these prompts first: {_unfilled}"

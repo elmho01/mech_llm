@@ -1,0 +1,45 @@
+﻿Study Static Analysis:1 started: 12/18/2026, 11:27:27 PM
+Number of configurations: 1
+Default mesh: 1346 elements, 2897 nodes
+Solution time 0.6s
+Convergence rate: 13.7%
+Reached the total number of h refinements 
+Study        Worst Jacobian ratio :  1  on element 1 finished: 12/18/2026, 11:27:28 PM
+Total time 0:00:01
+
+Study Static Analysis:1 started: 12/18/2026, 11:28:53 PM
+Number of configurations: 1
+Default mesh: 5081 elements, 10511 nodes
+Solution time 0.7s
+Convergence rate: 13.6%
+Reached the total number of h refinements 
+Study        Worst Jacobian ratio :  1  on element 1 finished: 12/18/2026, 11:28:54 PM
+Total time 0:00:01
+
+Study Static Analysis:1 started: 12/18/2026, 11:31:03 PM
+Number of configurations: 1
+Default mesh: 21038 elements, 42703 nodes
+Solution time 1.5s
+Convergence rate: 19.8%
+Reached the total number of h refinements 
+Study        Worst Jacobian ratio :  1  on element 1 finished: 12/18/2026, 11:31:07 PM
+Total time 0:00:04
+
+Study Static Analysis:1 started: 12/18/2026, 11:31:40 PM
+Number of configurations: 1
+Default mesh: 167835 elements, 281944 nodes
+Solution time 8.3s
+Convergence rate: 25.6%
+Reached the total number of h refinements 
+Study        Worst Jacobian ratio :  1  on element 1 finished: 12/18/2026, 11:32:11 PM
+Total time 0:00:31
+
+Study Static Analysis:1 started: 12/18/2026, 11:34:37 PM
+Number of configurations: 1
+Default mesh: 21038 elements, 42703 nodes
+Solution time 1.4s
+Convergence rate: 19.8%
+Reached the total number of h refinements 
+Study        Worst Jacobian ratio :  1  on element 1 finished: 12/18/2026, 11:34:41 PM
+Total time 0:00:04
+

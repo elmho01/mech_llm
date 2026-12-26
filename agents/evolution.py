@@ -1,13 +1,13 @@
 """The evolution agent. Between two rounds (session.py) it reads how the designs ended and says what the next round
-should do differently: feedback for the planner, and one earlier design whose script a new design can start from.
+should do differently: feedback for the planner, and the earlier designs whose scripts new designs can start from (up to half
+of the next round). It reads the CAD scripts of the best designs, so its advice can name dimensions.
 
     advice = review(criteria, outcomes, ...)          # one call, role "evolution"
 
 The criteria never change during a session. When the call fails, code writes a plain summary of the results instead.
 """
 import json
-from dataclasses import dataclass
-from typing import Optional
+from dataclasses import dataclass, field
 
 from pydantic import BaseModel, ConfigDict
 
@@ -18,9 +18,18 @@ from core import llm
 from core import scoring
 from core.schemas import JobSpec, PlanItem, ResultRecord, changed_intent
 
-LIMIT_CHARS = {"diagnosis": 600, "feedback": 1500, "change": 400}      # characters; also written into the prompt
+LIMIT_CHARS = {"diagnosis": 600, "feedback": 2500, "change": 400}      # characters; also written into the prompt
+SCRIPTS_SHOWN = 3               # CAD scripts of the best designs that the agent reads
+SCRIPT_CHARS = 4000             # of each; a longer script is cut
 SYSTEM = loading.fill(loading.prompt("evolution", "system"), diagnosis_max=LIMIT_CHARS["diagnosis"],
                       feedback_max=LIMIT_CHARS["feedback"], change_max=LIMIT_CHARS["change"])
+
+
+class Start(BaseModel):
+    """One new design that starts from an earlier script."""
+    model_config = ConfigDict(extra="forbid")
+    design: str
+    change: str
 
 
 class EvolutionReply(BaseModel):
@@ -28,8 +37,7 @@ class EvolutionReply(BaseModel):
     model_config = ConfigDict(extra="forbid")
     diagnosis: str
     feedback: str
-    start_from: Optional[str] = None
-    change: Optional[str] = None
+    starts: list[Start]
 
 
 @dataclass
@@ -47,8 +55,7 @@ class Outcome:
 class Advice:
     diagnosis: str = ""
     feedback: str = ""
-    start_from: str | None = None    # the id of the design whose script a new design starts from
-    change: str | None = None        # what to change in that script
+    starts: list = field(default_factory=list)       # (design id, change or None): the scripts new designs start from
     error: str | None = None         # why the model was not used
 
 
@@ -111,23 +118,50 @@ def script_text(outcome):
         return None
 
 
-def pick_start(wanted, outcomes, criteria):
-    """The design a new one starts from: the agent's choice if it has a script, else the closest to the limits
-    (simulated designs before ones that only built). None when no design has a script."""
-    able = [o for o in outcomes if script_text(o) is not None]
-    if not able:
+def score_of(outcome, criteria):
+    """The score by the request's priorities, or None when the design does not meet every limit."""
+    if not meets(outcome, criteria):
         return None
-    for o in reversed(able):
-        if o.design_id == wanted:
-            return o
+    row = {"design_id": outcome.design_id, "status": "success", "metrics": outcome.result.metrics.model_dump()}
+    ranked = scoring.rank([row], limits_of(criteria), criteria.value("priorities"))
+    return ranked[0]["score"] if ranked else None
 
-    def distance(o):
+
+def best_designs(outcomes, criteria):
+    """The designs with a script, best first: those that meet every limit by score, then the other simulated ones by
+    how far they miss, then the ones that only built. A script seen twice is listed once."""
+    def order(o):
+        score = score_of(o, criteria)
+        if score is not None:
+            return (0, -score)
         report = limit_report(o, criteria)
         if report is None:
-            return (1, 0.0)
-        return (0, report["total_violation"])
+            return (2, 0.0)
+        return (1, report["total_violation"])
 
-    return min(able, key=distance)
+    out, seen = [], set()
+    for o in sorted(outcomes, key=order):
+        script = script_text(o)
+        if script is not None and script not in seen:
+            seen.add(script)
+            out.append(o)
+    return out
+
+
+def pick_starts(wanted, outcomes, criteria, count):
+    """[(Outcome, change or None)], at most `count`: the agent's choices that have a script, in its order, filled up
+    with the best designs it did not name. A design may be chosen twice with different changes."""
+    able = {o.design_id: o for o in outcomes if script_text(o) is not None}
+    picked, seen = [], set()
+    for design_id, change in wanted:
+        if design_id in able and (design_id, change) not in seen:
+            seen.add((design_id, change))
+            picked.append((able[design_id], change))
+    used = {script_text(o) for o, _ in picked}
+    for o in best_designs(outcomes, criteria):
+        if script_text(o) not in used:
+            picked.append((o, None))
+    return picked[:count]
 
 
 def seed_job(start, criteria, round_no, seed, change):
@@ -167,22 +201,44 @@ def _plain_feedback(criteria, outcomes):
     return "Results of the last round. Avoid what failed and close the gaps:\n" + "\n".join(lines)
 
 
-def review(criteria, outcomes, *, round_no, rounds, end_reason, notes=(), earlier=(), tips=(), draft=None,
-           seed=None, timeout_s=120):
-    """Advice for round round_no + 1. notes: what the controller wrote during the round. earlier: the feedback of
+def scripts_text(outcomes, criteria):
+    """The CAD scripts of the best designs, as the agent reads them."""
+    out = []
+    for o in best_designs(outcomes, criteria)[:SCRIPTS_SHOWN]:
+        script = script_text(o)
+        if len(script) > SCRIPT_CHARS:
+            script = script[:SCRIPT_CHARS] + "\n# ... cut"
+        out += [f"Design {o.design_id} (round {o.round}):", "```python", script, "```"]
+    return out
+
+
+def review(criteria, outcomes, *, round_no, rounds, end_reason, n_starts=1, notes=(), earlier=(), tips=(),
+           draft=None, seed=None, timeout_s=120):
+    """Advice for round round_no + 1. n_starts: how many of its designs may start from an earlier script. notes: what the controller wrote during the round. earlier: the feedback of
     earlier reviews. tips: what the user typed. draft: the Advice the user has just read and answered (the last of
     the tips), to be revised. Never raises for a model failure."""
     user = ["The user's request:", criteria.brief.request, "", "Criteria:", json.dumps(criteria.as_dict()), "",
             f"Round {round_no} of at most {rounds} ended: {end_reason}.", "",
-            "Designs of all rounds:", json.dumps([summary_row(o, criteria) for o in outcomes])]
+            "Designs of all rounds:"]
+    rows = []
+    for o in outcomes:
+        row, score = summary_row(o, criteria), score_of(o, criteria)
+        if score is not None:
+            row["score"] = round(score, 3)
+        rows.append(row)
+    user.append(json.dumps(rows))
+    scripts = scripts_text(outcomes, criteria)
+    if scripts:
+        user += ["", "CAD scripts of the best designs, best first:"] + scripts
+    user += ["", f"Entries wanted in starts: {n_starts}."]
     for title, items in (("Notes from the campaign controller:", notes),
                          ("Feedback given before earlier rounds:", earlier),
                          ("Tips from the user (follow them):", tips)):
         if items:
             user += ["", title] + [f"- {x}" for x in items]
     if draft is not None:
-        plan = {"diagnosis": draft.diagnosis, "feedback": draft.feedback, "start_from": draft.start_from,
-                "change": draft.change}
+        plan = {"diagnosis": draft.diagnosis, "feedback": draft.feedback,
+                "starts": [{"design": d, "change": c or ""} for d, c in draft.starts]}
         user += ["", loading.prompt("evolution", "revise_plan"), json.dumps(plan)]
     try:
         reply = llm.complete("evolution", [{"role": "system", "content": SYSTEM},
@@ -198,5 +254,9 @@ def review(criteria, outcomes, *, round_no, rounds, end_reason, notes=(), earlie
     def text(key):
         return str(obj.get(key) or "").strip()[:LIMIT_CHARS[key]]
 
-    return Advice(diagnosis=text("diagnosis"), feedback=text("feedback"), change=text("change") or None,
-                  start_from=obj.get("start_from") or None)
+    starts = []
+    for item in obj.get("starts") or []:
+        if isinstance(item, dict) and item.get("design"):
+            change = str(item.get("change") or "").strip()[:LIMIT_CHARS["change"]]
+            starts.append((str(item["design"]).strip(), change or None))
+    return Advice(diagnosis=text("diagnosis"), feedback=text("feedback"), starts=starts)

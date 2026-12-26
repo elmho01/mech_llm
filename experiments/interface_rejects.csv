@@ -1,0 +1,11 @@
+run,reason
+experiment_v3/o1b/test3.partial.active.r1,"mounted on the bottom face, not the end face"
+experiment_v3/o1b/test3.partial.active.r2,"mounted on the bottom face, not the end face; pin hole axis also turned"
+experiment_v3/o1b/test3.partial.inactive.r1,"mounted on the bottom face, not the end face"
+experiment_v3/o1b/test3.partial.inactive.r2,"mounted on the bottom face, not the end face"
+experiment_v3/o1b/test3.vague.inactive.r1,"10 mm pin hole 35 mm from the mounting face instead of 14 mm at 68 mm; no bolt holes"
+experiment_v3/o1b/test3.vague.inactive.r2,"10 mm pin hole 30 mm from the mounting face instead of 14 mm at 68 mm; no bolt holes"
+experiment_v3/o1b/test5.vague.inactive.r1,"threaded stud instead of two bolt holes; load 50 mm from the wall instead of 82 mm"
+experiment_v3/o1b/test5.vague.inactive.r2,"threaded stud instead of two bolt holes; load 70 mm from the wall instead of 82 mm"
+experiment_v3/o1b/test5.vague.active.r1,"threaded stud instead of two bolt holes; load 50 mm from the wall instead of 82 mm"
+experiment_v3/o1b/test5.vague.active.r2,"load 35 mm from the wall instead of 82 mm"

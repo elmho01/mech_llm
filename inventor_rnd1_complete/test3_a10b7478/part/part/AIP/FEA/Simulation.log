@@ -1,0 +1,18 @@
+﻿Study Static Analysis:1 started: 12/19/2026, 12:16:25 AM
+Number of configurations: 1
+Default mesh: 256 elements, 628 nodes
+Solution time 0.2s
+Convergence rate: 4.35%
+Problem converged 
+Study        Worst Jacobian ratio :  1.44  on element 4 finished: 12/19/2026, 12:16:26 AM
+Total time 0:00:01
+
+Study Static Analysis:1 started: 12/19/2026, 12:18:09 AM
+Number of configurations: 1
+Default mesh: 12159 elements, 19828 nodes
+Solution time 0.5s
+Convergence rate: 0.832%
+Problem converged 
+Study        Worst Jacobian ratio :  1.97  on element 3355 finished: 12/19/2026, 12:18:11 AM
+Total time 0:00:02
+
