@@ -54,7 +54,7 @@ param_ranges (a few named dimensions in mm: {"name", "min", "max"}) and parent_i
 
 Each design also lists "boxes": the solid it describes, as boxes {"name", "size_mm": [x, y, z], "count"}, with the
 same sizes as in "prompt". Use a negative count for material removed (holes, cut-outs), and give a cylinder as a box of
-equal volume. Boxes should not overlap. Their total weight must be under the maximum mass: add it up before you answer,
+equal volume. These substitutions apply only to "boxes": in "prompt", describe every hole as a round hole with its diameter, never as a box. Boxes should not overlap. Their total weight must be under the maximum mass: add it up before you answer,
 and make the sections smaller if it is over.
 
 === all_designs ===
