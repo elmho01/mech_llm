@@ -29,6 +29,8 @@ from core.schemas import Brief, BriefFields, JobSpec, PlanItem, Requirements, St
 ATTEMPTS = 2                      # one answer, and one correction if code rejects it
 DEFAULT_DESIGNS = 4               # designs per round when -n is not given
 LIMITS = {"intent": 200, "prompt": 1500, "setup_prompt": 600}      # characters; also written into the prompt
+ACCEPTED = {"setup_prompt": 900}  # code takes a reply up to here: a slightly long one is not worth failing a round
+MASS_MARGIN = 1.1                 # the box list is an estimate: the CAD mass check is the real one
 AXES = "xyz"
 
 LABELS = {
@@ -60,7 +62,14 @@ class CriteriaReply(BriefFields):
     not_tested: list[str] = []
 
 
+class Part(Strict):
+    name: str
+    size_mm: list[float]     # [x, y, z]
+    count: int               # how many; negative: material removed (a hole, a cut-out)
+
+
 class DesignReply(PlanItem):
+    boxes: list[Part]                       # for the mass estimate only: not part of the job
     setup_prompt: str = Field(...)          # required from the planner (hand-written jobs may leave it empty)
 
 
@@ -200,12 +209,40 @@ def criteria_text(criteria):
     return json.dumps(out)
 
 
-def _check_plan(obj, n, used):
+def _planned_mass(boxes, material):
+    """Grams of the listed boxes. Overlaps are counted twice."""
+    volume = 0.0
+    for b in boxes:
+        if len(b.size_mm) != 3 or min(b.size_mm) <= 0:
+            raise ValueError(f"size_mm of {b.name!r} must be three positive numbers")
+        volume += b.count * b.size_mm[0] * b.size_mm[1] * b.size_mm[2]
+    return volume * loading.MATERIALS[material]["density_t_mm3"] * 1e6
+
+
+def _mass_check(criteria):
+    """What _check_plan uses to reject overweight plans. Only the first reply is checked, so a planner that stays
+    over the limit does not fail the run: the CAD mass check still applies."""
+    limit, material = criteria.value("max_mass_g"), criteria.value("material")
+    replies = []
+
+    def check(design):
+        if len(replies) > 1 or not limit:      # the correction is accepted
+            return
+        mass = _planned_mass(design.boxes, material)
+        if mass > MASS_MARGIN * limit:
+            raise ValueError(f"the boxes of {design.intent[:60]!r} weigh {mass:.0f} g of {material} and the limit is "
+                             f"{limit:g} g: make the sections smaller, in both boxes and prompt")
+    return replies, check
+
+
+def _check_plan(obj, n, used, mass=None):
     reply = PlanReply.model_validate(obj)
     if len(reply.designs) != n:
         raise ValueError(f"{len(reply.designs)} designs, expected exactly {n}")
     seen = {_key(x) for x in used}
     items = []
+    if mass:
+        mass[0].append(1)                            # one more reply has reached the mass check
     for d in reply.designs:
         text = {}
         for name, limit in LIMITS.items():
@@ -214,11 +251,13 @@ def _check_plan(obj, n, used):
                 raise ValueError(f"{name} is empty")
             if name == "intent":                     # one line about the design: not worth asking again for
                 text[name] = textwrap.shorten(text[name], limit, placeholder="...")
-            if len(text[name]) > limit:
+            if len(text[name]) > ACCEPTED.get(name, limit):
                 raise ValueError(f"{name} is {len(text[name])} characters, at most {limit}")
         if _key(text["intent"]) in seen:
             raise ValueError(f"the intent {text['intent']!r} is already used: every design needs its own idea")
         seen.add(_key(text["intent"]))
+        if mass:
+            mass[1](d)
         items.append(PlanItem(param_ranges=d.param_ranges, parent_ids=[], **text))
     return items
 
@@ -236,7 +275,8 @@ def plan(criteria, n=DEFAULT_DESIGNS, notes=(), *, feedback=None, history=None, 
         user += ["", loading.prompt("planner", "follow_feedback"), feedback]
     if notes:
         user += ["", "The user asked for these changes:"] + [f"- {x}" for x in notes]
-    return _ask_model("planner", PLAN_SYSTEM, "\n".join(user), PlanReply, lambda obj: _check_plan(obj, n, []),
+    mass = _mass_check(criteria)
+    return _ask_model("planner", PLAN_SYSTEM, "\n".join(user), PlanReply, lambda obj: _check_plan(obj, n, [], mass),
                       seed=seed)
 
 
@@ -251,8 +291,9 @@ def another(criteria, history, advice=None, *, feedback=None, seed=None, timeout
         user += ["", "Feedback on the earlier rounds:", feedback]
     if advice:
         user += ["", f"Advice from the campaign controller: {advice}"]
-    return _ask_model("planner", PLAN_SYSTEM, "\n".join(user), PlanReply, lambda obj: _check_plan(obj, 1, used)[0],
-                      seed=seed, timeout_s=timeout_s)
+    mass = _mass_check(criteria)
+    return _ask_model("planner", PLAN_SYSTEM, "\n".join(user), PlanReply,
+                      lambda obj: _check_plan(obj, 1, used, mass)[0], seed=seed, timeout_s=timeout_s)
 
 
 def variant_planner(criteria, *, timeout_s=90, feedback=None):

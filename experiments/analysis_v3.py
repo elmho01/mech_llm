@@ -26,6 +26,7 @@ import csv
 import datetime
 import json
 import math
+import os
 import pathlib
 import re
 import shutil
@@ -42,7 +43,7 @@ import truth as T                                                  # noqa: E402
 from core.loading import MATERIALS                                 # noqa: E402
 from stages.prepare import LOAD_PATCH_RADIUS_MM                    # noqa: E402
 
-OUT = REPO / "runs/experiment_v3"
+OUT = REPO / "runs" / os.environ.get("EXPERIMENT", "experiment_v3")
 REPORT = OUT / "report"
 O1A_SCORED = REPO / "runs/experiment_v2/report/o1a_fields.csv"      # O1a was not rerun for v3
 O1A_TITLE = "Experiment 1a: Filling In Missing Requirements"
@@ -174,12 +175,73 @@ def sizes(values):
     return sorted(hi - lo for lo, hi in values["envelope"].values())
 
 
+def is_right(field, values, truth):
+    """The same tolerances as results.fields_right."""
+    if field == "envelope":
+        return all(abs(a - b) <= 0.05 * b for a, b in zip(sizes(values), sorted(truth["envelope_mm"])))
+    if field == "load":
+        return abs(math.hypot(*values["load"]) - truth["load_n"]) <= 0.05 * truth["load_n"]
+    if field == "material":
+        return values["material"] == truth["material"]
+    if field == "priorities":
+        return max(values["priorities"], key=values["priorities"].get) == truth["priority"]
+    return math.isclose(values[field], truth[field], rel_tol=0.01)
+
+def percent_errors(field, values, truth):
+    """Signed % errors of a numeric value; three for the envelope (smallest side first). [] for the others."""
+    if field == "envelope":
+        return [100 * (a - b) / b for a, b in zip(sizes(values), sorted(truth["envelope_mm"]))]
+    if field == "load":
+        return [100 * (math.hypot(*values["load"]) - truth["load_n"]) / truth["load_n"]]
+    if field in NUMERIC:
+        return [100 * (values[field] - truth[field]) / truth[field]]
+    return []
+
+def shown(field, values):
+    if field == "envelope":
+        return " x ".join(f"{s:g}" for s in sizes(values))
+    if field == "load":
+        return f"{math.hypot(*values['load']):.4g} N"
+    if field == "priorities":
+        return max(values["priorities"], key=values["priorities"].get)
+    return values[field]
+
+def score_intakes():
+    """One row per run and field of the o1a runs under OUT, scored as in experiment v2."""
+    rows = []
+    for folder in finished("o1a/*"):
+        case, repeat = folder.name.rsplit(".", 1)
+        part, level = case.split(".")
+        intake = read(folder / "intake.json")
+        if intake["status"] != "ok" or "first_criteria" not in intake:
+            print(f"{folder.name}: not scored ({intake['status']})")
+            continue
+        truth, first = TRUTH[part], intake["first_criteria"]
+        before, after = values_of(first), values_of(intake["criteria"])
+        asked_file = folder / "answers.fields.json"
+        asked = read(asked_file) if asked_file.exists() else []
+        for field in FIELDS:
+            source = first[field]["source"]
+            was, now = is_right(field, before, truth), is_right(field, after, truth)
+            outcome = ("right both" if was and now else "recovered" if now else "lost" if was
+                       else "wrong, asked" if field in asked else "wrong, not asked")
+            found = percent_errors(field, before, truth) if source == "assumed" else []
+            rows.append({"case": case, "repeat": repeat, "level": level, "field": field, "source": source,
+                         "value_before": shown(field, before), "value_after": shown(field, after),
+                         "right_before": int(was), "right_after": int(now), "asked": int(field in asked),
+                         "outcome": outcome, "error_pct": "; ".join(f"{e:+.1f}" for e in found)})
+    return rows
+
+
 def o1a():
-    # O1a keeps the scoring made in experiment v2. The true values have changed since, so its runs are not scored again.
-    if not O1A_SCORED.exists():
-        raise SystemExit(f"missing {O1A_SCORED}")
-    with open(O1A_SCORED, newline="") as f:
-        rows = list(csv.DictReader(f))
+    # experiment_v3 keeps the scoring made in v2 (the true values changed since); later experiments score their own runs
+    if OUT.name == "experiment_v3":
+        if not O1A_SCORED.exists():
+            raise SystemExit(f"missing {O1A_SCORED}")
+        with open(O1A_SCORED, newline="") as f:
+            rows = list(csv.DictReader(f))
+    else:
+        rows = score_intakes()
     for r in rows:
         r.update({k: int(r[k]) for k in ("right_before", "right_after", "asked")})
     errors = [(r["field"], r["level"], float(e)) for r in rows for e in r["error_pct"].split("; ") if e]
@@ -449,22 +511,24 @@ def o2a():
 
 def o2b():
     batch = []
-    for folder in finished("o2b/*"):
+    for folder in finished("o2b_one_round/*"):
         part, repeat = folder.name.split(".")
-        batch.append({"case": part, "repeat": repeat, "arm": "one batch of 8", **campaign_row(folder, part)})
+        batch.append({"case": part, "repeat": repeat, "arm": "one round", **campaign_row(folder, part)})
     have = {(r["case"], r["repeat"]) for r in batch}
-    rounds = [{**{k: v for k, v in r.items() if k != "mode"}, "arm": "2 rounds of 4"} for r in o2a_rows()
+    rounds = [{**{k: v for k, v in r.items() if k != "mode"}, "arm": "2 rounds"} for r in o2a_rows()
               if r["mode"] == "rules" and (r["case"], r["repeat"]) in have]
+    have = {(r["case"], r["repeat"]) for r in rounds}
+    batch = [r for r in batch if (r["case"], r["repeat"]) in have]
     rows = sorted(rounds + batch, key=lambda r: (r["case"], r["repeat"], r["arm"]))
     table("o2b_runs", rows, show=False)
-    table("o2b_summary", group_summary(rows, "arm", ["2 rounds of 4", "one batch of 8"]))
+    table("o2b_summary", group_summary(rows, "arm", ["2 rounds", "one round"]))
     if not rows:
         return
     cases = sorted({r["case"] for r in rows})
     figure, axes = plt.subplots(1, 3, figsize=(13, 4))
     for ax, (key, title) in zip(axes, [("valid", "valid designs"), ("best_score", "best score"),
                                        ("usd_total", "cost, $")]):
-        for shift, arm, color in ((-0.2, "2 rounds of 4", "#0072B2"), (0.2, "one batch of 8", "#D55E00")):
+        for shift, arm, color in ((-0.2, "2 rounds", "#0072B2"), (0.2, "one round", "#D55E00")):
             heights = [mean([r[key] for r in rows if r["case"] == c and r["arm"] == arm]) or 0 for c in cases]
             ax.bar([i + shift for i in range(len(cases))], heights, 0.4, label=arm, color=color)
         ax.set_xticks(range(len(cases)), cases, rotation=45, ha="right")
@@ -479,14 +543,19 @@ def o1b():
         part, level, arm, repeat = folder.name.split(".")
         if level == "full":                 # the reference: everything stated, nothing to ask
             arm = "stated"
-        rows.append({"case": part, "level": level, "arm": arm, "repeat": repeat, **campaign_row(folder, part)})
+        rows.append({"case": part, "level": level, "arm": arm, "repeat": repeat, "path": folder,
+                     **campaign_row(folder, part)})
+    if not finished("o1b/*.full.*"):        # v3_1: the reference is the O2a llm run, so it is not made twice
+        for folder in finished("o2a/*.llm.*"):
+            part, _, repeat = folder.name.split(".")
+            rows.append({"case": part, "level": "full", "arm": "stated", "repeat": repeat, "path": folder,
+                         **campaign_row(folder, part, OUT / "o2a_plans" / f"{part}.{repeat}")})
     for r in rows:
         r["group"] = f"{r['level']} {r['arm']}"
     order = ["full stated", "partial inactive", "partial active", "vague inactive", "vague active"]
-    table("o1b_runs", rows, show=False)
     listed = rejected_runs()
-    found = sum(f"experiment_v3/o1b/{r['case']}.{r['level']}.{'inactive' if r['arm'] == 'stated' else r['arm']}."
-                f"{r['repeat']}" in listed for r in rows)
+    found = sum("/".join(r.pop("path").parts[-3:]) in listed for r in rows)
+    table("o1b_runs", rows, show=False)
     print(f"{found} runs rejected by the manual interface check (experiments/interface_rejects.csv)")
     summary = group_summary(rows, "group", order)
     for line in summary:                    # the plotted score: failed runs count 0, parts weigh the same
@@ -678,7 +747,7 @@ def o3(source, count):
             shutil.copy(REPO / picture, target / "faces.png")
         (target / "instructions.md").write_text(instructions(name, record, best["result"]))
         picked.append(best)
-        rows.append({"folder": f"runs/experiment_v3/inventor/{name}", "from_run": best["run"],
+        rows.append({"folder": f"runs/{OUT.name}/inventor/{name}", "from_run": best["run"],
                      "score": round(best["score"], 4), "near_limit": best["near_limit"]})
     table("o3_inventor", rows)
 
@@ -686,7 +755,7 @@ def o3(source, count):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("section", choices=["o1a", "o1b", "o2a", "o2b", "o3"])
-    ap.add_argument("--from", dest="source", default="runs/experiment_v3", help="o3: where to look for designs")
+    ap.add_argument("--from", dest="source", default=f"runs/{OUT.name}", help="o3: where to look for designs")
     ap.add_argument("-n", type=int, default=5, help="o3: how many designs")
     args = ap.parse_args()
     if args.section == "o3":

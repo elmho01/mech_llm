@@ -52,6 +52,11 @@ Make the designs differ in structural approach, not only in dimensions.
 Each design has: intent (at most {intent_max} characters), prompt (at most {prompt_max}), setup_prompt (at most {setup_prompt_max}),
 param_ranges (a few named dimensions in mm: {"name", "min", "max"}) and parent_ids (always []).
 
+Each design also lists "boxes": the solid it describes, as boxes {"name", "size_mm": [x, y, z], "count"}, with the
+same sizes as in "prompt". Use a negative count for material removed (holes, cut-outs), and give a cylinder as a box of
+equal volume. Boxes should not overlap. Their total weight must be under the maximum mass: add it up before you answer,
+and make the sections smaller if it is over.
+
 === all_designs ===
 Write exactly {n} designs.
 

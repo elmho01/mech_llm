@@ -20,7 +20,7 @@ import truth as T
 
 REPO = T.REPO
 PY = str(REPO / "cad-env/bin/python")
-OUT = "runs/experiment_v3"      # relative to the repository
+OUT = "runs/" + os.environ.get("EXPERIMENT", "experiment_v3")      # relative to the repository
 
 REDO = False            # False: a finished run is left alone. True: it moves to runs/experiment_v3/old/ and runs again
 AUTO_ANSWER = True      # --active questions are answered from the true values. False: you are asked in the notebook

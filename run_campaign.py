@@ -115,7 +115,7 @@ def plan_jobs(request, args, keyboard):
     """(criteria, jobs) from the planner, with the user's approval. None when the user aborts; exits when the
     request cannot be planned. Its model calls are plain calls, counted and booked in the ledger when it runs inside
     campaign.model_calls."""
-    return planner.prepare(request, args.n, active=args.active, approve=not args.yes,
+    return planner.prepare(request, args.n or planner.DEFAULT_DESIGNS, active=args.active, approve=not args.yes,
                            ask=keyboard.ask, answers_file=args.answers)
 
 
@@ -267,7 +267,8 @@ def parse_args(argv=None):
     ap.add_argument("request", nargs="?", help="the design request, in quotes")
     ap.add_argument("--prompt", action="store_true", help="type or paste the request when asked")
     ap.add_argument("--mode", default="llm", choices=list(MODES), help="who controls the campaign")
-    ap.add_argument("-n", type=int, default=planner.DEFAULT_DESIGNS, help="designs to start with")
+    ap.add_argument("-n", type=int, help=f"designs per round (default {planner.DEFAULT_DESIGNS}); with --from-plan, "
+                    "use only the first N designs of the plan")
     ap.add_argument("--yes", action="store_true", help="launch without asking for approval")
     ap.add_argument("--active", action="store_true", help="ask the questions that matter most before planning")
     ap.add_argument("--answers", metavar="PATH", help="with --active: reuse the answers saved here, or ask and save")
@@ -295,6 +296,8 @@ def main(argv=None):
         rounds = 1                              # the mode runs no rounds
     round_check = mode.round_check_every if args.round_check is None else args.round_check
     saved = load_plan(args.from_plan) if args.from_plan else None
+    if saved and args.n:
+        saved = saved[0], saved[1][:args.n]     # later rounds take their size from this
     if saved and args.active:
         print("--active is ignored with --from-plan: the plan is already made")
     request = saved[0].brief.request if saved else read_request(args)

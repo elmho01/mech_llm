@@ -18,7 +18,7 @@ from core import llm
 from core import scoring
 from core.schemas import JobSpec, PlanItem, ResultRecord, changed_intent
 
-LIMIT_CHARS = {"diagnosis": 600, "feedback": 2500, "change": 400}      # characters; also written into the prompt
+LIMIT_CHARS = {"diagnosis": 600, "feedback": 1500, "change": 400}      # characters; also written into the prompt
 SCRIPTS_SHOWN = 3               # CAD scripts of the best designs that the agent reads
 SCRIPT_CHARS = 4000             # of each; a longer script is cut
 SYSTEM = loading.fill(loading.prompt("evolution", "system"), diagnosis_max=LIMIT_CHARS["diagnosis"],
