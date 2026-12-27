@@ -1,6 +1,7 @@
 """Plumbing for run_experiments_v3.ipynb. The notebook says what to run; this does it.
 
     run(name, case, flags)    is  run_campaign.py "<request of case>" --workdir runs/experiment_v3/<name> --yes <flags>
+    second_round(part, ...)   is  round2_from.py on the part's one-round run (O2b)
     report(section)           runs analysis_v3.py and shows its plots
 
 run() also answers the --active questions, skips runs that are already finished, and notes which commit each run was
@@ -88,28 +89,56 @@ def _reply(fields, folder, case):
     return reply
 
 
-def run(name, case, flags=""):
-    """One run_campaign.py call. name: folder under runs/experiment_v3. case: a name in prompts.txt, or the request
-    itself. flags: everything else, as you would type it in a terminal."""
+def _start(name):
+    """The new, empty folder of a run, or None when the run is already finished."""
     folder = REPO / OUT / name
     if (folder / "done").exists() and not REDO:
         print(f"have    {name}")
-        return
-    if case not in PROMPTS and re.fullmatch(r"test\d+\.\w+", case):
-        raise KeyError(f"no prompt named {case}")
+        return None
     if folder.exists():                     # an earlier try: keep it, out of the results
         old = REPO / OUT / "old" / f"{name}.{time.time_ns()}"
         old.parent.mkdir(parents=True, exist_ok=True)
         folder.rename(old)
     folder.mkdir(parents=True)
     (folder / "commit.txt").write_text(_code_version())
+    return folder
 
+
+def run(name, case, flags=""):
+    """One run_campaign.py call. name: folder under runs/experiment_v3. case: a name in prompts.txt, or the request
+    itself. flags: everything else, as you would type it in a terminal."""
+    if case not in PROMPTS and re.fullmatch(r"test\d+\.\w+", case):
+        raise KeyError(f"no prompt named {case}")
+    folder = _start(name)
+    if folder is None:
+        return
     args = shlex.split(flags)
     if "--active" in args:
         args += ["--answers", str(folder / "answers.json")]
     command = [PY, "run_campaign.py", PROMPTS.get(case, case), "--workdir", str(folder), "--yes", *args]
     print(f"run     {name}   [{case}]  {flags}")
+    _execute(name, folder, command, args, case)
 
+
+def second_round(part, repeat=1, flags=""):
+    """O2b: a second round planned from feedback on the first 3 designs of the part's one-round run
+    (round2_from.py). flags: the spending cap."""
+    source = REPO / OUT / "o2b_one_round" / f"{part}.r{repeat}"
+    name = f"o2b_feedback/{part}.r{repeat}"
+    if not (source / "done").exists():
+        print(f"skip    {name}   its one-round run is not finished")
+        return
+    folder = _start(name)
+    if folder is None:
+        return
+    args = shlex.split(flags)
+    command = [PY, "experiments/round2_from.py", "--source", str(source), "--workdir", str(folder), *args]
+    print(f"run     {name}   {flags}")
+    _execute(name, folder, command, args, f"{part}.full")
+
+
+def _execute(name, folder, command, args, case):
+    """Start a run's process, wait for it, and mark it done."""
     start, saved_at, answered = time.time(), None, "--active" not in args
     with open(folder / "errors.txt", "w") as errors:        # normal output goes to console.txt in the same folder
         process = subprocess.Popen(command, cwd=REPO, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,

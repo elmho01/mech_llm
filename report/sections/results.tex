@@ -33,31 +33,20 @@
 
 \subsection{Experiment 1: Input Understanding}
 \label{sec:res:o1}
-\begin{figure*}[t]
+\begin{table*}[t]
   \centering
-  \begin{subfigure}[t]{0.35\textwidth}
-    \centering
-    \includegraphics[width=\linewidth]{graphics/o1a_v2.png}
-    \caption{}
-    \label{fig:o1a_left}
-  \end{subfigure}\hfill
-  \begin{subfigure}[t]{0.275\textwidth}
-    \centering
-    \includegraphics[width=\linewidth]{graphics/o1a_v2_2.png}
-    \caption{}
-    \label{fig:o1a_right}
-  \end{subfigure}\hfill
-  \begin{subfigure}[t]{0.355\textwidth}
-    \centering
-    \includegraphics[width=\linewidth]{graphics/o1b_change.png}
-    \caption{}
-    \label{fig:o1b}
-  \end{subfigure}
-  \caption{\subref{fig:o1a_left} shows the assumption breakdown, \subref{fig:o1a_right} shows the number of fields recovered based on level of prompt detail, and \subref{fig:o1b} shows the change in best score with clarifying questions for each part. Error bars show the standard error across the five parts in \subref{fig:o1a_left} and \subref{fig:o1a_right}, and the 95\% confidence interval of the mean change in \subref{fig:o1b}. Designs that failed the manual interface check are not counted in \subref{fig:o1b}.}
-  \label{fig:o1}
-\end{figure*}
+  \caption{Requirements per run, out of seven, that are right or wrong before any questions, split by whether they were stated by the user or assumed, and the total right before and after the questions. Each part counts equally, and the spread shown is the standard error across parts.}
+  \label{tab:o1a}
+  \IfFileExists{../runs/experiment_v3_1/report/o1a_table.tex}{\input{../runs/experiment_v3_1/report/o1a_table.tex}}{\todo{Table for Experiment 1a.}}
+\end{table*}
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{graphics/o1b_v3.png}
+  \caption{Number of valid designs per run (left) and best score (right) with full descriptions, and with partial and vague descriptions with and without clarifying questions. Error bars show the standard error across parts. Designs that failed the manual interface check are not counted.}
+  \label{fig:o1b}
+\end{figure}
 
-Clarifying questions substantially improved how accurately the requirements were recovered (Fig.~\ref{fig:o1a_left} and Fig.~\ref{fig:o1a_right}). Before any questions, the number of correct requirements fell from 7.0 of 7 for full descriptions to 5.0 for partial and 3.1 for vague ones. Asking clarifying questions raised these to 6.8 and 5.2 correct requirements, gains of 1.8 and 2.1 respectively. Every wrong value that was asked about was corrected, and all remaining errors were in requirements that were never asked about, mostly the safety factor and mass limit. This suggests that the limit on recovery lies in how many questions are asked and which ones are chosen, not in how the answers are used.
+Clarifying questions substantially improved how accurately the requirements were recovered (Table~\ref{tab:o1a}). Before any questions, the number of correct requirements fell from 7.0 of 7 for full descriptions to 5.0 for partial and 3.1 for vague ones. Asking clarifying questions raised these to 6.8 and 5.2 correct requirements, gains of 1.8 and 2.1 respectively. Every wrong value that was asked about was corrected, and all remaining errors were in requirements that were never asked about, mostly the safety factor and mass limit. This suggests that the limit on recovery lies in how many questions are asked and which ones are chosen, not in how the answers are used.
 
 Confirming that the requirements were actually met also required a manual check. The automatic checks compare each design with the true material, load magnitude, deflection, mass, safety factor and envelope, but not with the mounting holes, pin diameter or point where the load acts, so a design that assumes a smaller part can pass by solving an easier problem. In one case, the full description called for a copper lug with four bolt holes and a 14~mm pin hole 68~mm from its mounting face, but a run given only a vague description designed lugs of about $50 \times 30 \times 10$~mm with no bolt holes and a 10~mm pin hole 35~mm from the face. Fifteen of these designs passed every automatic check, and the best scored 0.91, higher than any design made from a full description. Comparing the interfaces recorded for each run with those of the full descriptions rejected 10 of the 25 runs that had passed, which held 49 of the 91 passing designs. Automatic checks are therefore only as complete as the requirements they encode, and mounting and load geometry should be verified before a design is accepted.
 
@@ -67,8 +56,8 @@ With the rejected designs removed, clarifying questions showed a positive but no
 \label{sec:res:o2}
 \begin{figure*}[t]
   \centering
-  \includegraphics[width=0.85\textwidth]{graphics/o2_steering_modes.png}
-  \caption{Best score (left) and number of valid designs (right) against the cost of each run for the four steering modes. Filled circles are single runs, and a run without a valid design is placed at zero. Hollow diamonds are means over the parts.}
+  \includegraphics[width=\textwidth]{graphics/o2_steering_modes.png}
+  \caption{Best score (left) and number of valid designs (middle) against the cost of each run for the four steering modes, and the number of runs in each mode with at least one valid design (right). In the first two panels, filled circles are single runs, a run without a valid design is placed at zero, and hollow diamonds are means over the parts.}
   \label{fig:o2a}
 \end{figure*}
 \begin{table}[t]

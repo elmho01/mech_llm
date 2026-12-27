@@ -6,7 +6,7 @@
   },
   "roles": {
     "intake":     {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 8000},
-    "planner":    {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 16000},
+    "planner":    {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 32000},
     "evolution":  {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 16000},
     "controller": {"backend": "anthropic", "model": "claude-haiku-5-5", "max_tokens": 4000, "effort": "low"},
     "judge":      {"backend": "anthropic", "model": "claude-sonnet-5-5", "max_tokens": 16000, "effort": "medium"},

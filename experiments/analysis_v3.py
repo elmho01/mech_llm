@@ -4,10 +4,11 @@
     cad-env/bin/python experiments/analysis_v3.py o3 [--from runs/experiment_v2] [-n 5]
 
 Tables (CSV) and plots (PNG) go to runs/experiment_v3/report/, the Inventor folders to runs/experiment_v3/inventor/.
-o1a plots the scored table of experiment v2 (runs/experiment_v2/report/o1a_fields.csv); the rest reads experiment v3.
+o1a uses the scored table of experiment v2 (runs/experiment_v2/report/o1a_fields.csv); the rest reads experiment v3.
 
-O1 PLOTS: each part counts equally: a part's runs are averaged first, then the parts. Error bars
-are the standard error over the parts. In O1b a run without a valid design scores 0.
+O1: the o1a results are a LaTeX table (o1a_table.tex) and one plot of how close the assumed values are. In the table
+and the O1b bars each part counts equally: a part's runs are averaged first, then the parts, and the spread shown is
+the standard error over the parts. In O1b a run without a valid design scores 0.
 
 A VALID design: solved, not discarded, the true material, meets the true mass, deflection (scaled to the true load)
 and safety factor, fits the true envelope; a script made twice counts once.
@@ -32,10 +33,13 @@ import re
 import shutil
 import statistics
 import sys
+import textwrap
+from collections import Counter
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt                                    # noqa: E402
+import numpy as np                                                 # noqa: E402
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
@@ -45,8 +49,8 @@ from stages.prepare import LOAD_PATCH_RADIUS_MM                    # noqa: E402
 
 OUT = REPO / "runs" / os.environ.get("EXPERIMENT", "experiment_v3")
 REPORT = OUT / "report"
+FIGURES = REPO / "report" / "graphics"      # the plots go straight into the report
 O1A_SCORED = REPO / "runs/experiment_v2/report/o1a_fields.csv"      # O1a was not rerun for v3
-O1A_TITLE = "Experiment 1a: Filling In Missing Requirements"
 O1B_TITLE = "Experiment 1b: Effect of Clarifying Questions on Designs"
 
 # ---- numbers you may want to change ----
@@ -54,6 +58,10 @@ W_PRIORITY = 0.7            # score weight of the true priority; the other objec
 CPU_W_PER_CORE = 6.0        # ASSUMED watts of one busy CPU thread: loaded package power / 24 threads
 FIT_MM = 0.1                # envelope tolerance, as agents/cad_review.py
 NEAR = 0.20                 # a result this close to a limit is flagged, as refine_margin in controller/base.py
+ERROR_RANGE = (-100, 200)   # O1a error plot: the % errors shown; values outside are listed under the plot
+REFERENCE_SD = 10.0         # O1a error plot: standard deviation (%) of the Gaussian reference, centered at 0
+MIN_BANDWIDTH = 5.0         # O1a error plot: narrowest kernel (%), so many exact values do not make a spike
+O2B_KEPT = 3            # designs of the one-round run that are round 1 of the 2-round arm (round2_from.py)
 _power = json.loads((REPO / "settings/llm_config.json").read_text())["local_power"]
 GPU_KW = (_power["gpu_watts"] + _power["host_watts"]) / 1000
 USD_PER_KWH = _power["usd_per_kwh"]
@@ -122,14 +130,14 @@ def mean(values):
 
 
 def by_part(pairs):
-    """(mean, standard error) over parts of (part, value) pairs. A part's runs are averaged first, so every part has
-    the same weight however many runs it has."""
+    """(mean, standard error) over parts of (part, value) pairs. A part's runs are averaged first, so every part
+    has the same weight however many runs it has."""
     parts = {}
     for part, value in pairs:
         parts.setdefault(part, []).append(value)
     means = [sum(v) / len(v) for v in parts.values()]
-    error = statistics.stdev(means) / math.sqrt(len(means)) if len(means) > 1 else 0.0
-    return sum(means) / len(means), error
+    spread = statistics.stdev(means) / math.sqrt(len(means)) if len(means) > 1 else 0.0
+    return sum(means) / len(means), spread
 
 
 def median(values):
@@ -160,10 +168,10 @@ def table(name, rows, show=True):
 
 
 def save(figure, name):
-    REPORT.mkdir(parents=True, exist_ok=True)
-    figure.savefig(REPORT / name, dpi=160, bbox_inches="tight")
+    FIGURES.mkdir(parents=True, exist_ok=True)
+    figure.savefig(FIGURES / name, dpi=160, bbox_inches="tight")
     plt.close(figure)
-    print(f"PLOT {REPORT / name}")
+    print(f"PLOT {FIGURES / name}")
 
 
 # ================= O1a: filling in the blanks =================
@@ -205,6 +213,18 @@ def shown(field, values):
     if field == "priorities":
         return max(values["priorities"], key=values["priorities"].get)
     return values[field]
+
+def density(values, grid):
+    """Gaussian kernel density of values on grid. Silverman's bandwidth, robust to a few very large errors."""
+    q1, q3 = np.percentile(values, [25, 75])
+    spread = min(np.std(values, ddof=1), (q3 - q1) / 1.349) or np.std(values, ddof=1)
+    width = max(0.9 * spread * len(values) ** -0.2, MIN_BANDWIDTH)
+    return gaussian(grid[:, None], values, width).mean(axis=1)
+
+
+def gaussian(x, center, sd):
+    return np.exp(-0.5 * ((x - center) / sd) ** 2) / (sd * math.sqrt(2 * math.pi))
+
 
 def score_intakes():
     """One row per run and field of the o1a runs under OUT, scored as in experiment v2."""
@@ -277,7 +297,7 @@ def o1a():
             "wrong_not_asked": sum(r["outcome"] == "wrong, not asked" for r in here)})
     table("o1a_summary", summary)
 
-    # per run: [stated right, assumed right, stated wrong, assumed wrong]; the right ones are stacked first
+    # per run: [stated right, assumed right, stated wrong, assumed wrong]
     counts = {level: {} for level in levels}
     for r in rows:
         run = counts[r["level"]].setdefault((r["case"], r["repeat"]), [0, 0, 0, 0])
@@ -286,58 +306,56 @@ def o1a():
     def over_parts(level, value):
         return by_part((case.split(".")[0], value(run)) for (case, _), run in counts[level].items())
 
-    x = range(len(levels))
-    figure, ax = plt.subplots(figsize=(7, 4.5))
-    bottom = [0] * len(levels)
-    for i, (label, color) in enumerate([("stated, right", "#0072B2"), ("assumed, right", "#9ECAE9"),
-                                        ("stated, wrong", "#D55E00"), ("assumed, wrong", "#F4B183")]):
-        heights = [over_parts(v, lambda run: run[i])[0] for v in levels]
-        ax.bar(x, heights, bottom=bottom, color=color, label=label)
-        bottom = [b + h for b, h in zip(bottom, heights)]
-    # error bars on the top of "stated, right" and on the top of all right fields, side by side
-    for shift, value in ((-0.12, lambda run: run[0]), (0.12, lambda run: run[0] + run[1])):
-        points = [over_parts(v, value) for v in levels]
-        ax.errorbar([i + shift for i in x], [m for m, _ in points], yerr=[e for _, e in points], fmt="none",
-                    ecolor="black", capsize=4)
-    ax.set_xticks(list(x), levels)
-    ax.set_ylim(0, 7.3)
-    ax.set_ylabel("fields per run (of 7)")
-    ax.set_title(O1A_TITLE)
-    ax.legend(loc="upper left", bbox_to_anchor=(1, 1))
-    save(figure, "o1_1_stated_assumed.png")
+    # the report's table: fields per run (of 7) by level of detail
+    lines = [r"\begin{tabular}{lcccccc}", r"  \toprule",
+             r"   & \multicolumn{2}{c}{\textbf{Right}} & \multicolumn{2}{c}{\textbf{Wrong}} & "
+             r"\multicolumn{2}{c}{\textbf{Right in total}} \\",
+             r"  \cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7}",
+             r"  \textbf{Description} & \textbf{Stated} & \textbf{Assumed} & \textbf{Stated} & \textbf{Assumed} & "
+             r"\textbf{Before} & \textbf{After} \\",
+             r"  \midrule"]
+    for level in levels:
+        cells = [level.capitalize()] + [f"{over_parts(level, lambda run: run[i])[0]:.1f}" for i in range(4)]
+        after = {}                          # fields right after the questions, in each run
+        for r in rows:
+            if r["level"] == level:
+                key = (r["case"], r["repeat"])
+                after[key] = after.get(key, 0) + r["right_after"]
+        for middle, spread in (over_parts(level, lambda run: run[0] + run[1]),
+                               by_part((case.split(".")[0], n) for (case, _), n in after.items())):
+            cells.append(rf"{middle:.1f} $\pm$ {spread:.1f}")
+        lines.append("  " + " & ".join(cells) + r" \\")
+    lines += [r"  \bottomrule", r"\end{tabular}"]
+    REPORT.mkdir(parents=True, exist_ok=True)
+    (REPORT / "o1a_table.tex").write_text("\n".join(lines) + "\n")
+    print(f"TABLE {REPORT / 'o1a_table.tex'}")
 
-    figure, ax = plt.subplots(figsize=(9, 4.5))
-    for i, level in enumerate(levels):
-        points = [(NUMERIC.index(f) + 0.22 * (i - 1), e) for f, v, e in errors if v == level]
-        if points:
-            ax.scatter(*zip(*points), label=level, alpha=0.7)
-    ax.axhspan(-10, 10, color="#cccccc", alpha=0.3, label="within 10%")
-    ax.set_yscale("symlog", linthresh=10)
-    ax.set_xticks(range(len(NUMERIC)), NUMERIC)
-    ax.set_ylabel("error of the assumed value (%)")
-    ax.set_title("2. How close assumed values are to the true ones")
+    # how close the assumed values are: one density of the signed % errors per level, overlaid, and a Gaussian
+    grid = np.linspace(*ERROR_RANGE, 1201)
+    figure, ax = plt.subplots(figsize=(7, 4.5))
+    ax.plot(grid, gaussian(grid, 0.0, REFERENCE_SD), color="black", linestyle="--",
+            label=f"Gaussian reference (SD {REFERENCE_SD:g}%)")
+    for level, color in zip(LEVELS, ("#0072B2", "#E69F00", "#009E73")):
+        values = np.array([e for _, v, e in errors if v == level])
+        if len(values) < 2:                 # no curve from fewer than two values
+            continue
+        curve = density(values, grid)
+        ax.plot(grid, curve, color=color, label=level)
+        ax.fill_between(grid, curve, color=color, alpha=0.2)
+    ax.set_xlim(*ERROR_RANGE)
+    ax.set_ylim(bottom=0)
+    ax.set_xlabel("error of the assumed value (%)")
+    ax.set_ylabel("density")
+    ax.set_title("Experiment 1a: How Close Assumed Values Are")
     ax.legend()
+    # the values beyond the axis, each with how many times it occurs
+    beyond = Counter((f, round(e)) for f, _, e in errors if not ERROR_RANGE[0] <= e <= ERROR_RANGE[1])
+    if beyond:
+        listed = [f"{f} {e:+d}% (x{n})" for (f, e), n in sorted(beyond.items(), key=lambda item: item[0])]
+        note = "Not on the plot: " + ", ".join(listed)
+        ax.text(0, -0.15, textwrap.fill(note, 90), transform=ax.transAxes, va="top", fontsize=8)
+        print(note)
     save(figure, "o1_2_error.png")
-
-    figure, ax = plt.subplots(figsize=(7, 4.5))
-    for shift, key, label, color in ((-0.2, "right_before", "without questions", "#999999"),
-                                     (0.2, "right_after", "after questions", "#009E73")):
-        points = []
-        for level in levels:
-            right = {}                      # fields right in each run
-            for r in rows:
-                if r["level"] == level:
-                    run = (r["case"], r["repeat"])
-                    right[run] = right.get(run, 0) + r[key]
-            points.append(by_part((case.split(".")[0], n) for (case, _), n in right.items()))
-        ax.bar([i + shift for i in x], [m for m, _ in points], 0.4, yerr=[e for _, e in points], capsize=4,
-               label=label, color=color)
-    ax.set_xticks(list(x), levels)
-    ax.set_ylim(0, 7.3)
-    ax.set_ylabel("fields right per run (of 7)")
-    ax.set_title(O1A_TITLE)
-    ax.legend()
-    save(figure, "o1_3_recovered.png")
 
 
 # ================= campaign runs =================
@@ -354,18 +372,18 @@ def rejected_runs():
         return {row["run"] for row in csv.DictReader(f)}
 
 
-def valid_designs(folder, truth=None):
+def valid_designs(folder, truth=None, only=None, seen=None):
     """The valid designs of one campaign. truth None: judge each design by its own round's criteria (O3 on runs
-    made before v3)."""
+    made before v3). only: the design ids to look at. seen: scripts already counted, and added to."""
     if "/".join(folder.parts[-3:]) in rejected_runs():       # wrong mounting or load position
         return []
     session = read(folder / "session.json")
     known = {d["design"]: (r["criteria"], d.get("discarded", False))
              for r in session["rounds"] for d in r["designs"]}
-    out, seen = [], set()
+    out, seen = [], set() if seen is None else seen
     for path in sorted(folder.rglob("result.json")):
         r = read(path)
-        if r["status"] != "success" or r["design_id"] not in known:
+        if r["status"] != "success" or r["design_id"] not in known or (only is not None and r["design_id"] not in only):
             continue
         criteria, discarded = known[r["design_id"]]
         if discarded:
@@ -486,7 +504,8 @@ def o2a():
 
     # cost against best score and against valid designs: dots are runs, hollow diamonds are means. Every run is shown
     # and counted in the means; a run without a valid design sits at 0
-    figure, axes = plt.subplots(1, 2, figsize=(10, 4.5))
+    # third panel: the number of runs with a valid design, which the means in the first two do not show
+    figure, axes = plt.subplots(1, 3, figsize=(13, 4.5), gridspec_kw={"width_ratios": [3, 3, 2]})
     for ax, key, label in ((axes[0], "best_score", "best score"), (axes[1], "valid", "valid designs per run")):
         for mode in MODES:
             here = [r for r in rows if r["mode"] == mode]
@@ -496,44 +515,73 @@ def o2a():
                 ax.scatter(r["usd_total"], r[key] or 0, s=26, color=COLORS[mode])
             cost_mean = by_part((r["case"], r["usd_total"]) for r in here)[0]
             value = by_part((r["case"], r[key] or 0) for r in here)[0]
-            good = sum(r["any_valid"] for r in here)
             ax.scatter(cost_mean, value, s=120, marker="D", facecolors="none", edgecolors=COLORS[mode], linewidths=2,
-                       label=f"{mode} mean ({good} of {len(here)} runs valid)")
+                       label=f"{mode} mean")
         ax.set_xlim(left=0)
         ax.margins(y=0.08)                                                  # room for the markers at 0
         ax.set_xlabel("cost per run ($)")
         ax.set_ylabel(label)
+    shown_modes = [m for m in MODES if any(r["mode"] == m for r in rows)]
+    totals = [sum(r["mode"] == m for r in rows) for m in shown_modes]
+    good = [sum(r["any_valid"] for r in rows if r["mode"] == m) for m in shown_modes]
+    bars = axes[2].bar(shown_modes, good, color=[COLORS[m] for m in shown_modes])
+    axes[2].bar_label(bars, labels=[f"{g} of {n}" for g, n in zip(good, totals)])
+    axes[2].set_ylim(0, 1.1 * max(totals))
+    axes[2].set_ylabel("runs with a valid design")
     handles, labels = axes[0].get_legend_handles_labels()
     figure.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, 0.0), ncol=4, fontsize=8)
     figure.suptitle("Experiment 2a: Steering Modes")
+    figure.tight_layout(rect=(0, 0, 1, 0.97))              # after the title, leaving a gap under it
     save(figure, "o2_steering_modes.png")
 
 
 def o2b():
-    batch = []
-    for folder in finished("o2b_one_round/*"):
+    rows = []
+    for folder in finished("o2b_feedback/*"):
+        source = OUT / "o2b_one_round" / folder.name
+        if not (source / "done").exists():
+            continue
         part, repeat = folder.name.split(".")
-        batch.append({"case": part, "repeat": repeat, "arm": "one round", **campaign_row(folder, part)})
-    have = {(r["case"], r["repeat"]) for r in batch}
-    rounds = [{**{k: v for k, v in r.items() if k != "mode"}, "arm": "2 rounds"} for r in o2a_rows()
-              if r["mode"] == "rules" and (r["case"], r["repeat"]) in have]
-    have = {(r["case"], r["repeat"]) for r in rounds}
-    batch = [r for r in batch if (r["case"], r["repeat"]) in have]
-    rows = sorted(rounds + batch, key=lambda r: (r["case"], r["repeat"], r["arm"]))
+        # 2 rounds: the first designs of the one-round run, then the round planned from them (round2_from.py)
+        first = {job["design_id"] for job in read(source / "plan.json")["jobs"][:O2B_KEPT]}
+        seen = set()                        # a script counts once in the run
+        two = (valid_designs(source, TRUTH[part], only=first, seen=seen)
+               + valid_designs(folder, TRUTH[part], seen=seen))
+        for arm, good in (("2 rounds", two), ("one round", valid_designs(source, TRUTH[part]))):
+            rows.append({"case": part, "repeat": repeat, "arm": arm, "valid": len(good), "any_valid": int(bool(good)),
+                         "best_score": round(max(d["score"] for d in good), 4) if good else None})
+    rows.sort(key=lambda r: (int(r["case"][4:]), r["repeat"], r["arm"]))
     table("o2b_runs", rows, show=False)
-    table("o2b_summary", group_summary(rows, "arm", ["2 rounds", "one round"]))
+    summary = []
+    for arm in ("2 rounds", "one round"):
+        here = [r for r in rows if r["arm"] == arm]
+        if here:
+            summary.append({"arm": arm, "runs": len(here), "runs_with_valid": sum(r["any_valid"] for r in here),
+                            "valid_per_run": mean([r["valid"] for r in here]),
+                            "best_score": mean([r["best_score"] for r in here])})
+    table("o2b_summary", summary)
     if not rows:
         return
     cases = sorted({r["case"] for r in rows})
-    figure, axes = plt.subplots(1, 3, figsize=(13, 4))
-    for ax, (key, title) in zip(axes, [("valid", "valid designs"), ("best_score", "best score"),
-                                       ("usd_total", "cost, $")]):
-        for shift, arm, color in ((-0.2, "2 rounds", "#0072B2"), (0.2, "one round", "#D55E00")):
-            heights = [mean([r[key] for r in rows if r["case"] == c and r["arm"] == arm]) or 0 for c in cases]
-            ax.bar([i + shift for i in range(len(cases))], heights, 0.4, label=arm, color=color)
-        ax.set_xticks(range(len(cases)), cases, rotation=45, ha="right")
+    # paired differences: one value per part (2 rounds minus one round, its repeats averaged first; no valid design
+    # counts 0), drawn as a box and whiskers. The plot keeps its size however many runs there are
+    figure, axes = plt.subplots(1, 2, figsize=(7, 4))
+    for ax, (key, title) in zip(axes, [("valid", "valid designs"), ("best_score", "best score")]):
+        differences = []
+        for c in cases:
+            two, one = (by_part((c, r[key] or 0) for r in rows if (r["case"], r["arm"]) == (c, arm))[0]
+                        for arm in ("2 rounds", "one round"))
+            differences.append(two - one)
+        ax.axhline(0, color="black", linewidth=0.8, linestyle="--")
+        ax.boxplot(differences, widths=0.45, patch_artist=True, boxprops={"facecolor": "#9ECAE9"},
+                   medianprops={"color": "black"})
+        limit = 1.15 * max(abs(d) for d in differences) or 1.0
+        ax.set_ylim(-limit, limit)          # symmetric, so zero is in the middle
+        ax.set_xticks([])
+        ax.set_ylabel("2 rounds minus one round")
         ax.set_title(title)
-    axes[0].legend()
+    figure.suptitle("Experiment 2b: above zero favors 2 rounds, below favors one round", fontsize=11)
+    figure.tight_layout(rect=(0, 0, 1, 0.97))
     save(figure, "o2b_rounds_vs_batch.png")
 
 
@@ -584,28 +632,25 @@ def o1b():
             color = "#009E73" if group.endswith(" active") else "#999999" if group.endswith("inactive") else "#0072B2"
             height, error = by_part(here)
             ax.bar(i, height, color=color, alpha=0.6, yerr=error, capsize=4)
-            ax.scatter([i - 0.2] * len(here), [v for _, v in here], color="black", s=12)      # single runs
+        ax.set_ylim(bottom=0)                                   # neither measure can be negative
         ax.set_xticks(range(len(groups)), groups, rotation=25, ha="right")
         ax.set_title(title)
     figure.suptitle(O1B_TITLE)
-    save(figure, "o1_4_performance.png")
-    plot_change(rows)
+    save(figure, "o1b_v3.png")
+    change_table(rows)
 
 
-def plot_change(rows):
-    """O1b: each part's change in best score with the questions as a bar, then the mean change with its 95% interval."""
+def change_table(rows):
+    """O1b: each part's change in best score with the questions, then the mean change with its 95% interval."""
     t95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571,       # two-sided t, by degrees of freedom
            6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228, 11: 2.201, 12: 2.179, 13: 2.160, 14: 2.145,
            15: 2.131, 16: 2.120, 17: 2.110, 18: 2.101, 19: 2.093, 20: 2.086, 21: 2.080, 22: 2.074,
            23: 2.069, 24: 2.064, 25: 2.060, 26: 2.056, 27: 2.052, 28: 2.048, 29: 2.045}     # (up to 30 parts)
     parts = sorted({r["case"] for r in rows}, key=lambda p: int(re.search(r"\d+", p).group()))    # 2 before 10
-    mean_at = len(parts) + 0.2                                       # a small gap before the mean
-    figure, ax = plt.subplots(figsize=(max(6, 0.9 * len(parts)), 4))
-    ax.axhline(0, color="black", linewidth=0.8)
     out = []
-    for level, offset, color in (("partial", -0.2, "#E69F00"), ("vague", 0.2, "#0072B2")):
+    for level in ("partial", "vague"):
         changes = []
-        for k, part in enumerate(parts):
+        for part in parts:
             score = {}
             for arm in ("inactive", "active"):
                 here = [r["best_score"] or 0 for r in rows if (r["case"], r["level"], r["arm"]) == (part, level, arm)]
@@ -615,23 +660,14 @@ def plot_change(rows):
                 continue
             change = score["active"] - score["inactive"]
             changes.append(change)
-            ax.bar(k + offset, change, width=0.38, color=color, label=None if len(changes) > 1 else level)
-            if abs(change) < 0.005:                                 # a bar of height 0 cannot be seen
-                ax.annotate("0", (k + offset, 0), textcoords="offset points", xytext=(0, 3), ha="center", fontsize=9)
             out.append({"level": level, "part": part, "change": round(change, 4)})
         if len(changes) < 2:
             continue
         middle = sum(changes) / len(changes)
         half = t95[len(changes) - 1] * statistics.stdev(changes) / math.sqrt(len(changes))
-        ax.bar(mean_at + offset, middle, width=0.38, color=color, alpha=0.5, yerr=half, capsize=4)
         out.append({"level": level, "part": "mean", "change": round(middle, 4),
                     "low": round(middle - half, 4), "high": round(middle + half, 4)})
     table("o1b_change", out)
-    ax.set_xticks([*range(len(parts)), mean_at], [*(f"part {k + 1}" for k in range(len(parts))), "mean"])
-    ax.set_ylabel("change in best score with questions")
-    ax.set_title("Experiment 1b: Change in Best Score per Part")
-    ax.legend(title="description", fontsize=9)
-    save(figure, "o1_5_change.png")
 
 
 # ================= O3: check in Inventor =================

@@ -36,7 +36,7 @@ A user rarely states every requirement, so the first experiment examines how the
 
 \textbf{Procedure.} Each part is described at the full, partial, and vague levels, and each description is processed twice, for 30 runs. Only the intake step is run, so no geometry is built or simulated. The model fills in seven requirements and marks each as stated by the user or assumed. It then asks about the assumed values it judges most important, receives answers generated from the true values, and updates the requirements. The requirements are saved both before and after the questions, so one run gives the result with and without asking. Every run uses the same intake model and instructions, five parts, true values, and four-question limit.
 
-\textbf{Measurement.} The seven requirements are the size envelope, load, material, maximum deflection, maximum mass, minimum safety factor, and priority. Each is compared with its true value. The envelope sides and the load magnitude must be within 5\%, the three limits within 1\%, and the material and priority must match. For each level of detail, the plots show the number of requirements per run that are stated or assumed, and right or wrong, before any questions; the percentage error of each assumed number against a band of 10\%; and the number of correct requirements per run before and after asking.
+\textbf{Measurement.} The seven requirements are the size envelope, load, material, maximum deflection, maximum mass, minimum safety factor, and priority. Each is compared with its true value. The envelope sides and the load magnitude must be within 5\%, the three limits within 1\%, and the material and priority must match. For each level of detail, the results give the number of requirements per run that are stated or assumed, and right or wrong, before any questions, and the number of correct requirements per run before and after asking. The percentage errors of the assumed numbers are also compared as distributions against a Gaussian reference centered at zero.
 
 \subsubsection{Experiment 1b: Effect of Clarifying Questions on Designs}
 \label{sec:exp:o1b}
@@ -45,7 +45,7 @@ A user rarely states every requirement, so the first experiment examines how the
 
 \textbf{Procedure.} Each of the five parts is run at both levels, with and without questions, twice, for 40 full runs. As in Experiment 1a, answers come from the true values. Each run plans its own designs from its own reading of the description. The ten LLM mode runs of Experiment 2a, which use the full descriptions, serve as the reference. Every run uses the LLM mode with the same models, parts, true values, budget cap, and two-round limit.
 
-\textbf{Measurement.} The valid designs per run and the best score (Section~\ref{sec:exp:metrics}) are plotted, with every run and the average shown for the reference and for each level of detail with and without questions. Designs are judged against the true values, so a design that meets a wrongly assumed requirement but misses the true one does not count.
+\textbf{Measurement.} The valid designs per run and the best score (Section~\ref{sec:exp:metrics}) are plotted as averages, with the standard error across parts, for the reference and for each level of detail with and without questions. Designs are judged against the true values, so a design that meets a wrongly assumed requirement but misses the true one does not count.
 
 \subsection{Experiment 2: Steering Modes}
 \label{sec:exp:o2}
@@ -59,16 +59,16 @@ The second experiment examines how the campaign should be steered. It first comp
 
 \textbf{Procedure.} Each of the five parts is run in all four modes, twice, for 40 runs. The rules, mixed, and LLM modes run at most two rounds, and the static mode runs one. No run stops early, and the LLM mode chooses its own mesh, so safety factors are not always computed on equivalent meshes. All four modes get the same full descriptions, shared initial plan of four designs, design and setup model, budget cap, and scoring.
 
-\textbf{Measurement.} For every run, the best score and the number of valid designs are plotted against its total cost, including the cost of the shared plan, and the average of each mode is marked. The score plot shows runs without a valid design separately, gives the number of runs in each mode that found one, and joins the runs that no other run beats on both score and cost.
+\textbf{Measurement.} For every run, the best score and the number of valid designs are plotted against its total cost, including the cost of the shared plan, and the average of each mode is marked. A run without a valid design is shown at zero, and the number of runs in each mode that found a valid design is plotted separately.
 
 \subsubsection{Experiment 2b: Feedback Rounds Against a Single Batch}
 \label{sec:exp:o2b}
 
 \textbf{Objective.} To test whether reviewing a first round of designs and planning a second from the findings does better than creating the same number of designs at once.
 
-\textbf{Procedure.} One arm is the ten rules mode runs of Experiment 2a, which make two rounds of four designs, split the budget between them, and plan the second round using feedback on the first. The other arm makes eight designs in a single round with the whole budget, for five parts run twice, or ten new runs. The two arms do not share an initial plan. Both arms use the rules mode, the same full descriptions, eight initially planned designs, and the same total budget cap.
+\textbf{Procedure.} Each part is first run in the rules mode as a single batch of six designs that has the whole budget. The two round arm reuses the first three designs of that batch, together with their results, as its first round, so nothing in the first round is run again and both arms start from the same plan. The evolution agent reviews only those three designs, the planner writes three new designs from its feedback, and they are run as a second round on the budget left after the first three. Both arms use the same full descriptions, six designs, and the same total budget cap. The reused designs originally ran alongside the other three designs of the batch, so their timing and resource use may differ slightly from those of a first round run on its own.
 
-\textbf{Measurement.} The valid designs, best score, and cost of the two arms are plotted side by side for each part, averaged over the two repeats.
+\textbf{Measurement.} The difference between the two arms in valid designs and in best score is computed for each part, with repeated runs averaged first, and the differences across parts are shown as box-and-whisker plots.
 
 \subsection{Experiment 3: External Validation}
 \label{sec:exp:o3}
