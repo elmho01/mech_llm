@@ -30,6 +30,8 @@ Options:
                                    change it per design
   --round-check N                  mixed, llm: ask the model whether to end the round after every N failed designs
                                    (0: never; default: the mode's round_check_every)
+  --max-designs N                  rules: add designs from round 2 on, up to N in the round (default: none are
+                                   added). The other modes ignore it
   --rounds N                       the most rounds to run (default: the mode's max_rounds; 1: no rounds)
   --spending JSON                  cap for all rounds together, planning included,
                                    e.g. '{"usd": 0.05, "cpu_hours": 1, "gpu_hours": 1}'
@@ -127,6 +129,8 @@ def changed_settings(args, mode):
         raise SystemExit("--round-check must be 0 or more")
     if args.round_check is not None and not mode.model_decides:
         print(f"--round-check is ignored: {mode.mode} mode does not use it")
+    if args.max_designs is not None and args.max_designs < 1:
+        raise SystemExit("--max-designs must be at least 1")
     changed = {}
     if args.cad_review is not None:
         low, high = BOUNDS["cad_review_rounds"]
@@ -277,6 +281,8 @@ def parse_args(argv=None):
                     help="rebuilds the CAD picture review may ask for (0: no review); no effect in static mode")
     ap.add_argument("--round-check", type=int, metavar="N",
                     help="mixed, llm: ask whether to end the round after every N failed designs (0: never)")
+    ap.add_argument("--max-designs", type=int, metavar="N",
+                    help="rules: add designs from round 2 on, up to N in the round; the other modes ignore it")
     ap.add_argument("--rounds", type=int, help="the most rounds to run (1: a single campaign)")
     ap.add_argument("--spending", help='JSON cap, for example \'{"usd": 0.05, "cpu_hours": 1, "gpu_hours": 1}\'')
     ap.add_argument("--workdir", help="where the run is written")
@@ -314,7 +320,8 @@ def main(argv=None):
     if not (args.intake_only or args.plan_only):
         print(describe_checks(mode, changed, goal, rounds, round_check))
     campaign = AucamSession(name=name, workdir=workdir, mode=mode, settings=changed, round_check_every=round_check,
-                            summary_path=str(OUT / f"{name}_summary.txt"))
+                            summary_path=str(OUT / f"{name}_summary.txt"),
+                            max_designs=args.max_designs if mode is RulesMode else None)
     runlog.write("request", request=request, spending=spending, options=vars(args),
                  interactive=sys.stdin.isatty())
     try:

@@ -81,6 +81,7 @@ The live view does the same from the browser (see "Watching and running from the
 | `--goal N` | Stop early when N designs meet every limit (counted across rounds) |
 | `--rounds N` | The most rounds to run (default 3, `max_rounds` in the mode's file); 1 turns rounds off. `static` always runs one |
 | `--cad-review N` | Rebuilds the CAD picture review may ask for, 0 to 3 (0: no review; default 3). No effect in `static`; in `llm` the model may change it per design |
+| `--max-designs N` | `rules`: add designs from round 2 on, up to N in the round (default: none are added). The other modes ignore it |
 | `--round-check N` | `mixed` and `llm`: ask the model whether to end the round after every N failed designs (default 0: never) |
 | `--spending JSON` | Cap for all rounds together, for example `'{"usd": 0.05, "cpu_hours": 1, "gpu_hours": 1}'` (the default in `llm` and `mixed`, and in `rules` when it runs rounds) |
 | `--workdir DIR` | Where the run is written (default `runs/campaigns/<timestamp>`) |

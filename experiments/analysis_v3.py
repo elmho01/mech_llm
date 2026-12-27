@@ -1,10 +1,10 @@
-"""Tables, plots and the Inventor export of run_experiments_v3.ipynb. No model calls and no runs.
+"""Tables, plots and the Inventor export of run_experiments_v3_1.ipynb. No model calls and no runs.
 
     cad-env/bin/python experiments/analysis_v3.py o1a | o1b | o2a | o2b
-    cad-env/bin/python experiments/analysis_v3.py o3 [--from runs/experiment_v2] [-n 5]
+    cad-env/bin/python experiments/analysis_v3.py o3 [-n 5]
 
-Tables (CSV) and plots (PNG) go to runs/experiment_v3/report/, the Inventor folders to runs/experiment_v3/inventor/.
-o1a uses the scored table of experiment v2 (runs/experiment_v2/report/o1a_fields.csv); the rest reads experiment v3.
+Everything is read from runs/experiment_v3_1/. Tables go to its report/, plots to report/graphics/, and the
+Inventor folders, with the table to fill in (o3_table.csv), to its inventor/.
 
 O1: the o1a results are a LaTeX table (o1a_table.tex) and one plot of how close the assumed values are. In the table
 and the O1b bars each part counts equally: a part's runs are averaged first, then the parts, and the spread shown is
@@ -33,8 +33,6 @@ import re
 import shutil
 import statistics
 import sys
-import textwrap
-from collections import Counter
 
 import matplotlib
 matplotlib.use("Agg")
@@ -47,10 +45,9 @@ import truth as T                                                  # noqa: E402
 from core.loading import MATERIALS                                 # noqa: E402
 from stages.prepare import LOAD_PATCH_RADIUS_MM                    # noqa: E402
 
-OUT = REPO / "runs" / os.environ.get("EXPERIMENT", "experiment_v3")
+OUT = REPO / "runs" / os.environ.get("EXPERIMENT", "experiment_v3_1")
 REPORT = OUT / "report"
 FIGURES = REPO / "report" / "graphics"      # the plots go straight into the report
-O1A_SCORED = REPO / "runs/experiment_v2/report/o1a_fields.csv"      # O1a was not rerun for v3
 O1B_TITLE = "Experiment 1b: Effect of Clarifying Questions on Designs"
 
 # ---- numbers you may want to change ----
@@ -58,9 +55,10 @@ W_PRIORITY = 0.7            # score weight of the true priority; the other objec
 CPU_W_PER_CORE = 6.0        # ASSUMED watts of one busy CPU thread: loaded package power / 24 threads
 FIT_MM = 0.1                # envelope tolerance, as agents/cad_review.py
 NEAR = 0.20                 # a result this close to a limit is flagged, as refine_margin in controller/base.py
-ERROR_RANGE = (-100, 200)   # O1a error plot: the % errors shown; values outside are listed under the plot
+ERROR_RANGE = (-100, 450)   # O1a error plot: the main range of the x axis; values outside get ranges of their own
 REFERENCE_SD = 10.0         # O1a error plot: standard deviation (%) of the Gaussian reference, centered at 0
 MIN_BANDWIDTH = 5.0         # O1a error plot: narrowest kernel (%), so many exact values do not make a spike
+SPLIT_PAD = 50.0            # O1a error plot: % shown on each side of a group of values off the main range
 O2B_KEPT = 3            # designs of the one-round run that are round 1 of the 2-round arm (round2_from.py)
 _power = json.loads((REPO / "settings/llm_config.json").read_text())["local_power"]
 GPU_KW = (_power["gpu_watts"] + _power["host_watts"]) / 1000
@@ -116,7 +114,7 @@ def local_calls(folder):
 
 
 def finished(pattern):
-    """Run folders under runs/experiment_v3 that match and have finished."""
+    """Run folders under the experiment folder that match and have finished."""
     folders = [p.parent for p in sorted(OUT.glob(pattern + "/done"))]
     commits = {(f / "commit.txt").read_text() for f in folders if (f / "commit.txt").exists()}
     if len(commits) > 1 or any("uncommitted" in c for c in commits):
@@ -227,7 +225,7 @@ def gaussian(x, center, sd):
 
 
 def score_intakes():
-    """One row per run and field of the o1a runs under OUT, scored as in experiment v2."""
+    """One row per run and field of the o1a runs under OUT, scored against the true values."""
     rows = []
     for folder in finished("o1a/*"):
         case, repeat = folder.name.rsplit(".", 1)
@@ -254,14 +252,7 @@ def score_intakes():
 
 
 def o1a():
-    # experiment_v3 keeps the scoring made in v2 (the true values changed since); later experiments score their own runs
-    if OUT.name == "experiment_v3":
-        if not O1A_SCORED.exists():
-            raise SystemExit(f"missing {O1A_SCORED}")
-        with open(O1A_SCORED, newline="") as f:
-            rows = list(csv.DictReader(f))
-    else:
-        rows = score_intakes()
+    rows = score_intakes()
     for r in rows:
         r.update({k: int(r[k]) for k in ("right_before", "right_after", "asked")})
     errors = [(r["field"], r["level"], float(e)) for r in rows for e in r["error_pct"].split("; ") if e]
@@ -330,31 +321,67 @@ def o1a():
     (REPORT / "o1a_table.tex").write_text("\n".join(lines) + "\n")
     print(f"TABLE {REPORT / 'o1a_table.tex'}")
 
-    # how close the assumed values are: one density of the signed % errors per level, overlaid, and a Gaussian
-    grid = np.linspace(*ERROR_RANGE, 1201)
-    figure, ax = plt.subplots(figsize=(7, 4.5))
-    ax.plot(grid, gaussian(grid, 0.0, REFERENCE_SD), color="black", linestyle="--",
-            label=f"Gaussian reference (SD {REFERENCE_SD:g}%)")
-    for level, color in zip(LEVELS, ("#0072B2", "#E69F00", "#009E73")):
-        values = np.array([e for _, v, e in errors if v == level])
-        if len(values) < 2:                 # no curve from fewer than two values
+    error_plot(errors)
+
+
+def error_segments(values):
+    """The x ranges of the split axis: ERROR_RANGE, plus a narrow range around each group of values outside it.
+    Each is (low, high, the values it holds, or None for the main range)."""
+    lo, hi = ERROR_RANGE
+    groups = []
+    for v in sorted(values):
+        if lo <= v <= hi:
             continue
-        curve = density(values, grid)
-        ax.plot(grid, curve, color=color, label=level)
-        ax.fill_between(grid, curve, color=color, alpha=0.2)
-    ax.set_xlim(*ERROR_RANGE)
-    ax.set_ylim(bottom=0)
-    ax.set_xlabel("error of the assumed value (%)")
-    ax.set_ylabel("density")
-    ax.set_title("Experiment 1a: How Close Assumed Values Are")
-    ax.legend()
-    # the values beyond the axis, each with how many times it occurs
-    beyond = Counter((f, round(e)) for f, _, e in errors if not ERROR_RANGE[0] <= e <= ERROR_RANGE[1])
-    if beyond:
-        listed = [f"{f} {e:+d}% (x{n})" for (f, e), n in sorted(beyond.items(), key=lambda item: item[0])]
-        note = "Not on the plot: " + ", ".join(listed)
-        ax.text(0, -0.15, textwrap.fill(note, 90), transform=ax.transAxes, va="top", fontsize=8)
-        print(note)
+        if groups and v - groups[-1][-1] <= 2 * SPLIT_PAD and (v < lo) == (groups[-1][-1] < lo):
+            groups[-1].append(v)
+        else:
+            groups.append([v])
+    below = [(g[0] - SPLIT_PAD, min(g[-1] + SPLIT_PAD, lo), g) for g in groups if g[0] < lo]
+    above = [(max(g[0] - SPLIT_PAD, hi), g[-1] + SPLIT_PAD, g) for g in groups if g[0] > hi]
+    return below + [(lo, hi, None)] + above
+
+
+def error_plot(errors):
+    """How close the assumed values are: one density of the signed % errors per level, overlaid, and a Gaussian.
+    The x axis is split, so that only the ranges with values take room."""
+    segments = error_segments([e for _, _, e in errors])
+    widths = [6 if held is None else 1 for _, _, held in segments]
+    figure, axes = plt.subplots(1, len(segments), figsize=(7 + 0.7 * (len(segments) - 1), 4.5), sharey=True,
+                                squeeze=False, gridspec_kw={"width_ratios": widths, "wspace": 0.08})
+    axes = list(axes[0])
+    peak = 0.0                          # highest point of the data curves
+    for ax, (low, high, held) in zip(axes, segments):
+        grid = np.linspace(low, high, 1201)
+        ax.plot(grid, gaussian(grid, 0.0, REFERENCE_SD), color="black", linestyle="--",
+                label=f"Gaussian reference (SD {REFERENCE_SD:g}%)")
+        for level, color in zip(LEVELS, ("#0072B2", "#E69F00", "#009E73")):
+            values = np.array([e for _, v, e in errors if v == level])
+            if len(values) < 2:             # no curve from fewer than two values
+                continue
+            curve = density(values, grid)
+            peak = max(peak, curve.max())
+            ax.plot(grid, curve, color=color, label=level)
+            ax.fill_between(grid, curve, color=color, alpha=0.2)
+        ax.set_xlim(low, high)
+        if held is not None:                # one tick, so that the labels of a narrow range do not run together
+            first, last = round(held[0]), round(held[-1])
+            ax.set_xticks([(held[0] + held[-1]) / 2], [f"{first}" if first == last else f"{first} to\n{last}"])
+    axes[0].set_ylim(0, peak + 0.0025 if peak else None)         # shared by every range
+    axes[0].set_ylabel("density")
+    main = next(ax for ax, segment in zip(axes, segments) if segment[2] is None)
+    main.legend()
+
+    mark = {"marker": [(-1, -2), (1, 2)], "markersize": 9, "linestyle": "none", "color": "black",
+            "markeredgecolor": "black", "markeredgewidth": 1, "clip_on": False}
+    for left, right in zip(axes, axes[1:]):         # the break marks
+        left.spines["right"].set_visible(False)
+        right.spines["left"].set_visible(False)
+        right.tick_params(axis="y", which="both", left=False)
+        left.plot([1, 1], [0, 1], transform=left.transAxes, **mark)
+        right.plot([0, 0], [0, 1], transform=right.transAxes, **mark)
+
+    figure.suptitle("Experiment 1a: How Close Assumed Values Are")
+    figure.supxlabel("error of the assumed value (%)", fontsize=10)
     save(figure, "o1_2_error.png")
 
 
@@ -372,9 +399,9 @@ def rejected_runs():
         return {row["run"] for row in csv.DictReader(f)}
 
 
-def valid_designs(folder, truth=None, only=None, seen=None):
-    """The valid designs of one campaign. truth None: judge each design by its own round's criteria (O3 on runs
-    made before v3). only: the design ids to look at. seen: scripts already counted, and added to."""
+def valid_designs(folder, truth, only=None, seen=None):
+    """The valid designs of one campaign, judged by the true values of its part. only: the design ids to look at.
+    seen: scripts already counted, and added to."""
     if "/".join(folder.parts[-3:]) in rejected_runs():       # wrong mounting or load position
         return []
     session = read(folder / "session.json")
@@ -389,30 +416,26 @@ def valid_designs(folder, truth=None, only=None, seen=None):
         if discarded:
             continue
         v = values_of(criteria)
-        limits = truth or {"envelope_mm": sizes(v), "load_n": math.hypot(*v["load"]), "material": v["material"],
-                           "max_disp_mm": v["max_disp_mm"], "max_mass_g": v["max_mass_g"],
-                           "min_safety_factor": v["min_safety_factor"],
-                           "priority": max(v["priorities"], key=v["priorities"].get)}
-        if v["material"] != limits["material"]:
+        if v["material"] != truth["material"]:
             continue
-        scale = limits["load_n"] / math.hypot(*v["load"])            # linear analysis: results scale with the load
+        scale = truth["load_n"] / math.hypot(*v["load"])             # linear analysis: results scale with the load
         m = r["metrics"]
         mass, disp, safety = m["mass_g"], m["max_disp_mm"] * scale, m["safety_factor"] / scale
-        if not (mass <= limits["max_mass_g"] and disp <= limits["max_disp_mm"]
-                and safety >= limits["min_safety_factor"]):
+        if not (mass <= truth["max_mass_g"] and disp <= truth["max_disp_mm"]
+                and safety >= truth["min_safety_factor"]):
             continue
         step = pathlib.Path(r["step_path"])
         step = step if step.is_absolute() else REPO / step
         script = step.with_suffix(".py")
         key = script.read_text() if script.exists() else str(step)
-        if key in seen or not fits(step, limits["envelope_mm"]):
+        if key in seen or not fits(step, truth["envelope_mm"]):
             continue
         seen.add(key)
-        w_mass = W_PRIORITY if limits["priority"] == "mass" else 1 - W_PRIORITY
-        score = w_mass * (1 - mass / limits["max_mass_g"]) + (1 - w_mass) * (1 - disp / limits["max_disp_mm"])
+        w_mass = W_PRIORITY if truth["priority"] == "mass" else 1 - W_PRIORITY
+        score = w_mass * (1 - mass / truth["max_mass_g"]) + (1 - w_mass) * (1 - disp / truth["max_disp_mm"])
         near = any(abs(value / limit - 1) <= NEAR for value, limit in
-                   ((mass, limits["max_mass_g"]), (disp, limits["max_disp_mm"]),
-                    (safety, limits["min_safety_factor"])))
+                   ((mass, truth["max_mass_g"]), (disp, truth["max_disp_mm"]),
+                    (safety, truth["min_safety_factor"])))
         out.append({"design": r["design_id"], "score": score, "near_limit": int(near), "step": step, "result": r,
                     "criteria": v})
     return out
@@ -563,24 +586,19 @@ def o2b():
     if not rows:
         return
     cases = sorted({r["case"] for r in rows})
-    # paired differences: one value per part (2 rounds minus one round, its repeats averaged first; no valid design
-    # counts 0), drawn as a box and whiskers. The plot keeps its size however many runs there are
+    # one box per arm, one round on the left: a value per part (its repeats averaged first; no valid design counts 0).
+    # The plot keeps its size however many runs there are
     figure, axes = plt.subplots(1, 2, figsize=(7, 4))
     for ax, (key, title) in zip(axes, [("valid", "valid designs"), ("best_score", "best score")]):
-        differences = []
-        for c in cases:
-            two, one = (by_part((c, r[key] or 0) for r in rows if (r["case"], r["arm"]) == (c, arm))[0]
-                        for arm in ("2 rounds", "one round"))
-            differences.append(two - one)
-        ax.axhline(0, color="black", linewidth=0.8, linestyle="--")
-        ax.boxplot(differences, widths=0.45, patch_artist=True, boxprops={"facecolor": "#9ECAE9"},
-                   medianprops={"color": "black"})
-        limit = 1.15 * max(abs(d) for d in differences) or 1.0
-        ax.set_ylim(-limit, limit)          # symmetric, so zero is in the middle
-        ax.set_xticks([])
-        ax.set_ylabel("2 rounds minus one round")
+        values = [[by_part((c, r[key] or 0) for r in rows if (r["case"], r["arm"]) == (c, arm))[0] for c in cases]
+                  for arm in ("one round", "2 rounds")]
+        boxes = ax.boxplot(values, widths=0.45, patch_artist=True, medianprops={"color": "black"})
+        for box, color in zip(boxes["boxes"], ("#C0C0C0", "#9ECAE9")):
+            box.set_facecolor(color)
+        ax.set_ylim(*((0, 6) if key == "valid" else (0, 1)))        # fixed scales
+        ax.set_xticks([1, 2], ["1 round", "2 rounds"])
         ax.set_title(title)
-    figure.suptitle("Experiment 2b: above zero favors 2 rounds, below favors one round", fontsize=11)
+    figure.suptitle("Experiment 2b: Single Batch Against Feedback Rounds", fontsize=11)
     figure.tight_layout(rect=(0, 0, 1, 0.97))
     save(figure, "o2b_rounds_vs_batch.png")
 
@@ -589,15 +607,10 @@ def o1b():
     rows = []
     for folder in finished("o1b/*"):
         part, level, arm, repeat = folder.name.split(".")
-        if level == "full":                 # the reference: everything stated, nothing to ask
-            arm = "stated"
+        # full.stated is the reference: everything stated, nothing to ask. It starts from the O2a plan and pays for it
+        plan = OUT / "o2a_plans" / f"{part}.{repeat}" if level == "full" else None
         rows.append({"case": part, "level": level, "arm": arm, "repeat": repeat, "path": folder,
-                     **campaign_row(folder, part)})
-    if not finished("o1b/*.full.*"):        # v3_1: the reference is the O2a llm run, so it is not made twice
-        for folder in finished("o2a/*.llm.*"):
-            part, _, repeat = folder.name.split(".")
-            rows.append({"case": part, "level": "full", "arm": "stated", "repeat": repeat, "path": folder,
-                         **campaign_row(folder, part, OUT / "o2a_plans" / f"{part}.{repeat}")})
+                     **campaign_row(folder, part, plan)})
     for r in rows:
         r["group"] = f"{r['level']} {r['arm']}"
     order = ["full stated", "partial inactive", "partial active", "vague inactive", "vague active"]
@@ -688,17 +701,39 @@ def face_lines(record, numbers):
                      f"{faces[n]['area_mm2']} |" for n in numbers)
 
 
-def instructions(name, record, result):
-    inputs, metrics = record["inputs"], record["metrics"]
-    material = inputs["material"]
-    props = MATERIALS[material] if isinstance(material, str) else material
+def face_list(record, numbers):
+    faces = {f["face"]: f for f in record["faces"]}
+    return "; ".join(f"{n} {faces[n]['type']} at {faces[n]['center_mm']}" for n in numbers)
+
+
+def material_of(record):
+    """(name, properties) of the material the run solved with."""
+    material = record["inputs"]["material"]
+    return material, MATERIALS[material] if isinstance(material, str) else material
+
+
+def held_directions(record):
+    return ", ".join("XYZ"[d - 1] for d in record["inputs"]["support_dofs"])
+
+
+def patch_position(record):
+    """Where the load patch is when only part of the load faces is loaded (as stages/prepare.py), else None."""
+    inputs, faces = record["inputs"], {f["face"]: f for f in record["faces"]}
+    point = inputs.get("load_point")
+    if not point or not all(faces[n]["type"] == "Plane" for n in inputs["load_faces"]):
+        return None
+    return ", ".join(f"{a} = {v:g}" for a, v in zip("xyz", point) if v is not None)
+
+
+def instructions(name, record):
+    inputs = record["inputs"]
+    material, props = material_of(record)
     fx, fy, fz = inputs["load_force_n"]
-    held = ", ".join("XYZ"[d - 1] for d in inputs["support_dofs"])
+    held = held_directions(record)
     radius = inputs["singular_radius_mm"]
-    point, faces = inputs.get("load_point"), {f["face"]: f for f in record["faces"]}
-    patch = ""                  # as stages/prepare.py: a load position on flat faces loads only a patch of them
-    if point and all(faces[n]["type"] == "Plane" for n in inputs["load_faces"]):
-        where = ", ".join(f"{a} = {v:g}" for a, v in zip("xyz", point) if v is not None)
+    where = patch_position(record)
+    patch = ""
+    if where:
         patch = (f"\nThe force acts only on the part of these faces within {LOAD_PATCH_RADIUS_MM:g} mm of "
                  f"{where} (mm). Split the face with a circle of that radius and load the inside of it. The pipeline "
                  f"loaded {record['inp']['load_area_mm2']:.1f} mm2, centered at {record['inp']['load_center_mm']}.\n")
@@ -736,36 +771,102 @@ Fx = {fx:g} N, Fy = {fy:g} N, Fz = {fz:g} N
 Mesh and simulate. Halve the element size and solve again until the maximum displacement changes by less than 5%.
 
 ## 7. Record
-Stress next to a held face grows with mesh refinement, so read the largest von Mises stress farther than
-{radius:g} mm from the constrained faces (use probes). Inventor's own minimum safety factor includes those spikes.
-
-| Quantity | Pipeline | Inventor | Difference % | Pass within |
-|---|---|---|---|---|
-| Mass (g) | {metrics['mass_t'] * 1e6:.1f} | | | 2% |
-| Max displacement (mm) | {metrics['max_disp_mm']:.4g} | | | 10% |
-| Max von Mises beyond {radius:g} mm (MPa) | {metrics['design_stress_mpa']:.4g} | | | 20% |
-| Safety factor from that stress | {metrics['safety_factor']:.2f} | | | |
+In `../o3_table.csv`, fill in the `FILL` columns of this design: mass, maximum displacement, and the largest von
+Mises stress farther than {radius:g} mm from the constrained faces (use probes). Stress next to a held face grows
+with mesh refinement, so do not use the overall maximum or Inventor's minimum safety factor.
 """
 
 
-def o3(source, count):
-    root = REPO / source
-    earlier = root.resolve() != OUT.resolve()
-    candidates = []
-    for done in sorted(root.glob("*/*/done")):
-        folder, part = done.parent, done.parent.name.split(".")[0]
-        if not (folder / "session.json").exists() or (not earlier and part not in TRUTH):
-            continue
-        for d in valid_designs(folder, None if earlier else TRUTH[part]):
-            candidates.append({**d, "part": part, "folder": folder, "run": str(folder.relative_to(root))})
-    print(f"{len(candidates)} valid designs in {source}"
-          + (" (judged by each run's own criteria)" if earlier else ""))
+# the quantities checked in Inventor, with the largest difference (%) that still passes
+COMPARE = [("mass (g)", 2), ("max displacement (mm)", 10), ("max von Mises (MPa)", 20)]
+FILL = [f"FILL {q}" for q, _ in COMPARE] + ["FILL notes"]        # typed in by hand
+PASSES = "passes (" + "/".join(str(limit) for _, limit in COMPARE) + " %)"
 
-    picked, rows = [], []
+
+def table_row(name, design, record):
+    """One design of o3_table.csv: what to set up in Inventor, the pipeline's values and the empty FILL columns."""
+    inputs, metrics = record["inputs"], record["metrics"]
+    material, props = material_of(record)
+    fx, fy, fz = inputs["load_force_n"]
+    where = patch_position(record)
+    row = {"design": name, "case": design["part"], "from_run": design["run"], "score": round(design["score"], 4),
+           "near_limit": design["near_limit"],
+           "material": material, "E (GPa)": f"{props['E_mpa'] / 1000:g}", "Poisson ratio": props["nu"],
+           "density (kg/m^3)": f"{props['density_t_mm3'] * 1e12:g}", "yield (MPa)": f"{props['yield_mpa']:g}",
+           "fixed directions": held_directions(record),
+           "fixed faces": face_list(record, inputs["support_faces"]),
+           "force Fx (N)": f"{fx:g}", "force Fy (N)": f"{fy:g}", "force Fz (N)": f"{fz:g}",
+           "load faces": face_list(record, inputs["load_faces"]),
+           "load area": (f"only within {LOAD_PATCH_RADIUS_MM:g} mm of {where}, centered at "
+                         f"{record['inp']['load_center_mm']}" if where else "whole faces"),
+           "stress: ignore within (mm) of fixed faces": f"{inputs['singular_radius_mm']:g}"}
+    values = (f"{metrics['mass_t'] * 1e6:.1f}", f"{metrics['max_disp_mm']:.4g}", f"{metrics['design_stress_mpa']:.4g}")
+    for (quantity, _), value in zip(COMPARE, values):
+        row.update({f"pipeline {quantity}": value, f"FILL {quantity}": "", f"diff {quantity} %": ""})
+    row.update({PASSES: "", "FILL notes": ""})
+    return row
+
+
+def compare(row):
+    """Fill the diff and passes columns of a row from what was typed into it."""
+    passed = []
+    for quantity, limit in COMPARE:
+        try:
+            diff = (float(row[f"FILL {quantity}"]) / float(row[f"pipeline {quantity}"]) - 1) * 100
+        except (TypeError, ValueError, ZeroDivisionError):  # not filled in yet, or not a number
+            row[f"diff {quantity} %"] = ""
+            continue
+        row[f"diff {quantity} %"] = f"{diff:+.1f}"
+        passed.append(abs(diff) <= limit)
+    row[PASSES] = ("" if len(passed) < len(COMPARE) else "yes" if all(passed) else "no")
+
+
+def filled_rows(path):
+    """The rows of an earlier o3_table.csv that have something typed in. They are kept as they are."""
+    if not path.exists():
+        return []
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        missing = [c for c in ["design", "from_run", *FILL] if c not in (reader.fieldnames or [])]
+        if missing:
+            raise SystemExit(f"{path} has no column {missing}: it was left as it is. Save it as a comma-separated "
+                             "CSV with its column names unchanged, or move it away to start a new table.")
+        rows = list(reader)
+    if any(None in row for row in rows):
+        raise SystemExit(f"{path} has cells to the right of its last column: it was left as it is. Move them into "
+                         "FILL notes.")
+    return [row for row in rows if any((row[c] or "").strip() for c in FILL)]
+
+
+def o3(count):
+    candidates = []
+    for done in sorted(OUT.glob("*/*/done")):
+        folder, part = done.parent, done.parent.name.split(".")[0]
+        if not (folder / "session.json").exists() or part not in TRUTH:
+            continue
+        for d in valid_designs(folder, TRUTH[part]):
+            candidates.append({**d, "part": part, "folder": folder, "run": folder.relative_to(OUT).as_posix()})
+    print(f"{len(candidates)} valid designs in runs/{OUT.name}")
+
+    def kind(run):                      # the steering mode of an O2a run, else the experiment
+        return run.split(".")[-2] if run.startswith("o2a/") else run.split("/")[0]
+
+    def label(d):                       # the design's folder; the four O2a modes share the ids of their plan
+        return f"{d['part']}_{d['design']}"
+
+    path = OUT / "inventor" / "o3_table.csv"
+    rows = filled_rows(path)            # designs already checked stay, and count towards the total
+    valid = {(label(d), d["run"]) for d in candidates}
+    for row in rows:
+        row["still valid"] = "yes" if (row["design"], row["from_run"]) in valid else "no"
+    kept = {row["design"] for row in rows}
+    picked = [{"part": row["design"].split("_")[0], "run": row["from_run"]} for row in rows]
+    candidates = [d for d in candidates if label(d) not in kept]
+
     while candidates and len(picked) < count:
-        def rank(d):                        # a new part first, then a new run type, then away from the limits
+        def rank(d):                    # a new part first, then a new run type, then away from the limits
             return (sum(p["part"] == d["part"] for p in picked),
-                    sum(p["run"].split(".")[-2:][0] == d["run"].split(".")[-2:][0] for p in picked),
+                    sum(kind(p["run"]) == kind(d["run"]) for p in picked),
                     d["near_limit"], -d["score"])
 
         best = min(candidates, key=rank)
@@ -774,28 +875,39 @@ def o3(source, count):
         if record is None:
             print(f"skipped {best['design']} ({best['run']}): no matching simulation record")
             continue
-        name = f"{best['part']}_{best['design']}"
+        name = label(best)
+        candidates = [d for d in candidates if label(d) != name]
         target = OUT / "inventor" / name
         target.mkdir(parents=True, exist_ok=True)
         shutil.copy(best["step"], target / "part.step")
         picture = best["result"].get("view_path")
         if picture and (REPO / picture).exists():
             shutil.copy(REPO / picture, target / "faces.png")
-        (target / "instructions.md").write_text(instructions(name, record, best["result"]))
+        (target / "instructions.md").write_text(instructions(name, record))
         picked.append(best)
-        rows.append({"folder": f"runs/{OUT.name}/inventor/{name}", "from_run": best["run"],
-                     "score": round(best["score"], 4), "near_limit": best["near_limit"]})
-    table("o3_inventor", rows)
+        rows.append({**table_row(name, best, record), "still valid": "yes"})
+
+    if not rows:
+        print("o3: no valid design to check")
+        return
+    for row in rows:
+        compare(row)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    columns = list(dict.fromkeys(k for row in rows for k in row))
+    with open(path, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=columns)
+        writer.writeheader()
+        writer.writerows(rows)
+    print(f"TABLE {path}  ({len(rows)} designs)\nFill in: {', '.join(FILL)}. Then run this again for the differences.")
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("section", choices=["o1a", "o1b", "o2a", "o2b", "o3"])
-    ap.add_argument("--from", dest="source", default=f"runs/{OUT.name}", help="o3: where to look for designs")
     ap.add_argument("-n", type=int, default=5, help="o3: how many designs")
     args = ap.parse_args()
     if args.section == "o3":
-        o3(args.source, args.n)
+        o3(args.n)
     else:
         {"o1a": o1a, "o1b": o1b, "o2a": o2a, "o2b": o2b}[args.section]()
 

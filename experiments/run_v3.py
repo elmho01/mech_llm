@@ -1,6 +1,6 @@
-"""Plumbing for run_experiments_v3.ipynb. The notebook says what to run; this does it.
+"""Plumbing for run_experiments_v3_1.ipynb. The notebook says what to run; this does it.
 
-    run(name, case, flags)    is  run_campaign.py "<request of case>" --workdir runs/experiment_v3/<name> --yes <flags>
+    run(name, case, flags)    is  run_campaign.py "<request of case>" --workdir runs/experiment_v3_1/<name> --yes <flags>
     second_round(part, ...)   is  round2_from.py on the part's one-round run (O2b)
     report(section)           runs analysis_v3.py and shows its plots
 
@@ -21,9 +21,9 @@ import truth as T
 
 REPO = T.REPO
 PY = str(REPO / "cad-env/bin/python")
-OUT = "runs/" + os.environ.get("EXPERIMENT", "experiment_v3")      # relative to the repository
+OUT = "runs/" + os.environ.get("EXPERIMENT", "experiment_v3_1")      # relative to the repository
 
-REDO = False            # False: a finished run is left alone. True: it moves to runs/experiment_v3/old/ and runs again
+REDO = False            # False: a finished run is left alone. True: it moves to runs/experiment_v3_1/old/ and runs again
 AUTO_ANSWER = True      # --active questions are answered from the true values. False: you are asked in the notebook
 
 PROMPTS = T.load_prompts()
@@ -105,7 +105,7 @@ def _start(name):
 
 
 def run(name, case, flags=""):
-    """One run_campaign.py call. name: folder under runs/experiment_v3. case: a name in prompts.txt, or the request
+    """One run_campaign.py call. name: folder under runs/experiment_v3_1. case: a name in prompts.txt, or the request
     itself. flags: everything else, as you would type it in a terminal."""
     if case not in PROMPTS and re.fullmatch(r"test\d+\.\w+", case):
         raise KeyError(f"no prompt named {case}")

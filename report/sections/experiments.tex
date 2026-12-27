@@ -4,7 +4,7 @@
 
 \subsection{Steering Modes}
 
-Four modes are compared, which differ in who decides what happens after each stage. The static mode follows a fixed sequence: each design is launched once in a single round, a failure ends that design, results are accepted as they are, and the CAD model gets no visual check. In the rules mode, code makes every decision, a failed stage is rerun with a hint at most twice per design, and the budget is split between rounds. In the mixed mode, rules handle routine failures and a large language model (LLM) decides the rest within fixed limits. In the LLM mode, the model also chooses the stage settings, the mesh, and which waiting workflow starts next, with no rerun limit beyond the budget and a maximum number of failures per design. Outside the static mode, a result within 20\% of a requirement counts only after a finer solve confirms it. Other major differences are highlighted in Table \ref{fig:modes}
+Four modes are compared, which differ in who decides what happens after each stage. The static mode follows a fixed sequence: each design is launched once in a single round, a failure ends that design, results are accepted as they are, and the CAD model gets no visual check. In the rules mode, code makes every decision, a failed stage is rerun with a hint at most twice per design, and the budget is split between rounds. In the mixed mode, rules handle routine failures and a large language model (LLM) decides the rest within fixed limits. In the LLM mode, the model also chooses the stage settings, the mesh, and which waiting workflow starts next, with no rerun limit beyond the budget and a maximum number of failures per design. Outside the static mode, a result within 20\% of a requirement counts only after a finer solve confirms it. The static mode skips this confirmation because it serves as the baseline that takes no follow-up action. Other major differences are highlighted in Table \ref{fig:modes}.
 
 \input{graphics/mode_differences}
 
@@ -15,7 +15,7 @@ Four modes are compared, which differ in who decides what happens after each sta
 
 \textbf{Terms.} A design is one candidate part with its own geometry, simulation setup, and result. A round is a batch of designs, run as one \aucam{} campaign. A run is one complete attempt at one part in one mode, from the written description to the final results, and holds one or more rounds. Between rounds, the evolution agent reviews the results of the finished round and gives the planner feedback for the next one. A run ends after its last round or when its budget is spent.
 
-\textbf{Test cases.} The tests use five mechanical parts: \todo{part names}. Each is described in plain language at three levels of detail (full, partial, and vague), written outside the pipeline in the style of a user request. Each part also has true values for its size envelope, load, material, maximum deflection, maximum mass, minimum safety factor, and priority between mass and stiffness. These are used for scoring and are hidden from the pipeline. When clarifying questions are enabled, their answers are generated from these values to stand in for the user.
+\textbf{Test cases.} The tests use 20 mechanical parts: \todo{part names}. Each is described in plain language at three levels of detail (full, partial, and vague); generated completely independently from the pipeline, in the style of a user request. Each part also has true values for its size envelope, load, material, maximum deflection, maximum mass, minimum safety factor, and priority between mass and stiffness. These are used for scoring and are hidden from the pipeline. When clarifying questions are enabled, their answers are generated from these values to stand in for the user.
 
 \textbf{Budget and repeats.} Every full run is capped at \$0.10 of cloud spending, 1.25 CPU-hours, and 0.9 GPU-hours, and each condition is run twice. A round starts with four designs. The rules, mixed, and LLM modes run at most two rounds, with the second planned from the results of the first, while the static mode has only one. No run stops early for having found enough valid designs. When modes are compared, all four start from the same initial plan for each part.
 
@@ -34,7 +34,7 @@ A user rarely states every requirement, so the first experiment examines how the
 
 \textbf{Objective.} To measure how accurately the requirements of a part are recovered from active questioning.
 
-\textbf{Procedure.} Each part is described at the full, partial, and vague levels, and each description is processed twice, for 30 runs. Only the intake step is run, so no geometry is built or simulated. The model fills in seven requirements and marks each as stated by the user or assumed. It then asks about the assumed values it judges most important, receives answers generated from the true values, and updates the requirements. The requirements are saved both before and after the questions, so one run gives the result with and without asking. Every run uses the same intake model and instructions, five parts, true values, and four-question limit.
+\textbf{Procedure.} Each part is described at the full, partial, and vague levels, and each description is processed twice, for 120 runs. Only the intake step is run, so no geometry is built or simulated. The model fills in seven requirements and marks each as stated by the user or assumed. It then asks about the assumed values it judges most important, receives answers generated from the true values, and updates the requirements. The requirements are saved both before and after the questions, so one run gives the result with and without asking. Every run uses the same intake model and instructions, 20 parts, true values, and four-question limit.
 
 \textbf{Measurement.} The seven requirements are the size envelope, load, material, maximum deflection, maximum mass, minimum safety factor, and priority. Each is compared with its true value. The envelope sides and the load magnitude must be within 5\%, the three limits within 1\%, and the material and priority must match. For each level of detail, the results give the number of requirements per run that are stated or assumed, and right or wrong, before any questions, and the number of correct requirements per run before and after asking. The percentage errors of the assumed numbers are also compared as distributions against a Gaussian reference centered at zero.
 
@@ -43,7 +43,7 @@ A user rarely states every requirement, so the first experiment examines how the
 
 \textbf{Objective.} To determine whether missing information lowers the quality of the finished designs, and whether clarifying questions recover it.
 
-\textbf{Procedure.} Each of the five parts is run at both levels, with and without questions, twice, for 40 full runs. As in Experiment 1a, answers come from the true values. Each run plans its own designs from its own reading of the description. The ten LLM mode runs of Experiment 2a, which use the full descriptions, serve as the reference. Every run uses the LLM mode with the same models, parts, true values, budget cap, and two-round limit.
+\textbf{Procedure.} Each of the 20 parts is run at both levels, with and without questions, twice, for 160 full runs. As in Experiment 1a, answers come from the true values. Each run plans its own designs from its own reading of the description. The 40 rules mode runs of Experiment 2a, which use the full descriptions, serve as the reference. Every run uses the rules mode with the same models, parts, true values, budget cap, and two-round limit.
 
 \textbf{Measurement.} The valid designs per run and the best score (Section~\ref{sec:exp:metrics}) are plotted as averages, with the standard error across parts, for the reference and for each level of detail with and without questions. Designs are judged against the true values, so a design that meets a wrongly assumed requirement but misses the true one does not count.
 
@@ -57,7 +57,7 @@ The second experiment examines how the campaign should be steered. It first comp
 
 \textbf{Objective.} To find which steering mode produces the most and best valid designs for its cost.
 
-\textbf{Procedure.} Each of the five parts is run in all four modes, twice, for 40 runs. The rules, mixed, and LLM modes run at most two rounds, and the static mode runs one. No run stops early, and the LLM mode chooses its own mesh, so safety factors are not always computed on equivalent meshes. All four modes get the same full descriptions, shared initial plan of four designs, design and setup model, budget cap, and scoring.
+\textbf{Procedure.} Each of the 20 parts is run in all four modes, twice, for 160 runs. The rules, mixed, and LLM modes run at most two rounds, and the static mode runs one. No run stops early, and the LLM mode chooses its own mesh, so safety factors are not always computed on equivalent meshes. All four modes get the same full descriptions, shared initial plan of four designs, design and setup model, budget cap, and scoring.
 
 \textbf{Measurement.} For every run, the best score and the number of valid designs are plotted against its total cost, including the cost of the shared plan, and the average of each mode is marked. A run without a valid design is shown at zero, and the number of runs in each mode that found a valid design is plotted separately.
 
@@ -68,7 +68,7 @@ The second experiment examines how the campaign should be steered. It first comp
 
 \textbf{Procedure.} Each part is first run in the rules mode as a single batch of six designs that has the whole budget. The two round arm reuses the first three designs of that batch, together with their results, as its first round, so nothing in the first round is run again and both arms start from the same plan. The evolution agent reviews only those three designs, the planner writes three new designs from its feedback, and they are run as a second round on the budget left after the first three. Both arms use the same full descriptions, six designs, and the same total budget cap. The reused designs originally ran alongside the other three designs of the batch, so their timing and resource use may differ slightly from those of a first round run on its own.
 
-\textbf{Measurement.} The difference between the two arms in valid designs and in best score is computed for each part, with repeated runs averaged first, and the differences across parts are shown as box-and-whisker plots.
+\textbf{Measurement.} Valid designs and best score are computed for each part and arm, with repeated runs averaged first, and the values across parts are shown as side-by-side box-and-whisker plots for the two arms.
 
 \subsection{Experiment 3: External Validation}
 \label{sec:exp:o3}
@@ -84,9 +84,4 @@ The second experiment examines how the campaign should be steered. It first comp
 
 \textbf{Valid design.} A design is valid if it was solved and not discarded, uses the true material, meets the true limits on mass, deflection, and safety factor, and fits the true size envelope within 0.1~mm. Because the analysis is linear, deflection and safety factor are first rescaled from the load that was assumed to the true load. Designs generated by identical scripts are counted once.
 
-\textbf{Score.} Each valid design with mass $m$ and maximum deflection $\delta$ is scored against the true limits $m_{\max}$ and $\delta_{\max}$ as
-\begin{equation}
-S = w\left(1 - \frac{m}{m_{\max}}\right) + (1 - w)\left(1 - \frac{\delta}{\delta_{\max}}\right),
-\label{eq:score}
-\end{equation}
-where $w = 0.7$ if the true priority is low mass and $w = 0.3$ if it is stiffness. Higher is better. The safety factor decides validity but does not enter the score. The best score of a run is the highest score among its valid designs.
+\textbf{Score.} Each valid design is scored with the margin score $S$ in \cref{eq:score}, taken against the true limits, with $w_m = 0.7$ and $w_\delta = 0.3$ if the true priority is low mass, and the reverse if it is stiffness. The safety factor decides validity but does not enter the score. The best score of a run is the highest score among its valid designs.

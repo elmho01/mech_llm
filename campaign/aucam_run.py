@@ -294,11 +294,13 @@ class RoundRun:
 class AucamSession:
     """The AuCaM campaigns of one session, one per round, and the ledger they share."""
 
-    def __init__(self, *, workdir, mode, name, settings=None, round_check_every=None, summary_path=None):
-        """mode: the mode's class (controller/). settings, round_check_every: what the command line changes of it."""
+    def __init__(self, *, workdir, mode, name, settings=None, round_check_every=None, summary_path=None,
+                 max_designs=None):
+        """mode: the mode's class (controller/). settings, round_check_every, max_designs: what the command line changes
+        of it."""
         self.workdir = pathlib.Path(workdir).resolve()
         self.mode, self.settings, self.round_check_every = mode, settings or {}, round_check_every
-        self.summary_path = summary_path
+        self.summary_path, self.max_designs = summary_path, max_designs
         self.book = books.Ledger(self.workdir)
         runlog.start(self.workdir)
         runlog.write("run_start", name=name, mode=mode.mode, mode_settings=mode.all_settings(), changed=self.settings,
@@ -322,7 +324,8 @@ class AucamSession:
         """One round over `jobs`, as its own AuCaM campaign. spending: this round's limits. stop: the threading.Event
         that is set when you type stop. round_info: base.RoundInfo. options: the others of base.StageController."""
         controller = self.mode(jobs, workdir=workdir, name=name, spending=spending, round_info=round_info,
-                               settings=self.settings, round_check_every=self.round_check_every, **options)
+                               settings=self.settings, round_check_every=self.round_check_every,
+                               max_designs=self.max_designs, **options)
         controller.costs.ledger = self.book
         if stop is not None:
             controller.stop = stop
