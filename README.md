@@ -109,7 +109,7 @@ In `rules`, `mixed` and `llm` mode a request runs in up to three rounds. A round
 
 | Mode | Who decides what follows a stage |
 |---|---|
-| `static` | Nobody: fixed settings, no rerun, no cancel |
+| `static` | Nobody: fixed settings, no rerun, no cancel. Only a result near a limit is solved again, on a finer mesh |
 | `rules` | Code: reruns with a hint inside a cap, and stops on a repeated failure. The cloud model still writes the designs' briefs, reviews the CAD pictures and works between rounds |
 | `llm` | The cloud model with full control: every decision, the first-launch settings, which launch starts when; no rerun, refine or fix caps |
 | `mixed` | The cloud model, at every failure and every solve, inside the caps; code starts the launches; the rules answer when the model cannot |
@@ -233,4 +233,4 @@ Displacement is within about 1% of beam theory at all three levels. Peak stress 
 - **Supports are modelled stiffer than a real bolt.** The setup prompt tells the agent to treat bolted or pinned holes as their whole bore faces, which are fixed or loaded over the full surface. Deflection comes out low.
 - **The singularity radius is a starting value.** The automatic radius (1.5 times the support hole radius) has not been checked against reference parts.
 - **Analysis scope is narrow:** linear static, one material, one total force vector, and the same blocked directions on all support faces.
-- **Mesh convergence is not checked automatically.** `static`, `rules` and `mixed` start on a `coarse` mesh; in `llm` the model picks it. `rules`, `mixed` and `llm` solve again on a finer mesh when a result is within 20% of a limit; if that finer solve fails, the result is recorded as failed (`unconfirmed`). The safety factor of the same part has moved by up to about 25% between meshes, up and down.
+- **Mesh convergence is not checked automatically.** `static`, `rules` and `mixed` start on a `coarse` mesh; in `llm` the model picks it. Every mode solves again on a finer mesh when a result is within 20% of a limit; if that finer solve fails, the result is recorded as failed (`unconfirmed`). The safety factor of the same part has moved by up to about 25% between meshes, up and down.

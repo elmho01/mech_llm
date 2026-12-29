@@ -12,14 +12,12 @@
 %   \label{fig:pipeline}
 % \end{figure}
 
-\todo{Overview paragraph: walk through the pipeline figure end to end in 4--6 sentences.}
-
-The system begins by prompting users for a natural-language description of the part to be designed. An intake agent turns this request into a design brief, filling in missing information and, when active questioning is enabled, asking the user for clarification. The planner agent then interprets the brief and writes a set of designs, which are passed to the builder agent. The builder uses a local LLM and CADQuery to generate a 3D model. This 3D model is then checked using both hard coded logic and agentic tools, which use the image to verify design intent and overall requirements. After passing the check, the setup agent, running on a local LLM, is used for preparing the CAD model for simulation by picking support and load faces, after which the part is meshed and the solver input is written. The solver then performs the simulation and derives the desired metrics from the result. The results are scored and ranked, and the evolution agent uses this information to provide feedback for the next round of design. This process continues until the number of satisfactory designs is achieved or the budget is exhausted.
+\Cref{fig:flowchart} shows the system from end to end. The system begins by prompting users for a natural-language description of the part to be designed. An intake agent turns this request into a design brief, filling in missing information and, when active questioning is enabled, asking the user for clarification. The planner agent then interprets the brief and writes a set of designs, which are passed to the builder agent. The builder uses a local LLM and CADQuery to generate a 3D model. This 3D model is then checked using both hard coded logic and agentic tools, which use the image to verify design intent and overall requirements. After passing the check, the setup agent, running on a local LLM, is used for preparing the CAD model for simulation by picking support and load faces, after which the part is meshed and the solver input is written. The solver then performs the simulation and derives the desired metrics from the result. The results are scored and ranked, and the evolution agent uses this information to provide feedback for the next round of design. This process continues until the number of satisfactory designs is achieved or the budget is exhausted.
 
 \begin{figure*}[t]
   \centering
   \includegraphics[width=\textwidth]{mech_llm.png}
-  \caption{Mech\_LLM tool and agent flowchart.}
+  \caption{MechLLM tool and agent flowchart.}
   \label{fig:flowchart}
 \end{figure*}
 
@@ -63,7 +61,7 @@ The planner generates multiple designs for the initial generations per round, in
 \subsection{CAD Builder and Review Agents}
 The CAD Builder agents role is two fold. First, it takes the design data taken from job.json and builds a python file which consists of CADQuery code. The code is written just like a regular python file with parameters and variables on the top, followed by the CAD query commands. These commands are simply instructions for making 3D shapes, similar to that of TinkerCAD, such as initializing planes, creating 3D shapes, translating objects, combining multiple solids together, cutting shapes etc. 
 
-After the python file is written, it is critical that the CAD file generated be verified, so that future stages understand the input model and can make adjustments if necessary. The checks for the CAD can be split into two major categories, code checks and vision review. The code checks are checks that run automatically after CAD generation, including feasibility checks verify the code is actually able to be run, that it exports to a STEP file. Then the actual CAD file is checked, using CADQuery's internal tool to check for fully connected parts, positive volume and degenerate parts, in addition to checking if part is one body, as simulation doesn't support multi-body parts. Beyond these validity checks, mass, envelope and keep-out checks are implemented. A design that fails them is not simulated, and in the rules, mixed, and LLM modes it can be sent back to the builder with the reason for another attempt.
+After the python file is written, it is critical that the CAD file generated be verified, so that future stages understand the input model and can make adjustments if necessary. The checks for the CAD can be split into two major categories, code checks and vision review. The code checks are checks that run automatically after CAD generation, including feasibility checks verify the code is actually able to be run, that it exports to a STEP file. Then the actual CAD file is checked, using CADQuery's internal tool to check for fully connected parts, positive volume and degenerate parts, in addition to checking if part is one body, as simulation doesn't support multi-body parts. Beyond these validity checks, mass, envelope and keep-out checks are implemented. A design that fails them is not simulated, and in every mode except static it can be sent back to the builder with the reason for another attempt.
 
 In every mode except static, a vision check is also implemented as another layer of confirmation. A vision model reviews four rendered views of each design (isometric, side, top, end), with the envelope and keep-out regions drawn on them. It receives the design brief and the user's original request, and judges whether the part looks like what was asked: overall shape, orientation, key features, and whether it would make sense as a real object. A part must serve the original request, not just the planner's design idea; for example, a desk needs a surface to work on and a case needs room for what it holds. If the model returns a ``fix'' verdict, or a measured check finds that the part leaves the envelope or enters a keep-out region, the Builder is re-run with its previous script and the review findings as feedback, for up to three rebuild rounds by default. The best version seen is carried on, preferring one that fits the envelope and keep-out regions and then one with the fewest major findings.
 
@@ -103,22 +101,23 @@ The setup stage takes the CAD model and prepares it for simulation in three step
 \subsubsection{Face Picking}
 Gmsh first lists the faces of the part, giving each face's number, surface type, area, center, and bounding-box extent. The setup agent reads this list along with the design requirements and the planner's notes, then selects which faces are held fixed and which receive the load. Automatic checks confirm that the selected faces exist and match the stated surface type and hole size, are not assigned to both roles, and reach the load position when one is given.
 
-In LLM mode, a second, cloud-based model also checks the chosen faces using a picture of the part, in which held faces are blue and loaded faces are red (\cref{fig:facecheck}). It can send the faces back to be picked again or ask for the part to be redesigned. The same model also chooses the mesh settings and judges the resulting mesh and input file before the solve.
-
-\begin{figure*}[t]
-  \centering
-  \includegraphics[width=\textwidth]{graphics/face_check.png}
-  \caption{Picture of a part given to the cloud model to check the chosen faces, showing a 3D view and three projections. Held faces are blue, loaded faces are red, and the arrow gives the direction of the force.}
-  \label{fig:facecheck}
-\end{figure*}
+% Face check by a second model, used only in the runs mentioned in Future Work. Uncomment to restore.
+% In a variant of the LLM-steered mode that gives the model control over the setup, a second, cloud-based model also checks the chosen faces using a picture of the part, in which held faces are blue and loaded faces are red (\cref{fig:facecheck}). It can send the faces back to be picked again or ask for the part to be redesigned. The same model also chooses the mesh settings and judges the resulting mesh and input file before the solve.
+%
+% \begin{figure*}[t]
+%   \centering
+%   \includegraphics[width=\textwidth]{graphics/face_check.png}
+%   \caption{Picture of a part given to the cloud model to check the chosen faces, showing a 3D view and three projections. Held faces are blue, loaded faces are red, and the arrow gives the direction of the force.}
+%   \label{fig:facecheck}
+% \end{figure*}
 
 \subsubsection{Mesh Selection}
-In the static, rules, and mixed modes, mesh selection is rule based, and the only choice is the fidelity level: coarse, medium, or fine. The target element size $h$ is the largest of three values, as given in \cref{eq:meshsize}, where $\ell_{\min}$ is the shortest edge of the part, $n$ is the number of elements across that edge (2, 3, or 4), $h_{\mathrm{floor}} = 0.5$~mm, $V$ is the part volume in mm$^3$, and $N_b$ is the node budget (150,000, 800,000, or 1,600,000).
+Mesh selection is rule based, and the only choice is the fidelity level: coarse, medium, or fine. The target element size $h$ is the largest of three values, as given in \cref{eq:meshsize}, where $\ell_{\min}$ is the shortest edge of the part, $n$ is the number of elements across that edge, set by the fidelity level (2 for coarse, 3 for medium, and 4 for fine), $h_{\mathrm{floor}} = 0.5$~mm, $V$ is the part volume in mm$^3$, and $N_b$ is the node budget (150,000, 800,000, or 1,600,000).
 \begin{equation}
-h = \max\left( \frac{\ell_{\min}}{n},\; h_{\mathrm{floor}},\; \left(\frac{7.8\,V}{N_b}\right)^{1/3} \right)
+h = \max\left( \frac{\ell_{\min}}{n},\; h_{\mathrm{floor}},\; \left(\frac{C\,V}{N_b}\right)^{1/3} \right)
 \label{eq:meshsize}
 \end{equation}
-The edge term resolves small features, the floor prevents tiny edges from forcing very small elements, and the budget term limits the mesh size of large parts. The budget term was added because sizing from the shortest edge alone ignored the size of the part; in one test with four designs all of them timed out, and the only one that finished meshing had 637,000 nodes. In LLM mode, the model instead chooses $n$ between 2 and 4, $N_b$ between 150,000 and 1,600,000, and $h_{\mathrm{floor}}$ between 0.25 and 2.0~mm. Elements may shrink to $h/4$ around curved surfaces. A mesh is rejected if it contains inverted elements or if its volume differs from the CAD volume by more than 1\%, and outside LLM mode very poor elements also cause rejection. Runs start at coarse fidelity unless the controller selects otherwise, and in the rules, mixed, and LLM modes a result within 20\% of the deflection or safety factor limit must be confirmed with a finer mesh. No formal mesh convergence study is performed.
+The first term resolves small features, the second prevents tiny edges from forcing very small elements, and the third limits the number of nodes in large parts. The third term was added because sizing from the shortest edge alone ignored the size of the part; in one test with four designs all of them timed out, and the only one that finished meshing had 637,000 nodes. The constant $C$ relates the number of nodes to $V/h^3$ and was set to 7.8 for this implementation, as a rough estimate based on experimentation during development. Elements may shrink to $h/4$ around curved surfaces. A mesh is rejected if it contains inverted elements or if its volume differs from the CAD volume by more than 1\%, and very poor elements also cause rejection. Every design is first solved at coarse fidelity, and a result within 20\% of the deflection or safety factor limit must be confirmed with a finer mesh. No formal mesh convergence study is performed.
 
 \subsubsection{Solver Input}
 The solver input takes the support and load faces from the setup agent and the load vector, material, and constrained directions from the job specification. Taking the load, material, and constrained directions from the specification, and not from the setup agent, ensures that every design is tested against the same requirements. The material name is mapped to its Young's modulus, Poisson's ratio, density, and yield strength. \Cref{fig:jobspec} shows an example of the specification used to write the solver input file. When a load position is given and the load faces are flat, the force acts only within 5~mm of that position. Where the loaded faces touch the supports, load that would fall on a fixed node is moved to free nodes, since it would otherwise go straight into the support and upset the check that the reactions balance the applied load.
@@ -155,7 +154,7 @@ The simulation stage tests each design against the requirements. The builder and
 s = \frac{1/S_p - 1/p}{1 - 1/p}
 \label{eq:serial}
 \end{equation}
-Across all mesh sizes and thread counts, $s$ lies between 0.42 and 0.63, with the lowest values, 0.42 to 0.47, on the largest mesh, where the speedup still reached only 2.0. These results support using four threads per solve, since additional threads reduce wall time very little. When many solves are queued, running more single-thread solves side by side may give higher throughput, but this was not tested.
+Across all mesh sizes and thread counts, $s$ lies between 0.41 and 0.62, with the lowest values, 0.41 to 0.47, on the largest mesh, where the speedup still reached only 2.0. These results support using four threads per solve, since additional threads reduce wall time very little. When many solves are queued, running more single-thread solves side by side may give higher throughput, but this was not tested.
 
 \begin{table}[t]
 \caption{CPU Solve Performance by Mesh Size and Thread Count}

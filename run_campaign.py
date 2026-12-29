@@ -30,8 +30,9 @@ Options:
                                    change it per design
   --round-check N                  mixed, llm: ask the model whether to end the round after every N failed designs
                                    (0: never; default: the mode's round_check_every)
-  --max-designs N                  rules: add designs from round 2 on, up to N in the round (default: none are
-                                   added). The other modes ignore it
+  --max-designs N                  rules: add designs from round 2 on, up to N in the round. static: add designs
+                                   in its only round, up to N in all (default: none are added). mixed and llm
+                                   ignore it
   --rounds N                       the most rounds to run (default: the mode's max_rounds; 1: no rounds)
   --spending JSON                  cap for all rounds together, planning included,
                                    e.g. '{"usd": 0.05, "cpu_hours": 1, "gpu_hours": 1}'
@@ -282,7 +283,8 @@ def parse_args(argv=None):
     ap.add_argument("--round-check", type=int, metavar="N",
                     help="mixed, llm: ask whether to end the round after every N failed designs (0: never)")
     ap.add_argument("--max-designs", type=int, metavar="N",
-                    help="rules: add designs from round 2 on, up to N in the round; the other modes ignore it")
+                    help="rules: add designs from round 2 on, up to N in the round; static: add designs in its "
+                         "only round, up to N; mixed and llm ignore it")
     ap.add_argument("--rounds", type=int, help="the most rounds to run (1: a single campaign)")
     ap.add_argument("--spending", help='JSON cap, for example \'{"usd": 0.05, "cpu_hours": 1, "gpu_hours": 1}\'')
     ap.add_argument("--workdir", help="where the run is written")
@@ -321,7 +323,7 @@ def main(argv=None):
         print(describe_checks(mode, changed, goal, rounds, round_check))
     campaign = AucamSession(name=name, workdir=workdir, mode=mode, settings=changed, round_check_every=round_check,
                             summary_path=str(OUT / f"{name}_summary.txt"),
-                            max_designs=args.max_designs if mode is RulesMode else None)
+                            max_designs=args.max_designs if mode in (RulesMode, StaticMode) else None)
     runlog.write("request", request=request, spending=spending, options=vars(args),
                  interactive=sys.stdin.isatty())
     try:

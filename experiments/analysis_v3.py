@@ -401,19 +401,20 @@ def rejected_runs():
 
 def valid_designs(folder, truth, only=None, seen=None):
     """The valid designs of one campaign, judged by the true values of its part. only: the design ids to look at.
-    seen: scripts already counted, and added to."""
+    seen: scripts already counted, and added to. A design that was discarded, or that is close to a limit with no
+    finer solve to confirm it, does not count."""
     if "/".join(folder.parts[-3:]) in rejected_runs():       # wrong mounting or load position
         return []
     session = read(folder / "session.json")
-    known = {d["design"]: (r["criteria"], d.get("discarded", False))
+    known = {d["design"]: (r["criteria"], bool(d.get("discarded") or d.get("unconfirmed")))
              for r in session["rounds"] for d in r["designs"]}
     out, seen = [], set() if seen is None else seen
     for path in sorted(folder.rglob("result.json")):
         r = read(path)
         if r["status"] != "success" or r["design_id"] not in known or (only is not None and r["design_id"] not in only):
             continue
-        criteria, discarded = known[r["design_id"]]
-        if discarded:
+        criteria, left_out = known[r["design_id"]]
+        if left_out:
             continue
         v = values_of(criteria)
         if v["material"] != truth["material"]:
@@ -553,7 +554,7 @@ def o2a():
     axes[2].set_ylabel("runs with a valid design")
     handles, labels = axes[0].get_legend_handles_labels()
     figure.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, 0.0), ncol=4, fontsize=8)
-    figure.suptitle("Experiment 2a: Steering Modes")
+    figure.suptitle("Experiment 2a: Closed-Loop Correction and LLM Steering")
     figure.tight_layout(rect=(0, 0, 1, 0.97))              # after the title, leaving a gap under it
     save(figure, "o2_steering_modes.png")
 

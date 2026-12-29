@@ -20,6 +20,7 @@
 \usepackage{graphicx}
 \usepackage{subcaption}   % in the preamble
 
+
 \graphicspath{{graphics/}}
 
 \tikzset{
@@ -53,21 +54,22 @@
 \begin{document}
 
 % ─────────────────────────────────────────────────────────────────────────────
-\title{Title of the Report}
+\title{MechLLM: A Multi-Agent LLM Workflow for Mechanical Part Design and Simulation}
 
 \author{
   \IEEEauthorblockN{Ahmed Fouad}
   \IEEEauthorblockA{\textit{Electrical and Computer Engineering}\\
     \textit{Rutgers University}\\
     New Brunswick, NJ, USA\\
-    af897@scarletmail.rutgers.edu}
+    af897@scarletmail.rutgers.edu\\
+    \url{https://github.com/elmho01/mech_llm}}
 }
 
 \maketitle
 
 % ─────────────────────────────────────────────────────────────────────────────
 \begin{abstract}
-\todo{Write last, 150--200 words: (1) problem, (2) approach, (3) what was tested, (4) headline results, (5) takeaway.}
+Early-stage mechanical design requires repeated modeling and simulation, often from incomplete requirements. Large language models (LLMs) can generate CAD models from text, but verified designs also require simulation and careful use of computing resources. This paper presents MechLLM, a multi-agent workflow that converts natural-language requests into simulated and ranked part designs. Agents interpret the request, plan designs, write CAD models and prepare finite element simulations, while a campaign manager developed for high-performance computing (HPC) schedules all work under a fixed budget. Experiments on a single workstation examine clarifying questions, three ways of steering a campaign, and feedback between rounds, with selected designs validated against Autodesk Inventor. Clarifying questions recover many missing requirements. Placing the agents in a closed loop, where failures are returned for correction, greatly increases the share of runs that reach a valid design. Fixed rules are sufficient to direct this loop, while LLM steering shortens runs with similar results. Only about half of the valid designs also match their description when reviewed, which shows the need for checks that cover every requirement. These findings suggest that the main value of LLMs lies in carrying out and correcting the work, not in directing it.
 \end{abstract}
 
 % ─────────────────────────────────────────────────────────────────────────────
@@ -77,6 +79,7 @@
 \input{sections/campaign_routing}
 \input{sections/experiments}
 \input{sections/results}
+\input{sections/discussion}
 \input{sections/conclusion}
 
 % ─────────────────────────────────────────────────────────────────────────────
