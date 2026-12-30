@@ -1,0 +1,284 @@
+{
+  "status": "success",
+  "stage": "results",
+  "error": null,
+  "inputs": {
+    "step_path": "/home/elmho/Rutgers/hpc/mech_llm/runs/experiment_v2/o1b/test2.partial.active.r1/round_1/1cb9c589/try1/1cb9c589/attempt1.step",
+    "support_faces": [
+      12
+    ],
+    "load_faces": [
+      10
+    ],
+    "load_force_n": [
+      0.0,
+      0.0,
+      -620.0
+    ],
+    "support_dofs": [
+      1,
+      2,
+      3
+    ],
+    "material": "wood_maple",
+    "fidelity": "coarse",
+    "singular_radius_mm": 3.0,
+    "singular_radius_basis": "default",
+    "max_nodes": null
+  },
+  "mesh": {
+    "ok": true,
+    "stage": "mesh",
+    "problems": [],
+    "mesh_s": 6.76,
+    "fidelity": "coarse",
+    "element_types": [
+      11
+    ],
+    "n_nodes": 144644,
+    "n_tets": 82016,
+    "sicn_min": 0.3005979774617294,
+    "sicn_mean": 0.84614654043933,
+    "n_inverted": 0,
+    "mesh_volume_mm3": 1792000.0,
+    "shortest_edge_mm": 10.0,
+    "shortest_edge_at_mm": [
+      30.0,
+      10.0,
+      5.0
+    ],
+    "size_max_mm": 5.0,
+    "size_budget_mm": 4.534,
+    "est_nodes": 111820,
+    "volume_err": 0.0
+  },
+  "solver_status": "finished",
+  "metrics": {
+    "mass_t": 0.0012723199999999997,
+    "max_disp_mm": 0.06639545287709903,
+    "stiffness_n_per_mm": 20107.94649166415,
+    "peak_stress_mpa": 1.5097788289790948,
+    "design_stress_mpa": 1.5097788289790948,
+    "safety_factor": 35.76682820258815,
+    "singular_radius_mm": 3.0,
+    "stress_p99_mpa": 0.8966280599608837,
+    "excluded_node_fraction": 0.05010923370482012,
+    "equilibrium_residual": 4.451965199141687e-09
+  },
+  "warnings": [
+    "0.0% of the load moved off nodes shared with a support"
+  ],
+  "cost": {
+    "mesh_s": 6.76,
+    "solve_s": 31.7
+  },
+  "faces": [
+    {
+      "face": 1,
+      "type": "Plane",
+      "area_mm2": 6400.0,
+      "center_mm": [
+        0.0,
+        110.0,
+        60.0
+      ],
+      "extent_mm": [
+        0.0,
+        220.0,
+        120.0
+      ]
+    },
+    {
+      "face": 2,
+      "type": "Plane",
+      "area_mm2": 6000.0,
+      "center_mm": [
+        15.0,
+        110.0,
+        10.0
+      ],
+      "extent_mm": [
+        30.0,
+        200.0,
+        0.0
+      ]
+    },
+    {
+      "face": 3,
+      "type": "Plane",
+      "area_mm2": 2000.0,
+      "center_mm": [
+        30.0,
+        110.0,
+        5.0
+      ],
+      "extent_mm": [
+        0.0,
+        200.0,
+        10.0
+      ]
+    },
+    {
+      "face": 4,
+      "type": "Plane",
+      "area_mm2": 41200.0,
+      "center_mm": [
+        190.0,
+        210.0,
+        55.7
+      ],
+      "extent_mm": [
+        380.0,
+        0.0,
+        110.0
+      ]
+    },
+    {
+      "face": 5,
+      "type": "Plane",
+      "area_mm2": 2000.0,
+      "center_mm": [
+        350.0,
+        110.0,
+        5.0
+      ],
+      "extent_mm": [
+        0.0,
+        200.0,
+        10.0
+      ]
+    },
+    {
+      "face": 6,
+      "type": "Plane",
+      "area_mm2": 6000.0,
+      "center_mm": [
+        365.0,
+        110.0,
+        10.0
+      ],
+      "extent_mm": [
+        30.0,
+        200.0,
+        0.0
+      ]
+    },
+    {
+      "face": 7,
+      "type": "Plane",
+      "area_mm2": 6400.0,
+      "center_mm": [
+        380.0,
+        110.0,
+        60.0
+      ],
+      "extent_mm": [
+        0.0,
+        220.0,
+        120.0
+      ]
+    },
+    {
+      "face": 8,
+      "type": "Plane",
+      "area_mm2": 76000.0,
+      "center_mm": [
+        190.0,
+        110.0,
+        110.0
+      ],
+      "extent_mm": [
+        380.0,
+        200.0,
+        0.0
+      ]
+    },
+    {
+      "face": 9,
+      "type": "Plane",
+      "area_mm2": 41200.0,
+      "center_mm": [
+        190.0,
+        10.0,
+        55.7
+      ],
+      "extent_mm": [
+        380.0,
+        0.0,
+        110.0
+      ]
+    },
+    {
+      "face": 10,
+      "type": "Plane",
+      "area_mm2": 83600.0,
+      "center_mm": [
+        190.0,
+        110.0,
+        120.0
+      ],
+      "extent_mm": [
+        380.0,
+        220.0,
+        0.0
+      ]
+    },
+    {
+      "face": 11,
+      "type": "Plane",
+      "area_mm2": 45600.0,
+      "center_mm": [
+        190.0,
+        220.0,
+        60.0
+      ],
+      "extent_mm": [
+        380.0,
+        0.0,
+        120.0
+      ]
+    },
+    {
+      "face": 12,
+      "type": "Plane",
+      "area_mm2": 19600.0,
+      "center_mm": [
+        190.0,
+        110.0,
+        0.0
+      ],
+      "extent_mm": [
+        380.0,
+        220.0,
+        0.0
+      ]
+    },
+    {
+      "face": 13,
+      "type": "Plane",
+      "area_mm2": 45600.0,
+      "center_mm": [
+        190.0,
+        0.0,
+        60.0
+      ],
+      "extent_mm": [
+        380.0,
+        0.0,
+        120.0
+      ]
+    }
+  ],
+  "inp": {
+    "ok": true,
+    "stage": "inp",
+    "n_nodes": 144644,
+    "n_tets": 82016,
+    "n_support_nodes": 4024,
+    "n_load_nodes": 15817,
+    "load_area_mm2": 83600.00000000464,
+    "load_moved_fraction": 1.234568003383174e-13,
+    "nodes_path": "/home/elmho/Rutgers/hpc/mech_llm/runs/experiment_v2/o1b/test2.partial.active.r1/round_1/1cb9c589/try1/setup/attempt1/job.nodes.npz"
+  },
+  "solver": "torch-fem CPU"
+}

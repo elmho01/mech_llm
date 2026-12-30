@@ -20,7 +20,7 @@ SIZE_TOL_MM = 0.6         # a hole diameter the model gives, against the face's 
 LOAD_POINT_TOL_MM = 5.0   # how far outside the curved load faces the load position may lie
 TWIN_TOL_MM = 0.2         # two cylinder faces this close in size count as alike
 MAX_FACES = 300           # more than this will not fit the local model's context
-LONG_BORE_RATIO = 4.0     # a chosen hole longer than this many diameters is queried
+LONG_BORE_RATIO = 4.0     # a chosen hole longer than this many diameters is queried; a support that long is refused
 FAR_FACTOR = 2.5          # a support farther than this many typical spacings from the others is queried
 
 SYSTEM = loading.prompt("setup", "system")
@@ -37,6 +37,7 @@ class SetupChoice(Strict):
     load: FaceGroup
     missing: list[str]
     note: str
+    long_hole_required: bool = False     # the requirements ask for a whole long hole to be held
 
 
 # ---------------- prompt ----------------
@@ -140,7 +141,7 @@ def long_bores(choice, faces):
         if g.face_type != "Cylinder" or g.diameter_mm is None:
             continue
         out |= {n for n in g.faces if n in by_id and by_id[n]["type"] == "Cylinder"
-                and max(by_id[n]["extent_mm"]) > LONG_BORE_RATIO * g.diameter_mm}
+                and by_id[n].get("hole_length_mm", max(by_id[n]["extent_mm"])) > LONG_BORE_RATIO * g.diameter_mm}
     return sorted(out)
 
 
@@ -309,6 +310,16 @@ class _SetupSession:
             row.update(outcome="queried", problems=[f"{key}: {v}" for key, v in doubts.items()])
             self.say(doubt_message(doubts))
             return None
+        long = set(doubts.get("long", [])) & set(choice.support.faces)
+        if long and not choice.long_hole_required:      # the part looks much too stiff: it has to change
+            row["outcome"] = "long_support"
+            length = max(f.get("hole_length_mm", max(f["extent_mm"])) for f in self.faces if f["face"] in long)
+            return self.finish("failed", "long_bore", loading.fill(loading.prompt("builder", "why_long_support"),
+                               length=f"{length:g}", diameter=f"{choice.support.diameter_mm:g}"))
+        if not all(f.get("full_ends", True) for f in self.faces if f["face"] in choice.support.faces):
+            row["outcome"] = "cut_hole"                 # an end of a held hole is not a full circle
+            return self.finish("failed", "cut_hole", loading.fill(loading.prompt("builder", "why_cut_hole"),
+                               diameter=f"{choice.support.diameter_mm:g}"))
         return self._accept(row, choice, doubts)
 
     def _read_choice(self, reply, row):
@@ -351,8 +362,8 @@ def run_setup(job, step_path, workdir, *, max_attempts=1, temperature=0.1, seed=
     choice) adds one answer, once each, and is skipped when max_attempts is 1. hint: added to the first prompt.
 
     Returns {"status", "reason", "stage", "error", "choice", "attempts", "warnings", "sim", "view_path", ...}. reason is
-    None on success, else faces, interface_missing, invalid_choice or llm_error. "sim" is a failed simulation
-    record for schemas.result_from_records(), or None on success."""
+    None on success, else faces, interface_missing, invalid_choice, long_bore, cut_hole or llm_error. "sim" is a
+    failed simulation record for schemas.result_from_records(), or None on success."""
     workdir = pathlib.Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     session = _SetupSession(job, step_path, workdir, max_attempts=max_attempts,

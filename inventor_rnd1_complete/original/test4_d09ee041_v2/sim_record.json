@@ -1,0 +1,494 @@
+{
+  "status": "success",
+  "stage": "results",
+  "error": null,
+  "inputs": {
+    "step_path": "/home/elmho/Rutgers/hpc/mech_llm/runs/experiment_v2/o2a/test4.llm.r1/round_1/d09ee041_v2/try1/d09ee041_v2/attempt1.step",
+    "support_faces": [
+      26
+    ],
+    "load_faces": [
+      24
+    ],
+    "load_force_n": [
+      0.0,
+      0.0,
+      -1050.0
+    ],
+    "support_dofs": [
+      1,
+      2,
+      3
+    ],
+    "material": "wood_pine",
+    "fidelity": "coarse",
+    "singular_radius_mm": 3.0,
+    "singular_radius_basis": "default",
+    "max_nodes": null
+  },
+  "mesh": {
+    "ok": true,
+    "stage": "mesh",
+    "problems": [],
+    "mesh_s": 3.76,
+    "fidelity": "coarse",
+    "element_types": [
+      11
+    ],
+    "n_nodes": 167901,
+    "n_tets": 103304,
+    "sicn_min": 0.2517670587762974,
+    "sicn_mean": 0.8164156782023559,
+    "n_inverted": 0,
+    "mesh_volume_mm3": 3343700.0,
+    "shortest_edge_mm": 5.0,
+    "shortest_edge_at_mm": [
+      45.0,
+      22.0,
+      27.5
+    ],
+    "size_max_mm": 5.581405160781631,
+    "size_budget_mm": 5.581,
+    "est_nodes": 150000,
+    "volume_err": 0.0
+  },
+  "solver_status": "finished",
+  "metrics": {
+    "mass_t": 0.0013040430000000004,
+    "max_disp_mm": 0.057321448000147684,
+    "stiffness_n_per_mm": 36458.94037231964,
+    "peak_stress_mpa": 3.6947711884128602,
+    "design_stress_mpa": 3.6947711884128602,
+    "safety_factor": 8.958606179404187,
+    "singular_radius_mm": 3.0,
+    "stress_p99_mpa": 0.7545639907253031,
+    "excluded_node_fraction": 0.0367418895658751,
+    "equilibrium_residual": 1.29454879617959e-10
+  },
+  "warnings": [
+    "0.0% of the load moved off nodes shared with a support"
+  ],
+  "cost": {
+    "mesh_s": 3.76,
+    "solve_s": 26.08
+  },
+  "faces": [
+    {
+      "face": 1,
+      "type": "Plane",
+      "area_mm2": 24100.0,
+      "center_mm": [
+        0.0,
+        115.0,
+        90.9
+      ],
+      "extent_mm": [
+        0.0,
+        230.0,
+        190.0
+      ]
+    },
+    {
+      "face": 2,
+      "type": "Plane",
+      "area_mm2": 67800.0,
+      "center_mm": [
+        165.0,
+        115.0,
+        170.0
+      ],
+      "extent_mm": [
+        330.0,
+        230.0,
+        0.0
+      ]
+    },
+    {
+      "face": 3,
+      "type": "Plane",
+      "area_mm2": 6415.0,
+      "center_mm": [
+        45.0,
+        22.7,
+        98.7
+      ],
+      "extent_mm": [
+        0.0,
+        45.0,
+        145.0
+      ]
+    },
+    {
+      "face": 4,
+      "type": "Plane",
+      "area_mm2": 5280.0,
+      "center_mm": [
+        165.0,
+        11.0,
+        30.0
+      ],
+      "extent_mm": [
+        240.0,
+        22.0,
+        0.0
+      ]
+    },
+    {
+      "face": 5,
+      "type": "Plane",
+      "area_mm2": 8350.0,
+      "center_mm": [
+        165.0,
+        22.0,
+        14.7
+      ],
+      "extent_mm": [
+        286.0,
+        0.0,
+        30.0
+      ]
+    },
+    {
+      "face": 6,
+      "type": "Plane",
+      "area_mm2": 5350.0,
+      "center_mm": [
+        22.0,
+        115.0,
+        14.5
+      ],
+      "extent_mm": [
+        0.0,
+        186.0,
+        30.0
+      ]
+    },
+    {
+      "face": 7,
+      "type": "Plane",
+      "area_mm2": 8350.0,
+      "center_mm": [
+        165.0,
+        208.0,
+        14.7
+      ],
+      "extent_mm": [
+        286.0,
+        0.0,
+        30.0
+      ]
+    },
+    {
+      "face": 8,
+      "type": "Plane",
+      "area_mm2": 5280.0,
+      "center_mm": [
+        165.0,
+        219.0,
+        30.0
+      ],
+      "extent_mm": [
+        240.0,
+        22.0,
+        0.0
+      ]
+    },
+    {
+      "face": 9,
+      "type": "Plane",
+      "area_mm2": 529.0,
+      "center_mm": [
+        296.5,
+        196.5,
+        25.0
+      ],
+      "extent_mm": [
+        23.0,
+        23.0,
+        0.0
+      ]
+    },
+    {
+      "face": 10,
+      "type": "Plane",
+      "area_mm2": 529.0,
+      "center_mm": [
+        33.5,
+        196.5,
+        25.0
+      ],
+      "extent_mm": [
+        23.0,
+        23.0,
+        0.0
+      ]
+    },
+    {
+      "face": 11,
+      "type": "Plane",
+      "area_mm2": 529.0,
+      "center_mm": [
+        296.5,
+        33.5,
+        25.0
+      ],
+      "extent_mm": [
+        23.0,
+        23.0,
+        0.0
+      ]
+    },
+    {
+      "face": 12,
+      "type": "Plane",
+      "area_mm2": 5350.0,
+      "center_mm": [
+        308.0,
+        115.0,
+        14.5
+      ],
+      "extent_mm": [
+        0.0,
+        186.0,
+        30.0
+      ]
+    },
+    {
+      "face": 13,
+      "type": "Plane",
+      "area_mm2": 3080.0,
+      "center_mm": [
+        319.0,
+        115.0,
+        30.0
+      ],
+      "extent_mm": [
+        22.0,
+        140.0,
+        0.0
+      ]
+    },
+    {
+      "face": 14,
+      "type": "Plane",
+      "area_mm2": 529.0,
+      "center_mm": [
+        33.5,
+        33.5,
+        25.0
+      ],
+      "extent_mm": [
+        23.0,
+        23.0,
+        0.0
+      ]
+    },
+    {
+      "face": 15,
+      "type": "Plane",
+      "area_mm2": 6415.0,
+      "center_mm": [
+        285.0,
+        22.7,
+        98.7
+      ],
+      "extent_mm": [
+        0.0,
+        45.0,
+        145.0
+      ]
+    },
+    {
+      "face": 16,
+      "type": "Plane",
+      "area_mm2": 6415.0,
+      "center_mm": [
+        307.3,
+        45.0,
+        98.7
+      ],
+      "extent_mm": [
+        45.0,
+        0.0,
+        145.0
+      ]
+    },
+    {
+      "face": 17,
+      "type": "Plane",
+      "area_mm2": 24100.0,
+      "center_mm": [
+        330.0,
+        115.0,
+        90.9
+      ],
+      "extent_mm": [
+        0.0,
+        230.0,
+        190.0
+      ]
+    },
+    {
+      "face": 18,
+      "type": "Plane",
+      "area_mm2": 6415.0,
+      "center_mm": [
+        307.3,
+        185.0,
+        98.7
+      ],
+      "extent_mm": [
+        45.0,
+        0.0,
+        145.0
+      ]
+    },
+    {
+      "face": 19,
+      "type": "Plane",
+      "area_mm2": 6415.0,
+      "center_mm": [
+        285.0,
+        207.3,
+        98.7
+      ],
+      "extent_mm": [
+        0.0,
+        45.0,
+        145.0
+      ]
+    },
+    {
+      "face": 20,
+      "type": "Plane",
+      "area_mm2": 6415.0,
+      "center_mm": [
+        45.0,
+        207.3,
+        98.7
+      ],
+      "extent_mm": [
+        0.0,
+        45.0,
+        145.0
+      ]
+    },
+    {
+      "face": 21,
+      "type": "Plane",
+      "area_mm2": 6415.0,
+      "center_mm": [
+        22.7,
+        45.0,
+        98.7
+      ],
+      "extent_mm": [
+        45.0,
+        0.0,
+        145.0
+      ]
+    },
+    {
+      "face": 22,
+      "type": "Plane",
+      "area_mm2": 3080.0,
+      "center_mm": [
+        11.0,
+        115.0,
+        30.0
+      ],
+      "extent_mm": [
+        22.0,
+        140.0,
+        0.0
+      ]
+    },
+    {
+      "face": 23,
+      "type": "Plane",
+      "area_mm2": 6415.0,
+      "center_mm": [
+        22.7,
+        185.0,
+        98.7
+      ],
+      "extent_mm": [
+        45.0,
+        0.0,
+        145.0
+      ]
+    },
+    {
+      "face": 24,
+      "type": "Plane",
+      "area_mm2": 75900.0,
+      "center_mm": [
+        165.0,
+        115.0,
+        190.0
+      ],
+      "extent_mm": [
+        330.0,
+        230.0,
+        0.0
+      ]
+    },
+    {
+      "face": 25,
+      "type": "Plane",
+      "area_mm2": 29100.0,
+      "center_mm": [
+        165.0,
+        230.0,
+        89.2
+      ],
+      "extent_mm": [
+        330.0,
+        0.0,
+        190.0
+      ]
+    },
+    {
+      "face": 26,
+      "type": "Plane",
+      "area_mm2": 22704.0,
+      "center_mm": [
+        165.0,
+        115.0,
+        0.0
+      ],
+      "extent_mm": [
+        330.0,
+        230.0,
+        0.0
+      ]
+    },
+    {
+      "face": 27,
+      "type": "Plane",
+      "area_mm2": 29100.0,
+      "center_mm": [
+        165.0,
+        0.0,
+        89.2
+      ],
+      "extent_mm": [
+        330.0,
+        0.0,
+        190.0
+      ]
+    }
+  ],
+  "inp": {
+    "ok": true,
+    "stage": "inp",
+    "n_nodes": 167901,
+    "n_tets": 103304,
+    "n_support_nodes": 4236,
+    "n_load_nodes": 11829,
+    "load_area_mm2": 75900.00000000009,
+    "load_moved_fraction": 2.220446049250313e-16,
+    "nodes_path": "/home/elmho/Rutgers/hpc/mech_llm/runs/experiment_v2/o2a/test4.llm.r1/round_1/d09ee041_v2/try1/setup/attempt1/job.nodes.npz"
+  },
+  "solver": "torch-fem CPU"
+}

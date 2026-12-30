@@ -1,0 +1,488 @@
+{
+ "name": "campaign_llm_1218_064432",
+ "request": "Make me a sturdy steel pulling lug with a pin hole that can safely take a straight tug of around 345 kg.",
+ "end_reason": "compute_exhausted",
+ "defaults_changed": {},
+ "rounds": [
+  {
+   "round": 1,
+   "run_id": "campaign_llm_1218_064432_r1",
+   "folder": "/home/elmho/Rutgers/hpc/mech_llm/runs/experiment_v2/o1b/test3.vague.inactive.r1/round_1",
+   "end_reason": "compute_exhausted",
+   "criteria": {
+    "frame": "Origin at the corner of the held base face; x points in the pulling direction, y is across the lug width, z is through the thickness.",
+    "envelope": {
+     "value": {
+      "x": [
+       0.0,
+       110.0
+      ],
+      "y": [
+       0.0,
+       60.0
+      ],
+      "z": [
+       0.0,
+       12.0
+      ]
+     },
+     "source": "assumed"
+    },
+    "interfaces": {
+     "value": "Held face: full 60 mm by 12 mm base face at x=0, fixed to the mounting structure (no bolt holes in this analysis). Pin hole: 20 mm diameter, axis along z through the 12 mm thickness, centred at x=80, y=30. Load applied at the pin hole, pulling in the +x direction.",
+     "source": "assumed"
+    },
+    "keep_out": {
+     "value": [],
+     "source": "assumed"
+    },
+    "load": {
+     "value": [
+      3384.45,
+      0.0,
+      0.0
+     ],
+     "source": "assumed"
+    },
+    "material": {
+     "value": "steel_generic",
+     "source": "assumed"
+    },
+    "max_disp_mm": {
+     "value": 0.5,
+     "source": "assumed"
+    },
+    "max_mass_g": {
+     "value": 800.0,
+     "source": "assumed"
+    },
+    "min_safety_factor": {
+     "value": 2.0,
+     "source": "assumed"
+    },
+    "priorities": {
+     "value": {
+      "mass": 0.3,
+      "stiffness": 0.7
+     },
+     "source": "assumed"
+    },
+    "support_dofs": {
+     "value": [
+      1,
+      2,
+      3
+     ],
+     "source": "assumed"
+    },
+    "not_tested": [
+     "Fatigue from repeated tugs",
+     "Shock or impact loading from a sudden jerk",
+     "Pin bearing stress at the hole wall",
+     "Tug at an angle other than straight along x",
+     "Weld or bolt joint strength at the base"
+    ]
+   },
+   "designs": [
+    {
+     "design": "97d0ce0e",
+     "round": 1,
+     "intent": "Solid stepped tapered plate lug: full-width root block tapering in steps to a round pin boss.",
+     "results": [
+      "- displacement 0.01311 mm; limit at most 0.5: met",
+      "- mass 333.7 g; limit at most 800: met",
+      "- safety_factor 3.7; limit at least 2: met"
+     ],
+     "meets_every_limit": true,
+     "warnings": [
+      "cylinder faces [10] look like part of a chosen interface but are unused"
+     ]
+    },
+    {
+     "design": "bee25b51",
+     "round": 1,
+     "intent": "Triangular gusseted lug: stepped triangular web from a full-width root to the pin boss.",
+     "results": [
+      "- displacement 0.01151 mm; limit at most 0.5: met",
+      "- mass 301.9 g; limit at most 800: met",
+      "- safety_factor 3.19; limit at least 2: met"
+     ],
+     "meets_every_limit": true,
+     "warnings": [
+      "0.0% of the load moved off nodes shared with a support",
+      "cylinder faces [16] look like part of a chosen interface but are unused"
+     ]
+    },
+    {
+     "design": "5da032fc",
+     "round": 1,
+     "intent": "Plate lug with a central full-depth rib along the load path and a rounded eye boss.",
+     "results": [
+      "- displacement 0.0135 mm; limit at most 0.5: met",
+      "- mass 274.8 g; limit at most 800: met",
+      "- safety_factor 3.077; limit at least 2: met"
+     ],
+     "meets_every_limit": true,
+     "warnings": [
+      "cylinder faces [12] look like part of a chosen interface but are unused"
+     ]
+    },
+    {
+     "design": "2f462ec0",
+     "round": 1,
+     "intent": "Stepped-taper lug with a wide root, narrowing neck and a short boss, favouring stiffness at the mount.",
+     "results": [
+      "- displacement 0.008221 mm; limit at most 0.5: met",
+      "- mass 352.2 g; limit at most 800: met",
+      "- safety_factor 4.518; limit at least 2: met"
+     ],
+     "meets_every_limit": true,
+     "warnings": [
+      "cylinder faces [13] look like part of a chosen interface but are unused"
+     ]
+    },
+    {
+     "design": "3dbda226",
+     "round": 1,
+     "intent": "Twin-cheek clevis lug: two full-thickness side cheeks and a root cross-block carry the pull, with a central window and a bridged pin boss.",
+     "results": [
+      "- displacement 0.009241 mm; limit at most 0.5: met",
+      "- mass 354.1 g; limit at most 800: met",
+      "- safety_factor 3.534; limit at least 2: met"
+     ],
+     "meets_every_limit": true,
+     "warnings": [
+      "cylinder faces [11] look like part of a chosen interface but are unused"
+     ]
+    },
+    {
+     "design": "a10b7478",
+     "round": 1,
+     "intent": "Straight constant-width bar lug: a 12 mm thick root flange bolted to the base, a narrow straight bar running along the pull line, and a round pin boss.",
+     "results": [
+      "- displacement 0.005423 mm; limit at most 0.5: met",
+      "- mass 319.5 g; limit at most 800: met",
+      "- safety_factor 10.97; limit at least 2: met"
+     ],
+     "meets_every_limit": true,
+     "warnings": [
+      "cylinder faces [9] look like part of a chosen interface but are unused"
+     ]
+    },
+    {
+     "design": "55a5349a",
+     "round": 1,
+     "intent": "I-section pulling lug: two edge rails and a central web run from a solid root block to the pin boss, forming an open-sided I-profile in the x-y plane.",
+     "results": [
+      "- displacement 0.007406 mm; limit at most 0.5: met",
+      "- mass 349.3 g; limit at most 800: met",
+      "- safety_factor 4.854; limit at least 2: met"
+     ],
+     "meets_every_limit": true,
+     "warnings": [
+      "cylinder faces [10, 13, 22] look like part of a chosen interface but are unused"
+     ]
+    },
+    {
+     "design": "bd82d1e2",
+     "round": 1,
+     "intent": "Plan-view truss lug: a full-width root bar, two diagonal members and a centre bar converge on the pin boss.",
+     "results": [
+      "- displacement 0.009348 mm; limit at most 0.5: met",
+      "- mass 298.7 g; limit at most 800: met",
+      "- safety_factor 2.549; limit at least 2: met"
+     ],
+     "meets_every_limit": true,
+     "warnings": [
+      "0.0% of the load moved off nodes shared with a support",
+      "cylinder faces [9] look like part of a chosen interface but are unused"
+     ]
+    },
+    {
+     "design": "c1d04a87",
+     "round": 1,
+     "intent": "Perforated plate lug: full-thickness plate with two through-windows flanking a central load spine from the root block to the pin boss.",
+     "results": [
+      "- displacement 0.007755 mm; limit at most 0.5: met",
+      "- mass 392.4 g; limit at most 800: met",
+      "- safety_factor 3.772; limit at least 2: met"
+     ],
+     "meets_every_limit": true,
+     "warnings": [
+      "0.0% of the load moved off nodes shared with a support"
+     ]
+    },
+    {
+     "design": "5da032fc_v1",
+     "round": 1,
+     "intent": "Plate lug with a central full-depth rib along the load path and a rounded eye boss.",
+     "from": "5da032fc",
+     "results": [
+      "- displacement 0.0135 mm; limit at most 0.5: met",
+      "- mass 274.8 g; limit at most 800: met",
+      "- safety_factor 3.077; limit at least 2: met"
+     ],
+     "meets_every_limit": true,
+     "warnings": [
+      "cylinder faces [12] look like part of a chosen interface but are unused"
+     ]
+    },
+    {
+     "design": "e1734617",
+     "round": 1,
+     "intent": "Ring-collar towing lug: full-width root plate, a thick coaxial collar around the pin hole and a wide buttress band joining them.",
+     "results": [
+      "- displacement 0.006822 mm; limit at most 0.5: met",
+      "- mass 373.3 g; limit at most 800: met",
+      "- safety_factor 5.799; limit at least 2: met"
+     ],
+     "meets_every_limit": true,
+     "warnings": [
+      "0.0% of the load moved off nodes shared with a support",
+      "cylinder faces [12] look like part of a chosen interface but are unused"
+     ]
+    },
+    {
+     "design": "60b47e16",
+     "round": 1,
+     "intent": "Bottom-pocketed flange lug: a full-thickness top cap and a pocketed underside leave a stiff full-width flange over the pull line and a central rib to the pin boss.",
+     "results": [
+      "- displacement 0.05323 mm; limit at most 0.5: met",
+      "- mass 368.1 g; limit at most 800: met",
+      "- safety_factor 2.245; limit at least 2: met"
+     ],
+     "meets_every_limit": true,
+     "warnings": [
+      "cylinder faces [8] look like part of a chosen interface but are unused"
+     ]
+    },
+    {
+     "design": "c93e8b25",
+     "round": 1,
+     "intent": "Closed box-beam padeye: a hollow rectangular box along the pull line between a solid root block and a solid pin boss.",
+     "results": [
+      "- displacement 0.003018 mm; limit at most 0.5: met",
+      "- mass 514.8 g; limit at most 800: met",
+      "- safety_factor 19.31; limit at least 2: met"
+     ],
+     "meets_every_limit": true
+    },
+    {
+     "design": "9d7daf08",
+     "round": 1,
+     "intent": "Box-section pulling lug: a closed-top hollow rectangular beam from a solid root to a pin boss, with a pocket opened from one face.",
+     "results": [
+      "- displacement 0.06211 mm; limit at most 0.5: met",
+      "- mass 309.8 g; limit at most 800: met",
+      "- safety_factor 5.094; limit at least 2: met"
+     ],
+     "meets_every_limit": true,
+     "warnings": [
+      "cylinder faces [8, 10] look like part of a chosen interface but are unused"
+     ]
+    },
+    {
+     "design": "bee25b51_v1",
+     "round": 1,
+     "intent": "Triangular gusseted lug: stepped triangular web from a full-width root to the pin boss.",
+     "from": "bee25b51",
+     "results": [
+      "- displacement 0.01586 mm; limit at most 0.5: met",
+      "- mass 242.9 g; limit at most 800: met",
+      "- safety_factor 1.789; limit at least 2: not met, off by 0.2112"
+     ],
+     "meets_every_limit": false,
+     "warnings": [
+      "cylinder faces [15] look like part of a chosen interface but are unused"
+     ]
+    },
+    {
+     "design": "a77c9d11",
+     "round": 1,
+     "intent": "Solid root block with a constant-width neck and a pin boss, lightened by a shallow top pocket beside the load line.",
+     "results": [
+      "- displacement 0.006121 mm; limit at most 0.5: met",
+      "- mass 323.3 g; limit at most 800: met",
+      "- safety_factor 5.847; limit at least 2: met"
+     ],
+     "meets_every_limit": true,
+     "warnings": [
+      "cylinder faces [10] look like part of a chosen interface but are unused"
+     ]
+    },
+    {
+     "design": "bee25b51_v2",
+     "round": 1,
+     "intent": "Triangular gusseted lug: stepped triangular web from a full-width root to the pin boss.",
+     "from": "bee25b51_v1",
+     "results": [
+      "- displacement 0.01155 mm; limit at most 0.5: met",
+      "- mass 294.4 g; limit at most 800: met",
+      "- safety_factor 3.179; limit at least 2: met"
+     ],
+     "meets_every_limit": true,
+     "warnings": [
+      "0.0% of the load moved off nodes shared with a support",
+      "cylinder faces [13] look like part of a chosen interface but are unused"
+     ]
+    },
+    {
+     "design": "bee25b51_v3",
+     "round": 1,
+     "intent": "Triangular gusseted lug: stepped triangular web from a full-width root to the pin boss.",
+     "from": "bee25b51_v1",
+     "results": [
+      "- displacement 0.01394 mm; limit at most 0.5: met",
+      "- mass 284.7 g; limit at most 800: met",
+      "- safety_factor 2.955; limit at least 2: met"
+     ],
+     "meets_every_limit": true,
+     "warnings": [
+      "0.0% of the load moved off nodes shared with a support",
+      "cylinder faces [13] look like part of a chosen interface but are unused"
+     ]
+    },
+    {
+     "design": "bee25b51_v4",
+     "round": 1,
+     "intent": "Triangular gusseted lug: stepped triangular web from a full-width root to the pin boss.",
+     "from": "bee25b51_v1",
+     "results": [
+      "- displacement 0.01394 mm; limit at most 0.5: met",
+      "- mass 284.7 g; limit at most 800: met",
+      "- safety_factor 2.955; limit at least 2: met"
+     ],
+     "meets_every_limit": true,
+     "warnings": [
+      "0.0% of the load moved off nodes shared with a support",
+      "cylinder faces [13] look like part of a chosen interface but are unused"
+     ]
+    },
+    {
+     "design": "6124af65",
+     "round": 1,
+     "intent": "Root-pad lug: full-width thick root pad, narrower straight neck with two side ribs along the pull line, and a round pin boss.",
+     "failed": "design: gate: expected 1 solid, got 3",
+     "error": "['expected 1 solid, got 3']",
+     "discarded": true
+    },
+    {
+     "design": "bee25b51_v5",
+     "round": 1,
+     "intent": "Triangular gusseted lug: stepped triangular web from a full-width root to the pin boss.",
+     "from": "bee25b51_v1",
+     "results": [
+      "- displacement 0.01464 mm; limit at most 0.5: met",
+      "- mass 263.8 g; limit at most 800: met",
+      "- safety_factor 2.428; limit at least 2: met"
+     ],
+     "meets_every_limit": true,
+     "warnings": [
+      "0.0% of the load moved off nodes shared with a support",
+      "cylinder faces [15] look like part of a chosen interface but are unused"
+     ]
+    },
+    {
+     "design": "bee25b51_v6",
+     "round": 1,
+     "intent": "Triangular gusseted lug: stepped triangular web from a full-width root to the pin boss.",
+     "from": "bee25b51_v1",
+     "results": [
+      "- displacement 0.01394 mm; limit at most 0.5: met",
+      "- mass 284.7 g; limit at most 800: met",
+      "- safety_factor 2.955; limit at least 2: met"
+     ],
+     "meets_every_limit": true,
+     "warnings": [
+      "0.0% of the load moved off nodes shared with a support",
+      "cylinder faces [13] look like part of a chosen interface but are unused"
+     ]
+    },
+    {
+     "design": "2f71cde8",
+     "round": 1,
+     "intent": "Ladder-frame pulling lug: a solid root block, two straight side rails and three cross rungs form an open grid in the x-y plane to a round pin boss.",
+     "results": [
+      "- displacement 0.03629 mm; limit at most 0.5: met",
+      "- mass 330.8 g; limit at most 800: met",
+      "- safety_factor 1.47; limit at least 2: not met, off by 0.5302"
+     ],
+     "meets_every_limit": false,
+     "warnings": [
+      "cylinder faces [10, 22] look like part of a chosen interface but are unused"
+     ]
+    }
+   ]
+  }
+ ],
+ "meeting": [
+  {
+   "design_id": "a10b7478",
+   "round": 1
+  },
+  {
+   "design_id": "bd82d1e2",
+   "round": 1
+  },
+  {
+   "design_id": "bee25b51",
+   "round": 1
+  },
+  {
+   "design_id": "bee25b51_v2",
+   "round": 1
+  },
+  {
+   "design_id": "5da032fc",
+   "round": 1
+  },
+  {
+   "design_id": "bee25b51_v5",
+   "round": 1
+  },
+  {
+   "design_id": "c93e8b25",
+   "round": 1
+  },
+  {
+   "design_id": "9d7daf08",
+   "round": 1
+  },
+  {
+   "design_id": "a77c9d11",
+   "round": 1
+  },
+  {
+   "design_id": "bee25b51_v3",
+   "round": 1
+  },
+  {
+   "design_id": "55a5349a",
+   "round": 1
+  },
+  {
+   "design_id": "97d0ce0e",
+   "round": 1
+  },
+  {
+   "design_id": "e1734617",
+   "round": 1
+  },
+  {
+   "design_id": "2f462ec0",
+   "round": 1
+  },
+  {
+   "design_id": "c1d04a87",
+   "round": 1
+  },
+  {
+   "design_id": "3dbda226",
+   "round": 1
+  },
+  {
+   "design_id": "60b47e16",
+   "round": 1
+  }
+ ]
+}

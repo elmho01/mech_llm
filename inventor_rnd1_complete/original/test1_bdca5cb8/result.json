@@ -1,0 +1,77 @@
+{
+  "design_id": "bdca5cb8",
+  "round": 2,
+  "status": "success",
+  "stage": "results",
+  "reason": null,
+  "resume_at": null,
+  "job_attempts": 1,
+  "error": null,
+  "attempts": 2,
+  "step_path": "/home/elmho/Rutgers/hpc/mech_llm/runs/experiment_v2/o2a/test1.rules.r1/round_2/bdca5cb8/try1/rebuild1/bdca5cb8/attempt1.step",
+  "step_sha": "ece3e20498dc",
+  "support_faces": [
+    11,
+    12
+  ],
+  "load_faces": [
+    7
+  ],
+  "mesh": {
+    "ok": true,
+    "stage": "mesh",
+    "problems": [],
+    "mesh_s": 3.16,
+    "fidelity": "coarse",
+    "element_types": [
+      11
+    ],
+    "n_nodes": 153206,
+    "n_tets": 88445,
+    "sicn_min": 0.20887699383981884,
+    "sicn_mean": 0.792662196572796,
+    "n_inverted": 0,
+    "mesh_volume_mm3": 52443.558246575594,
+    "shortest_edge_mm": 2.9507481352205405,
+    "shortest_edge_at_mm": [
+      13.4,
+      4.0,
+      142.3
+    ],
+    "size_max_mm": 1.4753740676102702,
+    "size_budget_mm": 1.397,
+    "est_nodes": 127275,
+    "volume_err": 0.0008
+  },
+  "solver_status": "finished",
+  "metrics": {
+    "mass_g": 141.4888096134642,
+    "max_disp_mm": 0.001979566353797511,
+    "stiffness_n_per_mm": 650704.5279618268,
+    "peak_stress_mpa": 4.271033202421922,
+    "design_stress_mpa": 3.2253076312089983,
+    "stress_p99_mpa": 2.6133843317802836,
+    "excluded_node_fraction": 0.19296894377504803,
+    "safety_factor": 85.57323255907285,
+    "equilibrium_residual": 3.7423747006503556e-11,
+    "singular_radius_mm": 4.875
+  },
+  "warnings": [
+    "chosen holes [12] are much longer than their diameter"
+  ],
+  "confirm_margin": 0.1,
+  "view_path": "/home/elmho/Rutgers/hpc/mech_llm/runs/experiment_v2/o2a/test1.rules.r1/round_2/bdca5cb8/try1/setup/view.png",
+  "seconds": {
+    "design": 154.26,
+    "setup": 60.22,
+    "simulate": 32.2,
+    "total": 246.68
+  },
+  "cost": {
+    "cloud_tokens": 14893,
+    "local_tokens": 22156,
+    "cpu_core_s": 80.963,
+    "gpu_s": 183.916,
+    "usd": 0.0023665
+  }
+}

@@ -62,9 +62,9 @@ def try_dirs(d):
 
 
 def geometry_fault(reason, stage, error):
-    """Could a different design cure this setup or solve failure? Yes for a missing face, a failed face list and a
-    failed mesh; no for a confused setup agent, a model error or a timeout."""
-    if reason in ("interface_missing", "faces"):
+    """Could a different design cure this setup or solve failure? Yes for a missing face, a long or cut support
+    hole, a failed face list and a failed mesh; no for a confused setup agent, a model error or a timeout."""
+    if reason in ("interface_missing", "long_bore", "cut_hole", "faces"):
         return True
     return reason == "simulation" and stage == "mesh" and "timeout" not in str(error)
 
@@ -336,8 +336,8 @@ def setup_stage(job: JobSpec, settings: RunSettings, workdir, try_dir, *, choice
     setup that chose them. With settings.model_checks_setup (llm mode) a cloud model checks the faces and picks and judges
     the mesh; otherwise the mesh is settings.fidelity's level and code judges it.
 
-    A failure carries a result record. Its reason is faces, interface_missing, invalid_choice, llm_error, face_review,
-    redesign, or simulation (stage mesh or inp)."""
+    A failure carries a result record. Its reason is faces, interface_missing, long_bore, cut_hole,
+    invalid_choice, llm_error, face_review, redesign, or simulation (stage mesh or inp)."""
     launch = Launch(job, "setup", settings, workdir, hint, launch_no, run_id)
     design_rec = None
     try:
