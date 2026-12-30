@@ -133,8 +133,9 @@ def _limits(threads):
 
 def _run_here(cmd, limits, timeout_s):
     """A plain subprocess: (returncode, stdout, stderr). Raises subprocess.TimeoutExpired after killing it."""
-    p = subprocess.run(cmd, env={**os.environ, **limits}, capture_output=True, text=True, errors="replace",
-                       timeout=timeout_s)
+    env = {**os.environ, **limits}
+    env.pop("ANTHROPIC_API_KEY", None)       # the CAD scripts are written by a model: they do not get the key
+    p = subprocess.run(cmd, env=env, capture_output=True, text=True, errors="replace", timeout=timeout_s)
     return p.returncode, p.stdout, p.stderr
 
 
