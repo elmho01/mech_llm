@@ -1,236 +1,114 @@
-# mech_llm
+# MechLLM
 
-Start with [OVERVIEW.md](OVERVIEW.md): the flow, which file does what, and where the costs are.
+A multi-agent workflow that turns a plain-language request into designed, simulated and ranked mechanical parts. A cloud model plans the designs, a local model writes the CadQuery scripts, the parts are meshed and solved with torch-fem, and AuCaM schedules all work under a budget.
 
-Describe a mechanical part in plain language. A cloud model turns the request into criteria and a few design ideas, a local model writes a CadQuery script for each, and the code builds and checks the geometry, picks the support and load faces, meshes the part and runs a linear static analysis. AuCaM schedules the work as one campaign per round of `design`, `setup` and `solve` stages, runs every model call of a round as a workflow of its own, and keeps the budget; a controller decides what follows each stage.
+Units are mm, N and MPa.
 
-```
-request ─► planner ─► criteria + N designs
-                          │
-          per design:  design ─► setup ─► solve
-                          │        │        │
-                       Builder   setup    mesh (Gmsh), input deck,
-                       + CAD     agent    solve (torch-fem, on the CPU),
-                       gate      picks    metrics
-                                 faces
-                          │
-                    controller: rerun, refine, new variant, keep, cancel
-                          │
-          round over:  evolution agent ─► feedback (and changes you approve) ─► planner ─► next round
-```
+## Setup (once)
 
-**Units:** mm, N, MPa. Density is in t/mm³, so mass is in tonnes.
-
-## Setup
-
-Run every command from the repository root. Output paths such as `runs/` are relative to it.
+Linux, Python 3.12, a running [Ollama](https://ollama.com), an Anthropic API key and a GPU for the local model (developed on an RTX 3090). Run every command from the repository root.
 
 ```bash
+# main environment
 python3 -m venv cad-env
 source cad-env/bin/activate
-pip install cadquery gmsh numpy pandas anthropic httpx matplotlib pydantic
+pip install cadquery gmsh numpy pandas matplotlib pydantic anthropic httpx radical.asyncflow==0.8.0
+
+# AuCaM, the campaign manager, used from source
+git clone -b devel https://github.com/radical-project/campaign_manager ../campaign_manager
+echo "$(realpath ../campaign_manager/src)" > "$(python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/aucam_src.pth"
+
+# solver environment
+python3 -m venv ~/tfem-env
+~/tfem-env/bin/pip install torch torch-fem numpy
+
+# local model
+ollama pull qwen3.8:27b
+ollama create cad_llm -f Modelfile
 ```
-
-You also need the `aucam` package (AuCaM and `radical.asyncflow`) in the same environment.
-
-- **Local model.** The design and setup stages use [Ollama](https://ollama.com) on `localhost:11434`:
-
-  ```bash
-  ollama pull qwen3.8:27b
-  ollama create cad_llm -f Modelfile        # sets a 16384-token context
-  ```
-
-- **Cloud models.** The planner and the controller call Anthropic: set `ANTHROPIC_API_KEY`. Which role uses which model is in `settings/llm_config.json`.
-- **Solver (required).** Solves run with torch-fem, in its own environment:
-
-  ```bash
-  python3 -m venv ~/tfem-env
-  ~/tfem-env/bin/pip install torch torch-fem numpy
-  ```
-
-  Every solve runs on the CPU with `solver_threads` threads (4; multigrid-preconditioned conjugate gradient), as a subprocess (`stages/solve.py`). `MECH_LLM_SOLVER_PYTHON` points to the solver environment's python if it is somewhere else.
-
-On a minimal Linux install, `import gmsh` can fail on a missing system library such as `libXft.so.2` (package `libxft2`).
-
-## Change the prompts or the rules
-
-| To change | Edit |
-|---|---|
-| What a model is told | `prompts/`, one file per model (`prompts/README.md`) |
-| Numbers, caps, thresholds, modes, models | `settings/` (`settings/README.md`) |
-| What the rules do after a failure | `rules_mode.py` |
 
 ## Run a campaign
 
 ```bash
-python run_campaign.py "A 6061 aluminum bracket that bolts to a wall with four M6 bolts and carries 20 kg at its tip"
-python run_campaign.py --prompt                    # type or paste the request when asked
+source cad-env/bin/activate
+export ANTHROPIC_API_KEY=your-key
+
+python run_campaign.py --mode mixed "An aluminum 6061 wall bracket. It bolts to a wall with two M6 holes and carries a 200 N downward load 80 mm out from the wall. It must fit within 100 x 60 x 60 mm, weigh under 150 g, deflect under 0.5 mm and have a safety factor of at least 2."
 ```
 
-The planner shows the criteria it settled on (a `*` marks values it assumed). Press Enter to launch, `q` to abort, or type a change and it plans again. Then the campaign runs, and the results, the cost and a flowchart are printed and saved.
+1. The planner shows the requirements it read from the request. A `*` marks an assumed value. Press Enter to launch, type a change to plan again, or `q` to quit.
+2. The designs are built and simulated.
+3. Between rounds, the proposed feedback is shown. Type your own feedback, or press Enter to accept it.
+4. Results, cost and a flowchart are printed and saved.
 
-The live view does the same from the browser (see "Watching and running from the browser").
-
-| Option | Meaning |
-|---|---|
-| `--mode NAME` | Who controls the campaign: `static`, `rules`, `mixed` or `llm` (default `llm`), one file each in `controller/` |
-| `-n N` | Designs to start with (default 4) |
-| `--yes` | Launch without asking for approval |
-| `--active` | Any mode: the model asks the few questions that matter most, all answered in one reply. The replies set the criteria and are added to the request the planner reads |
-| `--answers PATH` | With `--active`: reuse the answers saved in this file, or ask and save them there |
-| `--goal N` | Stop early when N designs meet every limit (counted across rounds) |
-| `--rounds N` | The most rounds to run (default 3, `max_rounds` in the mode's file); 1 turns rounds off. `static` always runs one |
-| `--cad-review N` | Rebuilds the CAD picture review may ask for, 0 to 3 (0: no review; default 3). No effect in `static`; in `llm` the model may change it per design |
-| `--max-designs N` | `rules`: add designs from round 2 on, up to N in the round (default: none are added). The other modes ignore it |
-| `--round-check N` | `mixed` and `llm`: ask the model whether to end the round after every N failed designs (default 0: never) |
-| `--spending JSON` | Cap for all rounds together, for example `'{"usd": 0.05, "cpu_hours": 1, "gpu_hours": 1}'` (the default in `llm` and `mixed`, and in `rules` when it runs rounds) |
-| `--workdir DIR` | Where the run is written (default `runs/campaigns/<timestamp>`) |
-| `--intake-only` | Only read the request into criteria, save them to `intake.json`, and stop |
-| `--plan-only` | Plan the designs, save `plan.json`, and stop |
-| `--from-plan PATH` | Start from the criteria and designs of a saved `plan.json`, with no planner call |
-
-### Ending a campaign or round
-
-Type `stop` (or `q`) and press Enter while a campaign runs, in any mode, or at the plan and design prompts between rounds, to end the run. A campaign or round also ends on the goal, a used-up budget or the model's decision. In each case nothing new starts, and what is still running is stopped at once and not kept, simulations included: its processes are killed and its local model calls are cut off. A cloud call already sent is left to answer. Ctrl+C stops everything at once.
-
-The live view's last tile of each design says who ended it (LLM, rules, code, you or AuCaM) and why; the run folder has the same in `<design>/ended.json`.
-
-### Rounds
-
-In `rules`, `mixed` and `llm` mode a request runs in up to three rounds. A round ends when the model decides the current inputs cannot give a feasible design (`mixed` and `llm`), when its share of the budget is used (`rules`), or when nothing is left to do. Then:
-
-1. The evolution agent reads every design's outcome and writes a plan: feedback for the planner, and maybe an earlier script to start from.
-2. You read the plan, then type your feedback. The agent redoes the plan with it and shows it again. Press Enter to accept the plan, `d` to drop its written feedback, or `q` to stop.
-3. The planner writes the next designs and you approve them.
-
-`--yes` skips steps 2 and 3. The criteria stay the same in every round.
+Type `stop` and press Enter to end a run early.
 
 ### Modes
 
-| Mode | Who decides what follows a stage |
+| `--mode` | Who decides what happens after each step |
 |---|---|
-| `static` | Nobody: fixed settings, no rerun, no cancel. Only a result near a limit is solved again, on a finer mesh |
-| `rules` | Code: reruns with a hint inside a cap, and stops on a repeated failure. The cloud model still writes the designs' briefs, reviews the CAD pictures and works between rounds |
-| `llm` | The cloud model with full control: every decision, the first-launch settings, which launch starts when; no rerun, refine or fix caps |
-| `mixed` | The cloud model, at every failure and every solve, inside the caps; code starts the launches; the rules answer when the model cannot |
+| `static` | Fixed sequence, no reruns (one round) |
+| `rules` | Code: reruns failures within set limits |
+| `mixed` | Rules for routine failures, the cloud model for the rest (the "LLM-steered" mode) |
+| `llm` (default) | The cloud model decides everything |
 
-`static` and `rules` are the baselines. Neither has a cloud controller; `static` also has no CAD picture review, so it differs from `rules` by more than who decides. In every mode a design that leaves the envelope or has material inside a keep-out box fails (`out_of_bounds`) and is not simulated. `llm` and `mixed` need a spending budget, because they end when enough designs meet every limit or compute runs out.
+### Common options
 
-Each mode is one file in `controller/`, with its settings at the top: who decides after a failure and after a solve, which caps apply, who starts the launches. `mixed` is the model inside the caps, with code starting the launches; `llm` is the model with full control (it also starts every launch, and the caps are lifted). A new mode is a new class, added to `MODES` in `run_campaign.py`.
+| Option | Effect | Default |
+|---|---|---|
+| `--prompt` | Type or paste the request when asked | |
+| `-n N` | Designs to start with | 4 |
+| `--goal N` | Stop once N designs meet every limit | 3 |
+| `--rounds N` | Most rounds to run | 3 (`static`: 1) |
+| `--active` | Answer clarifying questions before planning | off |
+| `--yes` | No approval prompts | off |
+| `--spending JSON` | Budget for the whole run | `'{"usd": 0.05, "cpu_hours": 1, "gpu_hours": 1}'` (`static`: none) |
 
-### What a run writes
+`python run_campaign.py --help` lists the rest.
 
-`runs/campaigns/<timestamp>/` holds `session.json` (each round's end reason, designs, your tips, the agent's feedback and the changes) and one folder `round_N/` per round, each with the files below. A single campaign (`static`, or `--rounds 1`) writes them straight into `<timestamp>/`.
+## Look at the results
+
+A run is written to `runs/campaigns/<timestamp>/`.
 
 | File | Content |
 |---|---|
-| `plan.json` | The request, the criteria and the job specs |
-| `events.txt`, `decisions.txt` | The campaign in plain language |
-| `decisions.jsonl` | Every decision with the snapshot it was made from |
-| `controller/NNN_*.json` | The full snapshot and reply of each cloud-model decision |
-| `<design_id>/stages/NN_*.json` | One record per launch |
-| `<design_id>/result.json` | The design's final result |
-| `flowchart.svg` | The run as a picture |
+| `session.json` | Each round's designs and feedback |
+| `round_N/plan.json` | Request, requirements and planned designs |
+| `round_N/events.txt` | The round in plain language |
+| `round_N/<design_id>/result.json` | A design's final result |
+| `ledger.csv` | Time and cost of each step |
+| `trace.jsonl` | Every model call, question and step |
 
-At the top of `<timestamp>/`: `ledger.csv` (AuCaM's ledger, one row per stage), `budget.json` (AuCaM's limits, totals and what it holds for running work), and `console.txt` (what the terminal showed).
-
-### Budget and ledger
-
-Every round is its own AuCaM campaign, built from the settings as they are when the round starts, so a change you approve between rounds holds from the next round. `--spending` is the whole session's cap; `session.py` gives each round what is left of it (`round_share`), and the ledger (`books.py`, `ledger.csv`) is what counts. The planner and the evolution agent between rounds are plain model calls: their cost is booked in the ledger and comes off the next round's budget. Inside a round every model call runs as its own `local_call` or `cloud_call` workflow (`calls.py`), and reports its tokens and dollars (`meter.py`). `books.py` files what AuCaM charged into one row per stage of a design (and one each for planning, the controller and the evolution agent of a round).
-
-AuCaM charges a launch the CPUs and GPUs it claims times its run time (`CLAIMS` at the top of `campaign/aucam_run.py`): design and setup claim 1 CPU and 1 GPU each, so at most `GPU_SLOTS` (2) local model calls run at once; a solve claims its threads (4) and no GPU; a model call that a stage asks for is held by the stage, and a local call nobody asked for (the controller's, the scheduler's) claims 1 GPU. Each launch also has its own limit (`LIMITS`). A call AuCaM will not start because the budget has no room for it ends the launch that asked for it as cancelled.
-
-Local tokens are tracked, never limited. They are in the `local_in_tokens` and `local_out_tokens` columns of `ledger.csv`; the watts and $/kWh for their electricity cost are in `settings/llm_config.json`, `local_power`.
-
-### Watching in the browser
+A single-round run has no `round_N` folders.
 
 ```bash
-python -m ui.live_view                    # http://localhost:8765
-python -m ui.run_flowchart [RUN_FOLDER]   # redraw the flowchart of a finished run
-python -m stages.pictures RUN_FOLDER         # pictures of parts, supports and loads
+python -m ui.live_view                     # watch a run at http://localhost:8765
+python -m ui.run_flowchart RUN_FOLDER      # redraw a run's flowchart
+python -m stages.pictures RUN_FOLDER       # pictures of parts, supports and loads
 ```
 
-The page only shows the run; you start, answer and stop it in the terminal. The box at the top has the status, the budget bars and the terminal's output. Below it are the board (one row per design, one tile per step) and the pictures. It follows the newest run, or the folder you give it. With `--host 0.0.0.0` other machines on your network can watch too.
+## Settings
 
-## The full record of a run
-
-`<run folder>/trace.jsonl` has one JSON object per line, in order: the settings the run began with, the request, every model call (full messages and raw reply, or the error; pictures as a hash), every question and answer, every stage launch with its hint and settings, the CAD, setup and mesh checks, and the choices code makes on its own (goal checks, which result a design keeps, round end). `events.txt` and `decisions.txt` stay the readable logs; `decisions.txt` also gets the check results of each finished stage. The file holds your request and every prompt, so treat it like the run folder itself.
-
-## Files
-
-Run `run_campaign.py` from the top folder. The browser page and the viewers run from there too, as `python -m ui.live_view`.
-
-```
-run_campaign.py            the command: request in, campaign out
-OVERVIEW.md                the map: the flow, what to read first, where to change things
-campaign/                  a session and its AuCaM campaigns (one per round), the budget and ledger
-  session.py, keyboard.py, aucam_run.py, books.py, calls.py, CODE_STRUCTURE.md
-controller/                what follows each stage, and what starts next
-  base.py, static_mode.py, rules_mode.py, mixed_mode.py, llm_mode.py, controller_llm.py,
-  controller_calls.py, controller_prompts.py, campaign_log.py
-agents/                    the model-driven agents
-  planner.py, builder.py, cad_review.py, setup.py, setup_llm.py, evolution.py
-stages/                    design, setup and solve
-  launch.py, design.py, prepare.py, solve.py, pictures.py
-ui/                        the browser page and the flowchart
-  live_view.py, page.html, board.py, run_flowchart.py
-core/                      shared by all of the above
-  llm.py, processes.py, loading.py, schemas.py, scoring.py, meter.py, runlog.py
-harnesses/                 the subprocess scripts (CAD, faces, mesh, input deck, solver, pictures)
-prompts/                   what each model is told, one file per model
-settings/                  every number, threshold, mode rule and model choice
-experiments/               the tests of the project objectives (they need the code before the refactoring)
-Modelfile                  Ollama model definition
-runs/                      output (git-ignored)
-```
-
-## Using the pieces on their own
-
-| Function | Purpose |
+| To change | Edit |
 |---|---|
-| `design.build(script, step)` | Run a CadQuery script and check its shape |
-| `builder.run_design(brief, workdir=..., design_id=...)` | A valid STEP file from a text brief, or a failed record |
-| `setup.run_setup(job, step_path, workdir)` | The model picks the support and load faces |
-| `prepare.prepare_deck(job, step_path, volume, faces, choice, folder, **MESH_LEVELS["coarse"])` | Mesh the part and write the input deck |
-| `solve.solve_deck(setup_dir, workdir, threads=4)` | Solve a prepared deck; also saved as `sim_record.json` |
+| Which model does each job, token prices | `settings/llm_config.json` |
+| Materials | `settings/materials.csv` |
+| What each model is told | `prompts/` |
+| Mode behavior and limits | `controller/` |
 
-A failure comes back as a record with `status` "failed" and a readable `error`, not as an exception.
+See `settings/README.md` and `prompts/README.md` for details.
 
-**Materials** (`settings/materials.csv`; add a row to add one). These are typical handbook values; confirm them for your stock before relying on stress results.
+## Folders
 
-| Key | E (MPa) | ν | Density (t/mm³) | Yield (MPa) |
-|---|---|---|---|---|
-| `steel_generic` | 210000 | 0.30 | 7.85e-9 | 250 |
-| `aluminum_6061` | 68900 | 0.33 | 2.70e-9 | 276 |
-| `stainless_304` (annealed) | 193000 | 0.29 | 8.00e-9 | 207 |
-| `titanium_6al4v` (annealed) | 110000 | 0.31 | 4.43e-9 | 827 |
-| `copper_c11000` (half hard) | 120000 | 0.34 | 8.90e-9 | 260 |
-| `brass_c36000` (half hard) | 100000 | 0.31 | 8.50e-9 | 140 |
-| `wood_oak` (white oak) | 12300 | 0.37 | 0.76e-9 | 51.3 |
-| `wood_maple` (sugar maple) | 12600 | 0.42 | 0.71e-9 | 54.0 |
-| `wood_douglas_fir` (coast) | 13400 | 0.29 | 0.54e-9 | 49.9 |
-| `wood_pine` (eastern white) | 8500 | 0.33 | 0.39e-9 | 33.1 |
+| Folder | Content |
+|---|---|
+| `agents/` | Planner, CAD builder, CAD review, setup, between-round feedback |
+| `campaign/` | Rounds, AuCaM campaigns, budget and ledger |
+| `controller/` | The four modes |
+| `stages/`, `harnesses/` | Design, setup and solve, and the programs they run |
+| `core/`, `ui/` | Shared code, browser view |
+| `experiments/` | The paper's experiments (`run_experiments_v3_1.ipynb`); the test prompts and true values are kept outside the repository |
+| `inventor_rnd1_complete/` | Parts checked in Autodesk Inventor |
+| `report/` | The paper |
 
-Wood values are along the grain, and the analysis treats every material as the same in all directions. Wood is far softer and weaker across the grain, so wood results are optimistic wherever the load crosses it.
-
-## Verification
-
-Cantilever from above (100 × 10 × 10 mm steel, 100 N at the tip), run with Python 3.13, CadQuery 2.8.0, Gmsh 4.15.2 and CalculiX 2.21 (the solver used at the time):
-
-| Fidelity | Elements | Max displacement (mm) | Peak von Mises (MPa) |
-|---|---|---|---|
-| coarse | 433 | 0.1907 | 53.9 |
-| medium | 1820 | 0.1909 | 56.0 |
-| fine | 3619 | 0.1910 | 59.5 |
-| Beam theory | | 0.1905 (0.1920 with shear) | 60.0 (nominal bending at root) |
-
-Displacement is within about 1% of beam theory at all three levels. Peak stress keeps rising with refinement, as expected near a fully fixed edge, so do not treat it as converged.
-
-## Known limitations
-
-- **Generated code is not sandboxed.** `harnesses/cad_harness.py` executes model-written Python with your user permissions. The subprocess and timeout do not restrict file or network access.
-- **Only support singularities are excluded from the safety factor.** Sharp inside corners still raise the design stress with refinement. A real weak spot within `singular_radius_mm` of a support is not counted.
-- **Supports are modelled stiffer than a real bolt.** The setup prompt tells the agent to treat bolted or pinned holes as their whole bore faces, which are fixed or loaded over the full surface. Deflection comes out low.
-- **The singularity radius is a starting value.** The automatic radius (1.5 times the support hole radius) has not been checked against reference parts.
-- **Analysis scope is narrow:** linear static, one material, one total force vector, and the same blocked directions on all support faces.
-- **Mesh convergence is not checked automatically.** `static`, `rules` and `mixed` start on a `coarse` mesh; in `llm` the model picks it. Every mode solves again on a finer mesh when a result is within 20% of a limit; if that finer solve fails, the result is recorded as failed (`unconfirmed`). The safety factor of the same part has moved by up to about 25% between meshes, up and down.
+**Warning:** the model-written CAD scripts run with your user permissions and are not sandboxed.

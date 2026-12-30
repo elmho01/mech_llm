@@ -3,9 +3,9 @@
 \label{sec:campaign}
 
 
-\aucam{}, the Autonomous Campaign Manager, is a framework for running scientific campaigns on high-performance computing (HPC) systems within a budget~\cite{aucam}. In \aucam{}, a campaign is a coordinated scientific effort directed at one goal. It brings together many workflows, the logic that decides what to run, and the limits on what may be spent. A workflow is a single unit of work that can be launched and cancelled on its own, such as one simulation, one analysis, or one scoring pass, and many workflows can run in parallel.
+\aucam{} is a framework for running scientific campaigns on HPC systems within a budget~\cite{aucam}. In \aucam{}, a campaign is a coordinated scientific effort directed at one goal. It brings together many workflows, the logic that decides what to run, and the limits on what may be spent. A workflow is a single unit of work that can be launched and cancelled on its own, such as one simulation, one analysis, or one scoring pass, and many workflows can run in parallel.
 
-In this implementation, a session proceeds in rounds, and each round is run as one campaign. A campaign contains five kinds of workflow: design, setup, solve, local model call, and cloud model call. Between campaigns, the results are reviewed, new designs are planned, and the user approves the plan. The next campaign then draws on the budget that remains and works toward the designs that are still needed.
+In this implementation, a run proceeds in rounds, and each round is run as one campaign. A campaign contains five kinds of workflow: design, setup, solve, local model call, and cloud model call. Between campaigns, the results are reviewed, new designs are planned, and the user approves the plan. The next campaign then draws on the budget that remains and works toward the designs that are still needed.
 
 \subsection{Benefits of a Campaign Manager}
 
@@ -13,7 +13,7 @@ A typical script fixes the order and number of runs in advance, handles only the
 
 Asynchronous execution is central to this. A long solve does not hold up the other designs, and processor work, local model calls on the GPU, and cloud model calls can overlap. Each result is acted on as soon as it arrives rather than after a whole batch has finished, and the controller stays responsive while work is still running.
 
-The controller and scheduler are built on those that \aucam{} provides, but the decisions themselves are separate from the machinery that runs the work. Depending on the steering mode, the controller either follows rules written in code or hands the decisions that the rules do not cover to a large language model (LLM). The model chooses from a fixed set of actions, such as keeping a result, rerunning a stage, solving on a finer mesh, starting a new design, cancelling a design, or ending the round. \aucam{} serves as the execution layer beneath the controller: it launches the requested work, reports the results back, and enforces the budget and resource limits, whether a rule or a model made the request.
+The controller and scheduler are built on those that \aucam{} provides, but the decisions themselves are separate from the machinery that runs the work. Depending on the steering mode, the controller either follows rules written in code or hands the decisions that the rules do not cover to an LLM. The model chooses from a fixed set of actions, such as keeping a result, rerunning a stage, solving on a finer mesh, starting a new design, cancelling a design, or ending the round. \aucam{} serves as the execution layer beneath the controller: it launches the requested work, reports the results back, and enforces the budget and resource limits, whether a rule or a model made the request.
 
 A campaign can limit dollars, CPU hours, and GPU hours. Compute is charged as the resources a workflow claimed multiplied by its run time, while model calls report their own cost. \aucam{} cancels a workflow that exceeds its limit and ends a campaign that overspends its budget. The planning and review calls made between rounds are tracked separately, outside the campaign.
 

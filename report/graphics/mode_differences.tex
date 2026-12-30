@@ -43,41 +43,37 @@
 
 \cell{rowlabel}{0}{3.2}{-4.30}{After a failed stage}
 \cell{byfixed}{3.2}{3.45}{-4.30}{Design stops}
-\cell{bycode}{6.65}{3.45}{-4.30}{Rerun with a hint, or stop}
-\cell{byboth}{10.1}{3.45}{-4.30}{Code handles routine failures, the LLM the rest}
+\cell{bycode}{6.65}{3.45}{-4.30}{Code reruns fixable failures\\with a hint, else stops}
+\cell{byboth}{10.1}{3.45}{-4.30}{Code reruns first CAD or face-\\choice errors, LLM the rest}
 
 \cell{rowlabel}{0}{3.2}{-5.05}{Reruns per design}
 \cell{byfixed}{3.2}{3.45}{-5.05}{None}
 \cell{bycode}{6.65}{6.9}{-5.05}{At most two}
 
-\cell{rowlabel}{0}{3.2}{-5.80}{Result within 20\% of a limit}
-\cell{bycode}{3.2}{6.9}{-5.80}{Code solves again on a finer mesh}
-\cell{byboth}{10.1}{3.45}{-5.80}{Code solves finer, then asks the LLM}
+\cell{rowlabel}{0}{3.2}{-5.80}{Visual check of the CAD model}
+\cell{byfixed}{3.2}{3.45}{-5.80}{Off}
+\cell{byfixed}{6.65}{6.9}{-5.80}{On: an LLM views the part and can ask for a rebuild}
 
-\cell{rowlabel}{0}{3.2}{-6.55}{Visual check of the CAD model}
-\cell{byfixed}{3.2}{3.45}{-6.55}{Off}
-\cell{byfixed}{6.65}{6.9}{-6.55}{On: an LLM views the part and can ask for a rebuild}
+\cell{rowlabel}{0}{3.2}{-6.55}{Dropping a design}
+\cell{bycode}{3.2}{6.9}{-6.55}{Only when it fails}
+\cell{byllm}{10.1}{3.45}{-6.55}{The LLM can also cancel it, even while it runs}
 
-\cell{rowlabel}{0}{3.2}{-7.30}{Dropping a design}
-\cell{bycode}{3.2}{6.9}{-7.30}{Only when it fails}
-\cell{byllm}{10.1}{3.45}{-7.30}{The LLM can also cancel it, even while it runs}
-
-\cell{rowlabel}{0}{3.2}{-8.05}{Ending a round before its work is done}
-\cell{byfixed}{3.2}{3.45}{-8.05}{No extra rule}
-\cell{bycode}{6.65}{3.45}{-8.05}{When its budget share is used up}
-\cell{byllm}{10.1}{3.45}{-8.05}{When the LLM judges that further work will not help}
+\cell{rowlabel}{0}{3.2}{-7.30}{Ending a round before its work is done}
+\cell{byfixed}{3.2}{3.45}{-7.30}{No extra rule}
+\cell{bycode}{6.65}{3.45}{-7.30}{When its budget share is used up}
+\cell{byllm}{10.1}{3.45}{-7.30}{When the LLM judges that further work will not help}
 
 % legend
-\draw[byfixed] (3.2,-9.10) rectangle (3.7,-9.40);
-\node[anchor=west] at (3.75,-9.25) {preset};
-\draw[bycode] (5.7,-9.10) rectangle (6.2,-9.40);
-\node[anchor=west] at (6.25,-9.25) {code decides};
-\draw[byboth] (8.6,-9.10) rectangle (9.1,-9.40);
-\node[anchor=west] at (9.15,-9.25) {code and LLM};
-\draw[byllm] (11.3,-9.10) rectangle (11.8,-9.40);
-\node[anchor=west] at (11.85,-9.25) {LLM decides};
+\draw[byfixed] (3.2,-8.35) rectangle (3.7,-8.65);
+\node[anchor=west] at (3.75,-8.50) {preset};
+\draw[bycode] (5.7,-8.35) rectangle (6.2,-8.65);
+\node[anchor=west] at (6.25,-8.50) {code decides};
+\draw[byboth] (8.6,-8.35) rectangle (9.1,-8.65);
+\node[anchor=west] at (9.15,-8.50) {code and LLM};
+\draw[byllm] (11.3,-8.35) rectangle (11.8,-8.65);
+\node[anchor=west] at (11.85,-8.50) {LLM decides};
 \end{tikzpicture}%
 }
-\caption{Differences between the three steering modes. Shading shows who makes each decision, and a cell that spans several columns applies to all of them. In every mode an LLM writes the initial plan. In normal use, a run ends once enough designs meet the requirements or the budget is spent; in the experiments, runs do not stop early, for evaluation purposes.}
+\caption{Differences between the three steering modes. Shading shows who makes each decision, and a cell that spans several columns applies to all of them.}
 \label{fig:modes}
 \end{figure*}

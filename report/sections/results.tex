@@ -33,9 +33,9 @@
 \label{sec:res:o1}
 \begin{table*}[t]
   \centering
-  \caption{Requirements per run, out of seven, that are right or wrong before any questions, split by whether they were stated by the user or assumed, and the total right before and after the questions. Each part counts equally, and the spread shown is the standard error across parts.}
+  \caption{Requirements per run, out of seven, that are right or wrong before any questions, split by whether they were stated by the user or assumed, and the total right before and after the questions. Each part counts equally, and the spread shown is the standard error across parts. Values are rounded, so rows may not add up exactly.}
   \label{tab:o1a}
-  \IfFileExists{../runs/experiment_v3_1/report/o1a_table.tex}{\input{../runs/experiment_v3_1/report/o1a_table.tex}}{\todo{Table for Experiment 1a.}}
+  \input{graphics/o1a_table}
 \end{table*}
 \begin{figure}[t]
   \centering
@@ -46,48 +46,50 @@
 \begin{figure}[t]
   \centering
   \includegraphics[width=\columnwidth]{graphics/o1b_v3.png}
-  \caption{Valid designs per run (left) and best score (right) for full descriptions, and for partial and vague descriptions without (inactive) and with (active) clarifying questions. Bars are means over the parts, error bars show the standard error across parts, and validity is judged by the automatic checks and a manual check of the mounting and load positions.}
+  \caption{Valid designs per run (left) and best score (right) for full descriptions, and for partial and vague descriptions without (inactive) and with (active) clarifying questions. Bars are means over the parts, error bars show the standard error across parts, and validity is judged by the automatic checks.}
   \label{fig:o1b}
 \end{figure}
 
 Clarifying questions substantially improved how accurately the requirements were recovered (Table~\ref{tab:o1a}). Before any questions, the number of correct requirements fell from 7 of 7 for full descriptions to 4.8 for partial and 3.0 for vague ones. Asking clarifying questions raised these to 6.7 and 5.0 correct requirements, a gain of about two at each level. On average the intake agent asked only about two questions per request, although up to four were allowed. However, the vague requirements typically had more than four missing values, so four questions could not have covered all of them.
 
-The mean absolute error was 60\% for partial and 122\% for vague descriptions, so the assumptions were on average about twice as far off when less detail was given. Part of this gap comes from the largest errors, which stayed below 350\% for partial descriptions but reached about 4,500\% for vague ones.
+The mean absolute error was 60\% for partial and 122\% for vague descriptions, while the median was 43\% and 35\%. The higher mean for vague descriptions reflects a much higher deviation in the errors, with a standard deviation of 406\% compared with 70\% for partial ones. The largest errors stayed below 350\% for partial descriptions but reached about 4,500\% for vague ones.
 
-Clarifying questions showed a positive but not statistically significant effect on the finished designs (Fig.~\ref{fig:o1b}). With each part weighted equally and a run without a valid design scored as zero, questions raised the mean best score from 0.34 to 0.47 for partial descriptions and from 0.18 to 0.22 for vague ones, compared with 0.37 for full descriptions. The mean number of valid designs per run rose from 1.7 to 2.3 at the partial level and from 1.1 to 1.9 at the vague level, compared with 2.6 for full descriptions, and the share of runs with a valid design rose from 50\% to 80\% and from 20\% to 40\%. The differences in best score varied widely between parts, in both directions.
+Clarifying questions showed a positive but not statistically significant effect on the finished designs (Fig.~\ref{fig:o1b}). With each part weighted equally and a run without a valid design scored as zero, questions raised the mean best score from 0.40 to 0.48 for partial descriptions and from 0.21 to 0.33 for vague ones, compared with 0.46 for full descriptions. The mean number of valid designs per run rose from 2.5 to 2.7 at the partial level and from 1.1 to 2.5 at the vague level, compared with 3.2 for full descriptions, and the share of runs with a valid design rose from 65\% to 75\% and from 25\% to 50\%, compared with 75\% for full descriptions. The differences in best score varied widely between parts, in both directions.
 
 \subsection{Experiment 2: Closed-Loop Correction, Steering, and Feedback}
 \label{sec:res:o2}
 \begin{figure*}[t]
   \centering
-  \includegraphics[width=0.82\textwidth]{graphics/o2a_outcomes.png}
-  \caption{Outcome of the three steering modes. (a) Average number of designs started per run, split by how far they got, with the total above each bar. (b) Share of parts with at least one valid design and with at least one correct design. Valid designs passed the automatic checks, and correct designs also passed the review against the original description (Table~\ref{tab:correct}).}
+  \input{graphics/o2a_outcomes_fig}
+  \caption{Outcome of the three steering modes. (a) Share of the designs started in each mode, split by how far they got, with the average number of designs per run above each bar. (b) Share of parts with at least one valid design and with at least one correct design. Valid designs passed the automatic checks, and correct designs also passed the review against the original description (Table~\ref{tab:correct}).}
   \label{fig:o2a}
 \end{figure*}
 \begin{table}[t]
   \centering
   \caption{Results of the three steering modes. A run without a valid design counts as a score of zero.}
   \label{tab:o2a}
-  \setlength{\tabcolsep}{3pt}
-  \begin{tabular}{lccccc}
+  \footnotesize
+  \setlength{\tabcolsep}{2pt}
+  \begin{tabular}{lcccccc}
     \toprule
-    \textbf{Mode} & \textbf{Runs with a} & \textbf{Best} & \textbf{Valid} & \textbf{USD} & \textbf{USD per} \\
-     & \textbf{valid design} & \textbf{score} & \textbf{per run} & \textbf{per run} & \textbf{valid design} \\
+    \textbf{Mode} & \textbf{Runs with} & \textbf{Best} & \textbf{Designs} & \textbf{Valid} & \textbf{USD} & \textbf{USD per} \\
+     & \textbf{a valid} & \textbf{score} & \textbf{tried} & \textbf{designs} & \textbf{per} & \textbf{valid} \\
+     & \textbf{design} & & \textbf{per run} & \textbf{per run} & \textbf{run} & \textbf{design} \\
     \midrule
-    Static & 60\% & 0.34 & 1.9 & 0.016 & 0.009 \\
-    Rules  & 90\% & 0.57 & 10.7 & 0.130 & 0.012 \\
-    LLM-steered & 90\% & 0.57 & 9.4 & 0.129 & 0.014 \\
+    Static & 90\% & 0.57 & 25.4 & 11.7 & 0.140 & 0.012 \\
+    Rules  & 90\% & 0.57 & 19.8 & 10.7 & 0.130 & 0.012 \\
+    LLM-steered & 90\% & 0.57 & 18.1 & 9.4 & 0.129 & 0.014 \\
     \bottomrule
   \end{tabular}
 \end{table}
 
-The rules and LLM-steered modes clearly outperformed the static mode, but were nearly equal to each other (Fig.~\ref{fig:o2a} and Table~\ref{tab:o2a}). At least one valid design was found in 60\% of static runs, compared with 90\% in both the rules and LLM-steered modes. With a run without a valid design scored as zero, the mean best score was 0.34 for static and 0.57 for each of the other two. The gain was not only in reliability. On the parts for which all three modes found a valid design, the mean best score was 0.57 for static, 0.71 for rules and 0.68 with LLM steering. Responding to the results of a campaign therefore improved both the chance of success and the best design, while letting a model direct the response did not improve either further.
+All three modes reached similar final results, but the static mode required many more designs to achieve them (Fig.~\ref{fig:o2a} and Table~\ref{tab:o2a}). Each mode found at least one valid design in 90\% of its runs, and with a run without a valid design scored as zero, the mean best score was 0.57 for each. On the parts for which all three modes found a valid design, the mean best score was 0.64 for static, 0.65 for rules and 0.67 with LLM steering. However, the static mode tried 25.4 designs per run on average, compared with 19.8 in the rules mode and 18.1 with LLM steering. Responding to the results of a campaign therefore did not improve the chance of success or the best design under this budget, but reached them with fewer attempts.
 
-Much of this improvement came from correcting failures. In the rules mode, 64\% of the designs that failed at some stage were later solved after being sent back with a hint, and the share was similar with LLM steering, at 63\%. Without these corrections, the rules mode would have solved 66\% of its designs instead of 84\%.
+Much of this efficiency came from correcting failures. In the rules mode, 64\% of the designs that failed at some stage were later solved after being sent back with a hint, and the share was similar with LLM steering, at 63\%. Without these corrections, the rules mode would have solved 66\% of its designs instead of 84\%. The static mode, which cannot correct a failure, solved 67\% of the designs that it tried.
 
-The static mode was the cheapest, at \$0.016 and just under four minutes per run. The other two modes cost about eight times as much, at \$0.130 for rules and \$0.129 with LLM steering, because they kept working until little of the budget was left. At this nearly equal cost, runs took 31 minutes on average in the rules mode and 25 minutes with LLM steering, which also used about 18\% less CPU and GPU time. The rules mode produced slightly more valid designs, at 10.7 per run compared with 9.4 with LLM steering and 1.9 for static, which amounts to 2.9 and 2.7 minutes per valid design for the first two. It also solved the largest share of its designs, at 84\%, compared with 78\% with LLM steering and 73\% for static. Cloud model calls were the largest part of the cost in every mode, at 63\% to 69\%.
+Cost per run was close across the three modes, while time differed more. A run cost \$0.140 in the static mode, \$0.130 with rules and \$0.129 with LLM steering, and took 29, 31 and 25 minutes on average. LLM steering used about 18\% less CPU and GPU time than the rules mode. The static mode produced 11.7 valid designs per run, compared with 10.7 for rules and 9.4 with LLM steering, and the share of tried designs that were valid was 46\%, 54\% and 52\%. Cloud model calls were the largest part of the cost in every mode, at 63\% to 69\%.
 
-The rules and LLM-steered modes offered a similar balance of reliability, quality and cost. Measured per valid design, the static mode was cheapest at \$0.009, followed closely by rules at \$0.012 and LLM steering at \$0.014. Extra designs for one part do not help a part that has none, however. Measured as total spending for each run that reached at least one valid design, the static mode cost \$0.027, compared with \$0.144 for rules and \$0.143 with LLM steering. Since the aim is a usable design for each part, the higher success rates of the two costlier modes can justify their cost. Between these two, the differences in best score and in valid designs were small compared with the variation between parts, so neither can be called better from these runs.
+Measured per valid design, the static and rules modes each cost \$0.012, and LLM steering cost \$0.014. Between the rules and LLM-steered modes, the differences in best score and in valid designs were small compared with the variation between parts, so neither can be called better from these runs. On a limited budget, LLM steering reached a similar best result to rules in less time and with less compute.
 
 \begin{table}[t]
   \centering
@@ -98,27 +100,30 @@ The rules and LLM-steered modes offered a similar balance of reliability, qualit
     \toprule
      & \textbf{Static} & \textbf{Rules} & \textbf{LLM-steered} \\
     \midrule
-    Correct designs per run & 1.1 & 5.7 & 4.9 \\
-    Reviewed designs that are correct & 57\% & 54\% & 52\% \\
-    Wrong load or held surface & 22\% & 28\% & 29\% \\
-    Wrong geometry & 35\% & 32\% & 32\% \\
-    Parts with a correct design & 40\% & 60\% & 65\% \\
+    Correct designs per run & 5.5 & 5.7 & 4.9 \\
+    Reviewed designs that are correct & 47\% & 54\% & 52\% \\
+    Wrong load or held surface & 41\% & 28\% & 29\% \\
+    Wrong geometry & 26\% & 32\% & 32\% \\
+    Parts with a correct design & 65\% & 60\% & 65\% \\
     \midrule
-    Minutes per run & 3.7 & 30.7 & 25.2 \\
-    GPU-hours per run & 0.05 & 0.45 & 0.37 \\
-    CPU-hours per run & 0.17 & 1.65 & 1.35 \\
+    Designs tried per run & 25.4 & 19.8 & 18.1 \\
+    Designs solved per run & 17.1 & 16.7 & 14.2 \\
+    Tried designs that were solved & 67\% & 84\% & 78\% \\
+    Minutes per run & 29.4 & 30.7 & 25.2 \\
+    GPU-hours per run & 0.42 & 0.45 & 0.37 \\
+    CPU-hours per run & 1.33 & 1.65 & 1.35 \\
     \midrule
-    USD per correct design & 0.015 & 0.023 & 0.026 \\
-    Minutes per correct design & 3.5 & 5.4 & 5.1 \\
-    GPU-minutes per correct design & 3.1 & 4.7 & 4.5 \\
-    CPU-minutes per correct design & 9.6 & 17.3 & 16.5 \\
+    USD per correct design & 0.026 & 0.023 & 0.026 \\
+    Minutes per correct design & 5.4 & 5.4 & 5.1 \\
+    GPU-minutes per correct design & 4.6 & 4.7 & 4.5 \\
+    CPU-minutes per correct design & 14.6 & 17.3 & 16.5 \\
     \bottomrule
   \end{tabular}
 \end{table}
 
-Only about half of the valid designs were also correct (Table~\ref{tab:correct}). In a review assisted by an LLM, each design was compared with its original description on the loaded surface and force direction, the held surfaces, the holes, the access for bolts, and the overall shape. Between 52\% and 57\% of the designs in each mode passed every point, and the share of parts with at least one correct design fell to 40\% for static, 60\% for rules and 65\% with LLM steering. The rules and LLM-steered modes made the same kinds of errors at nearly the same rates, so steering did not change how often a valid design was also correct.
+Only about half of the valid designs were also correct (Table~\ref{tab:correct}). In a review assisted by an LLM, each design was compared with its original description on the loaded surface and force direction, the held surfaces, the holes, the access for bolts, and the overall shape. Between 47\% and 54\% of the valid designs in each mode passed every point, and the share of parts with at least one correct design fell to 65\% for static, 60\% for rules and 65\% with LLM steering. The rules and LLM-steered modes made the same kinds of errors at nearly the same rates, while the static mode more often had a wrong load or held surface, at 41\% of its valid designs. Of all designs tried, 21\% were correct in the static mode, compared with 29\% for rules and 27\% with LLM steering.
 
-LLM steering real value add comes in reducing the runtime and compute required per run because it launched less work. An LLM-steered run launched about 59 design, setup and simulation steps, compared with 71 in the rules mode, a reduction of 18\% that matches the savings in time and compute.  (Table~\ref{tab:correct}).
+The main benefit of LLM steering was a lower runtime and compute per run, because it launched less work. An LLM-steered run launched about 59 design, setup and simulation steps, compared with 71 in the rules mode, a reduction of 18\% that matches the savings in time and compute (Table~\ref{tab:correct}).
 
 \begin{figure}[t]
   \centering
@@ -127,7 +132,7 @@ LLM steering real value add comes in reducing the runtime and compute required p
   \label{fig:o2b}
 \end{figure}
 
-Feedback rounds improved mainly the weaker results (Fig.~\ref{fig:o2b}). The share of parts with a valid design rose from 70\% for a single batch to 80\% for two rounds. The median best score rose from 0.55 to 0.65 and its lower quartile from zero to 0.32. The number of valid designs did not increase, however the distribution of valid designs was pulled farther from the smaller design count with a second round. This suggests that the benefit lies mostly in recovering from a weak first attempt and in finding a better design, not in producing more of them.
+Feedback rounds improved mainly the weaker results (Fig.~\ref{fig:o2b}). The share of parts with a valid design rose from 70\% for a single batch to 80\% for two rounds. The median best score rose from 0.55 to 0.65 and its lower quartile from zero to 0.32. The number of valid designs did not increase, with the median falling from four to three, but its lower quartile rose from zero to 1.75. This suggests that the benefit lies mostly in recovering from a weak first attempt and in finding a better design, not in producing more of them.
 
 \subsection{Experiment 3: External Validation}
 \label{sec:res:o3}

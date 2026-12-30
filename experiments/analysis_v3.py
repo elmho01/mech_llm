@@ -365,7 +365,7 @@ def error_plot(errors):
         ax.set_xlim(low, high)
         if held is not None:                # one tick, so that the labels of a narrow range do not run together
             first, last = round(held[0]), round(held[-1])
-            ax.set_xticks([(held[0] + held[-1]) / 2], [f"{first}" if first == last else f"{first} to\n{last}"])
+            ax.set_xticks([(held[0] + held[-1]) / 2], [f"{first}" if first == last else f"{first}-{last}"])
     axes[0].set_ylim(0, peak + 0.0025 if peak else None)         # shared by every range
     axes[0].set_ylabel("density")
     main = next(ax for ax, segment in zip(axes, segments) if segment[2] is None)
