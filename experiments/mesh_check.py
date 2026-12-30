@@ -1,8 +1,9 @@
 """Solves each successful design of a run on all three mesh levels and prints a table of them, one column per level.
 
-    python experiments/mesh_check.py                       the designs checked in Inventor, in inventor_rnd1_complete/
+    python experiments/mesh_check.py                       the designs checked in Inventor, in inventor_rnd1_complete/original/
     python experiments/mesh_check.py runs/experiment_v3_1/o2a/test3.mixed.r1 [more folders]
     python experiments/mesh_check.py --finer [folders]      only two finer levels, finer and finest
+    python experiments/mesh_check.py --filleted [folders]    the filleted parts, from inventor_rnd1_complete/filleted/
 
 The run folders are not changed. In the table, "meets limits" is against every limit the run held the design to (safety
 factor, deflection, mass), and the PASS or FAIL above it is that of the finest solved mesh. "stress converged" is yes when the
@@ -12,6 +13,7 @@ a fillet.
 """
 import concurrent.futures
 import json
+import math
 import pathlib
 import sys
 import tempfile
@@ -22,10 +24,11 @@ sys.path.insert(0, str(ROOT))
 
 from core import scoring                                                    # noqa: E402
 from core.loading import MATERIALS                                          # noqa: E402
-from stages.prepare import MESH_LEVELS, prepare_deck, save_prepared         # noqa: E402
+from stages.prepare import (MESH_LEVELS, describe_faces, measure,           # noqa: E402
+                            prepare_deck, save_prepared)
 from stages.solve import solve_deck                                         # noqa: E402
 
-TRIALS = ROOT / "inventor_rnd1_complete"   # checked when no folder is given
+TRIALS = ROOT / "inventor_rnd1_complete" / "original"   # checked when no folder is given
 CHANGE = 0.10               # convergence percentage: stress that moves more than this between meshes has not converged
 THREADS = 4                 # CPU threads of each solve
 JOBS = 3                    # sim jobs running at once; solve_deck also holds solves back to fit the RAM
@@ -44,6 +47,24 @@ def final_solve(design, result):
     record = next(r for r in solves if r["metrics"]["max_disp_mm"] == result["metrics"]["max_disp_mm"])
     if (design / "part.step").exists():         # a copied trial brings its own part
         record["inputs"]["step_path"] = str(design.resolve() / "part.step")
+    return record
+
+
+def filleted(record, design):
+    """The same solve on the filleted part. Its faces are numbered anew: take those closest in place and size."""
+    step = TRIALS.parent / "filleted" / f"{design.resolve().name}_filleted.step"
+    if not step.exists():
+        raise FileNotFoundError(f"export {step.name} from Inventor into {step.parent.name}/ first")
+    faces = describe_faces(str(step))["faces"]
+    old = {f["face"]: f for f in record["faces"]}
+    place = lambda f: f["center_mm"] + f["extent_mm"]
+    for key in ("support_faces", "load_faces"):
+        record["inputs"][key] = [min((f for f in faces if f["type"] == old[n]["type"]),
+                                     key=lambda f: math.dist(place(f), place(old[n])))["face"]
+                                 for n in record["inputs"][key]]
+    density = MATERIALS[record["inputs"]["material"]]["density_t_mm3"]
+    record["metrics"]["mass_t"] = measure(str(step))["volume_mm3"] * density       # fillets change the volume
+    record["inputs"]["step_path"], record["faces"] = str(step), faces
     return record
 
 
@@ -107,7 +128,7 @@ def judge(solves, limits):
     return verdict, passes, lines + notes
 
 
-def main(folders):
+def main(folders, use_filleted=False):
     counts = {}
 
     def report(verdict, passes, design, lines):
@@ -125,8 +146,10 @@ def main(folders):
                     continue
                 try:
                     record = final_solve(path.parent, result)
+                    if use_filleted:
+                        record = filleted(record, path.parent)
                 except Exception as e:
-                    report("NOT CHECKED", "?", path.parent, [f"no saved solve found: {e!r}"[:200]])
+                    report("NOT CHECKED", "?", path.parent, [f"no solve to repeat: {e!r}"[:200]])
                     continue
                 designs.append((path.parent, [pool.submit(solve_at, record, level) for level in LEVELS]))
         for design, jobs in designs:
@@ -144,4 +167,7 @@ if __name__ == "__main__":
         args.remove("--finer")
         LEVELS.clear()
         LEVELS.update(FINER)
-    main(args or [TRIALS])
+    use_filleted = "--filleted" in args
+    if use_filleted:
+        args.remove("--filleted")
+    main(args or [TRIALS], use_filleted)

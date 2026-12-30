@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory() as tmp:
         got = check(step)
         print(f"{'ok   ' if got == want else 'WRONG'} {name:25s} want {want:10s} got {got}")
 
-parts = sorted((ROOT / "inventor_rnd1_complete").glob("*/instructions.md"))
+parts = sorted((ROOT / "inventor_rnd1_complete/original").glob("*/instructions.md"))
 parts += sorted((ROOT / "runs/experiment_v3_1/inventor").glob("*/instructions.md"))
 print("\nOld Inventor parts, held faces:")
 for sheet in parts[:10]:
