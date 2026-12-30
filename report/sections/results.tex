@@ -1,0 +1,161 @@
+% !TeX root = ../main.tex
+\section{Results}
+\label{sec:results}
+
+% Example table skeleton (uncomment and adapt):
+%
+% \begin{table}[h]
+%   \centering
+%   \caption{Caption here.}
+%   \label{tab:example}
+%   \setlength{\tabcolsep}{3pt}
+%   \begin{tabular}{lrr}
+%     \toprule
+%     \textbf{Mode} & \textbf{Cost (USD)} & \textbf{Valid designs} \\
+%     \midrule
+%     Rules & --- & --- \\
+%     LLM   & --- & --- \\
+%     Mixed & --- & --- \\
+%     \bottomrule
+%   \end{tabular}
+% \end{table}
+%
+% Example figure skeleton (images go in report/graphics/):
+%
+% \begin{figure}[h]
+%   \centering
+%   \includegraphics[width=\columnwidth]{example.png}
+%   \caption{Caption here.}
+%   \label{fig:example}
+% \end{figure}
+
+\subsection{Experiment 1: Input Understanding}
+\label{sec:res:o1}
+\begin{table*}[t]
+  \centering
+  \caption{Requirements per run, out of seven, that are right or wrong before any questions, split by whether they were stated by the user or assumed, and the total right before and after the questions. Each part counts equally, and the spread shown is the standard error across parts. Values are rounded, so rows may not add up exactly.}
+  \label{tab:o1a}
+  \input{graphics/o1a_table}
+\end{table*}
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{graphics/o1_2_error.png}
+  \caption{Percent error of the assumed numerical values for partial and vague descriptions, shown as smoothed distributions. The dashed curve is a Gaussian reference centered at zero, and the axis is broken to show the few largest errors.}
+  \label{fig:o1a-error}
+\end{figure}
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{graphics/o1b_v3.png}
+  \caption{Valid designs per run (left) and best score (right) for full descriptions, and for partial and vague descriptions without (inactive) and with (active) clarifying questions. Bars are means over the parts, error bars show the standard error across parts, and validity is judged by the automatic checks.}
+  \label{fig:o1b}
+\end{figure}
+
+Clarifying questions substantially improved how accurately the requirements were recovered (Table~\ref{tab:o1a}). Before any questions, the number of correct requirements fell from 7 of 7 for full descriptions to 4.8 for partial and 3.0 for vague ones. Asking clarifying questions raised these to 6.7 and 5.0 correct requirements, a gain of about two at each level. On average the intake agent asked only about two questions per request, although up to four were allowed. However, the vague requirements typically had more than four missing values, so four questions could not have covered all of them.
+
+The mean absolute error was 60\% for partial and 122\% for vague descriptions, while the median was 43\% and 35\%. The higher mean for vague descriptions reflects a much higher deviation in the errors, with a standard deviation of 406\% compared with 70\% for partial ones. The largest errors stayed below 350\% for partial descriptions but reached about 4,500\% for vague ones.
+
+Clarifying questions showed a positive but not statistically significant effect on the finished designs (Fig.~\ref{fig:o1b}). With each part weighted equally and a run without a valid design scored as zero, questions raised the mean best score from 0.40 to 0.48 for partial descriptions and from 0.21 to 0.33 for vague ones, compared with 0.46 for full descriptions. The mean number of valid designs per run rose from 2.5 to 2.7 at the partial level and from 1.1 to 2.5 at the vague level, compared with 3.2 for full descriptions, and the share of runs with a valid design rose from 65\% to 75\% and from 25\% to 50\%, compared with 75\% for full descriptions. The differences in best score varied widely between parts, in both directions.
+
+\subsection{Experiment 2: Closed-Loop Correction, Steering, and Feedback}
+\label{sec:res:o2}
+\begin{figure*}[t]
+  \centering
+  \input{graphics/o2a_outcomes_fig}
+  \caption{Outcome of the three steering modes. (a) Share of the designs started in each mode, split by how far they got, with the average number of designs per run above each bar. (b) Share of parts with at least one valid design and with at least one correct design. Valid designs passed the automatic checks, and correct designs also passed the review against the original description (Table~\ref{tab:correct}).}
+  \label{fig:o2a}
+\end{figure*}
+\begin{table}[t]
+  \centering
+  \caption{Results of the three steering modes. A run without a valid design counts as a score of zero.}
+  \label{tab:o2a}
+  \footnotesize
+  \setlength{\tabcolsep}{2pt}
+  \begin{tabular}{lcccccc}
+    \toprule
+    \textbf{Mode} & \textbf{Runs with} & \textbf{Best} & \textbf{Designs} & \textbf{Valid} & \textbf{USD} & \textbf{USD per} \\
+     & \textbf{a valid} & \textbf{score} & \textbf{tried} & \textbf{designs} & \textbf{per} & \textbf{valid} \\
+     & \textbf{design} & & \textbf{per run} & \textbf{per run} & \textbf{run} & \textbf{design} \\
+    \midrule
+    Static & 90\% & 0.57 & 25.4 & 11.7 & 0.140 & 0.012 \\
+    Rules  & 90\% & 0.57 & 19.8 & 10.7 & 0.130 & 0.012 \\
+    LLM-steered & 90\% & 0.57 & 18.1 & 9.4 & 0.129 & 0.014 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+All three modes reached similar final results, but the static mode required many more designs to achieve them (Fig.~\ref{fig:o2a} and Table~\ref{tab:o2a}). Each mode found at least one valid design in 90\% of its runs, and with a run without a valid design scored as zero, the mean best score was 0.57 for each. On the parts for which all three modes found a valid design, the mean best score was 0.64 for static, 0.65 for rules and 0.67 with LLM steering. However, the static mode tried 25.4 designs per run on average, compared with 19.8 in the rules mode and 18.1 with LLM steering. Responding to the results of a campaign therefore did not improve the chance of success or the best design under this budget, but reached them with fewer attempts.
+
+Much of this efficiency came from correcting failures. In the rules mode, 64\% of the designs that failed at some stage were later solved after being sent back with a hint, and the share was similar with LLM steering, at 63\%. Without these corrections, the rules mode would have solved 66\% of its designs instead of 84\%. The static mode, which cannot correct a failure, solved 67\% of the designs that it tried.
+
+Cost per run was close across the three modes, while time differed more. A run cost \$0.140 in the static mode, \$0.130 with rules and \$0.129 with LLM steering, and took 29, 31 and 25 minutes on average. LLM steering used about 18\% less CPU and GPU time than the rules mode. The static mode produced 11.7 valid designs per run, compared with 10.7 for rules and 9.4 with LLM steering, and the share of tried designs that were valid was 46\%, 54\% and 52\%. Cloud model calls were the largest part of the cost in every mode, at 63\% to 69\%.
+
+Measured per valid design, the static and rules modes each cost \$0.012, and LLM steering cost \$0.014. Between the rules and LLM-steered modes, the differences in best score and in valid designs were small compared with the variation between parts, so neither can be called better from these runs. On a limited budget, LLM steering reached a similar best result to rules in less time and with less compute.
+
+\begin{table}[t]
+  \centering
+  \caption{Review of the valid designs of the three steering modes against the original descriptions, with the time and compute used. A design is correct if it passes every reviewed point, and it can have both kinds of error. Costs, time and compute include all runs of a mode. GPU time is the time that at least one local model call was running, and CPU time is claimed threads multiplied by run time.}
+  \label{tab:correct}
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{lccc}
+    \toprule
+     & \textbf{Static} & \textbf{Rules} & \textbf{LLM-steered} \\
+    \midrule
+    Correct designs per run & 5.5 & 5.7 & 4.9 \\
+    Reviewed designs that are correct & 47\% & 54\% & 52\% \\
+    Wrong load or held surface & 41\% & 28\% & 29\% \\
+    Wrong geometry & 26\% & 32\% & 32\% \\
+    Parts with a correct design & 65\% & 60\% & 65\% \\
+    \midrule
+    Designs tried per run & 25.4 & 19.8 & 18.1 \\
+    Designs solved per run & 17.1 & 16.7 & 14.2 \\
+    Tried designs that were solved & 67\% & 84\% & 78\% \\
+    Minutes per run & 29.4 & 30.7 & 25.2 \\
+    GPU-hours per run & 0.42 & 0.45 & 0.37 \\
+    CPU-hours per run & 1.33 & 1.65 & 1.35 \\
+    \midrule
+    USD per correct design & 0.026 & 0.023 & 0.026 \\
+    Minutes per correct design & 5.4 & 5.4 & 5.1 \\
+    GPU-minutes per correct design & 4.6 & 4.7 & 4.5 \\
+    CPU-minutes per correct design & 14.6 & 17.3 & 16.5 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Only about half of the valid designs were also correct (Table~\ref{tab:correct}). In a review assisted by an LLM, each design was compared with its original description on the loaded surface and force direction, the held surfaces, the holes, the access for bolts, and the overall shape. Between 47\% and 54\% of the valid designs in each mode passed every point, and the share of parts with at least one correct design fell to 65\% for static, 60\% for rules and 65\% with LLM steering. The rules and LLM-steered modes made the same kinds of errors at nearly the same rates, while the static mode more often had a wrong load or held surface, at 41\% of its valid designs. Of all designs tried, 21\% were correct in the static mode, compared with 29\% for rules and 27\% with LLM steering.
+
+The main benefit of LLM steering was a lower runtime and compute per run, because it launched less work. An LLM-steered run launched about 59 design, setup and simulation steps, compared with 71 in the rules mode, a reduction of 18\% that matches the savings in time and compute (Table~\ref{tab:correct}).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{graphics/o2b_rounds_vs_batch.png}
+  \caption{Valid designs (left) and best score (right) for a single batch and for two feedback rounds. Each box shows the spread across parts, and a run without a valid design counts as a score of zero.}
+  \label{fig:o2b}
+\end{figure}
+
+Feedback rounds improved mainly the weaker results (Fig.~\ref{fig:o2b}). The share of parts with a valid design rose from 70\% for a single batch to 80\% for two rounds. The median best score rose from 0.55 to 0.65 and its lower quartile from zero to 0.32. The number of valid designs did not increase, with the median falling from four to three, but its lower quartile rose from zero to 1.75. This suggests that the benefit lies mostly in recovering from a weak first attempt and in finding a better design, not in producing more of them.
+
+\subsection{Experiment 3: External Validation}
+\label{sec:res:o3}
+Five designs were solved again in Autodesk Inventor with the same geometry, material, constrained faces, load and element size (Table~\ref{tab:o3}).
+
+\begin{table*}[t]
+\centering
+\caption{Implementation (Impl.) and Inventor (Inv.) results for five designs. Percent error is taken relative to the implementation's value, with limits of 2\% on mass, 10\% on maximum displacement and 20\% on maximum stress. Stress is the largest von Mises stress away from the constrained faces.}
+\label{tab:o3}
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{clccccccccc}
+\toprule
+ & & \multicolumn{3}{c}{Mass (g)} & \multicolumn{3}{c}{Max.\ displacement ($\mu$m)} & \multicolumn{3}{c}{Max.\ stress (MPa)} \\
+\cmidrule(lr){3-5} \cmidrule(lr){6-8} \cmidrule(lr){9-11}
+Design & Material & Impl. & Inv. & Error (\%) & Impl. & Inv. & Error (\%) & Impl. & Inv. & Error (\%) \\
+\midrule
+1 & Al 6061 & 141.5 & 141.5 & 0.00 & 1.98 & 1.90 & 4.0 & 3.23 & 3.23 & 0.1 \\
+2 & Maple & 1272.3 & 1272.3 & 0.00 & 66.4 & 66.4 & 0.0 & 1.51 & 1.56 & 3.3 \\
+3 & Steel & 319.5 & 319.3 & 0.06 & 5.42 & 5.45 & 0.6 & 22.8 & 26.4 & 16.0 \\
+4 & Pine & 1304.0 & 1304.1 & 0.01 & 57.3 & 57.4 & 0.1 & 3.70 & 6.20 & 67.8 \\
+5 & SS 304 & 346.8 & 346.5 & 0.09 & 4.12 & 4.25 & 3.1 & 15.5 & 14.3 & 7.7 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Mass agreed within 0.1\% for every design, which indicates that geometry and material were transferred consistently. Maximum displacement was within 4.0\% for all five designs, inside the 10\% limit. Peak stress agreed less well. Designs 1, 2, 3 and 5 were within the 20\% limit, at errors of 0.1\%, 3.3\%, 16.0\% and 7.7\%, while Design 4 differed by 67.8\% and was the only one that did not meet all three criteria. The stress gap may come from how the peak was found, since it is local, sensitive to the mesh and was read by hand with probes in Inventor.

@@ -1,0 +1,21 @@
+% !TeX root = ../main.tex
+\section{Introduction}
+\label{sec:intro}
+
+% Paragraph 1: the problem / context
+Mechanical design is a process that requires both creativity and technical expertise. Engineers often rely on computer-aided design (CAD) tools to create and validate designs, but these tools can be complex and require significant training. Beyond this, intuition for mechanical design doesn't just come from computer renders and simulation, it often requires significant experience and domain knowledge built from real-world experience with existing parts and a strong understanding of how the underlying physics and metrics, which aren't always visible, correlate to real-world performance. Additionally, the design process can be time-consuming, especially when dealing with vague or incomplete requirements from an end user or customer. The other issue is that the design process often involves multiple iterations of prototyping and testing, with different variants and configurations, which can be costly and time-consuming. As a result, there is a need for more efficient and effective ways to support mechanical design, particularly in the early stages where different design options are being explored and ultimately need to be validated or abandoned depending on their initial appearance, behavior, performance and manufacturability.
+
+% Paragraph 2: the gap
+The general workflow for mechanical design involves brainstorming ideas, mocking up designs, creating CAD models, running simulations, and iterating on the design based on prototype results. However, this workflow is very manual, requiring significant human effort and expertise, which can be very tedious and also prone to errors since complex designs with many variables are difficult to manage and optimize manually. Large language models (LLMs) have shown promise in assisting with various tasks, including code generation for CAD, natural language processing and even problem-solving, which is valuable when it comes to processing natural-language requests to create CAD and set up simulations. High-performance computing (HPC) workflows have been used for a long time to accelerate simulations and optimize designs for finite element analysis (FEA) and computational fluid dynamics (CFD), but they often require significant expertise to navigate experiment setup and result analysis.
+
+% Paragraph 3: what this work does
+Potentially combining LLMs with HPC workflows can help automate the mechanical design process, allowing engineers to focus on higher-level design decisions and creativity, while machines focus on nuances of implementation. This work presents MechLLM, a system that leverages LLMs to interpret natural language requests, generate CAD models and set up simulations, which are then run and checked as an HPC-style campaign on a single workstation. The system aims to streamline the design process, reduce manual effort, and improve the overall efficiency of mechanical design workflows.
+
+\textbf{Contributions:}
+\begin{enumerate}
+  \item An LLM-HPC workflow for mechanical design that can generate CAD models and set up simulations from natural language requests, and validate designs through simulations scheduled by an HPC campaign manager.
+  \item Evaluating the value of active questioning by LLMs for clarifying vague or incomplete requirements.
+  \item Evaluating the performance of different campaign steering methods in order to determine whether hard-coded or dynamic LLM approaches perform better based on campaign cost, number of solutions that meet the input requirements, and best design score.
+  \item Externally validating the system by comparing the simulation performance of generated designs against the results from a traditional simulation tool.
+\end{enumerate}
+

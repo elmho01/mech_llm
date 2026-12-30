@@ -1,0 +1,247 @@
+<!doctype html>
+<!-- The live view, served by live_view.py. Every second it asks /state for new data, which board.py builds. -->
+<html><head><meta charset="utf-8"><title>Campaign live view</title>
+<style>
+ body{margin:0;padding:16px;font:14px Helvetica,Arial,sans-serif;color:#2c2c2a;background:#fff}
+ h1{font-size:18px;margin:0 0 4px} .muted{color:#6f6e69;font-size:12px}
+ #board{overflow:auto;border:1px solid #e3e1d8;border-radius:8px;margin:12px 0;max-height:62vh}
+ .row{display:flex;align-items:stretch;border-bottom:1px solid #eeece4;width:max-content;min-width:100%}
+ .label{position:sticky;left:0;z-index:1;background:#fff;width:190px;flex:none;padding:8px 10px;border-right:1px solid #e3e1d8}
+ .label b{display:block} .tiles{display:flex;align-items:center;gap:6px;padding:8px}
+ .tile small{display:flex;align-items:center;gap:4px;min-height:14px;font-size:11px;white-space:nowrap}
+ .tile small em{font-style:normal;opacity:.75}
+ .tile small .res{margin-left:auto}
+ .res{display:inline-block;font-style:normal;font-weight:bold;font-size:10px;line-height:12px;padding:0 4px;
+      border:1px solid #2c2c2a;border-radius:3px;background:#fff;color:#2c2c2a}
+ .res.GPU{background:#2c2c2a;color:#fff} .res.cloud{border-style:dashed}
+ .tile{width:158px;height:78px;flex:none;box-sizing:border-box;text-align:left;border:1px solid;border-radius:6px;
+       padding:5px 8px;font:inherit;cursor:pointer;overflow:hidden}
+ .tile b{display:block;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ .tile span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:12px}
+ .teal{background:#E1F5EE;border-color:#0F6E56;color:#085041}
+ .amber{background:#FAEEDA;border-color:#854F0B;color:#633806}
+ .red{background:#FCEBEB;border-color:#A32D2D;color:#791F1F}
+ .gray{background:#F1EFE8;border-color:#5F5E5A;color:#444441}
+ .blue{background:#E6F1FB;border-color:#185FA5;color:#0C447C}
+ .purple{background:#EEEDFE;border-color:#534AB7;color:#3C3489}
+ .final{border-width:3px} .selected{outline:2px solid #2c2c2a;outline-offset:1px}
+ .pulse{animation:pulse 2s ease-in-out infinite}
+ @keyframes pulse{50%{opacity:.5}}
+ .key{display:inline-block;border:1px solid;border-radius:4px;padding:1px 8px;margin-right:6px;font-size:12px}
+ pre{white-space:pre-wrap;word-break:break-word;font:12px Menlo,Consolas,monospace;margin:4px 0}
+ #detail img{max-width:560px;width:100%;border:1px solid #e3e1d8}
+ .shot img{display:block;width:100%;background:#fff;cursor:zoom-in;margin-top:4px;border-radius:4px}
+ #strip{display:flex;gap:10px;overflow-x:auto;padding-bottom:8px}
+ .shot{flex:none;width:460px;margin:0;border:1px solid;border-radius:8px;padding:6px 8px}
+ #strip.done .shot{width:720px;max-width:92vw}
+ .shot figcaption{font-size:12px} .shot .muted{min-height:20px;margin-top:4px}
+ #zoom{display:none;position:fixed;inset:0;z-index:10;background:rgba(0,0,0,.8);overflow:auto;cursor:zoom-out}
+ #zoom img{display:block;max-width:96vw;margin:2vh auto;background:#fff}
+ #budget{margin:6px 0}
+ #budget .meters{display:flex;flex-wrap:wrap;gap:6px 24px;margin-top:4px}
+ .meter{width:250px} .meter .top{display:flex;justify-content:space-between;font-size:12px}
+ .meter .bar{position:relative;height:10px;background:#F1EFE8;border-radius:5px;margin:3px 0;overflow:hidden}
+ .meter .fill{height:100%;border-radius:5px 0 0 5px;transition:width .5s}
+ .meter .fill.teal{background:#0F6E56} .meter .fill.amber{background:#854F0B} .meter .fill.red{background:#A32D2D}
+ .meter .held{position:absolute;top:0;bottom:0;background:#c3c2b7}
+ .box{border:1px solid #e3e1d8;border-radius:8px;padding:8px 10px;margin-top:10px;max-width:1290px}
+ #head{margin:4px 0}
+ #console{max-height:320px;overflow:auto;background:#F7F6F1;border-radius:6px;padding:8px}
+</style></head><body>
+<h1>Campaign live view</h1>
+<div class="box">
+ <b>Campaign</b> <span class="muted" id="alive"></span>
+ <div id="head"></div>
+<div id="budget" style="display:none"></div>
+ <pre id="console"></pre>
+</div>
+<div style="margin-top:8px">
+ <span class="key teal">worked / meets limits</span><span class="key amber">near miss</span>
+ <span class="key red">failed / far off</span><span class="key blue">running</span>
+ <span class="key purple">controller</span><span class="key gray">waiting / discarded</span>
+</div>
+<div class="muted" style="margin-top:6px">Runs on: <i class="res GPU">GPU</i> <i class="res CPU">CPU</i>
+ <i class="res cloud">cloud</i></div>
+<div id="board"></div>
+<div id="picsec" style="display:none">
+ <h3 id="pictitle" style="font-size:14px;margin:8px 0"></h3>
+ <div id="strip"></div>
+</div>
+<div id="detail"></div>
+<div id="zoom"><img alt=""></div>
+<script>
+let state = null, selected = null, shown = "", count = 0;
+const $ = id => document.getElementById(id);
+function el(tag, cls, text){ const e = document.createElement(tag); if(cls) e.className = cls;
+  if(text !== undefined) e.textContent = text; return e; }
+
+function header(){
+  const h = $("head"); h.replaceChildren();
+  if(!state.run){ h.append(el("div", "muted", state.message)); return; }
+  const L = state.limits;
+  let line = state.status.toUpperCase() + " | " + state.clock + " s | "
+           + state.rows.length + " designs | " + state.meets + " meeting every limit";
+  if(state.busy.length) line += " | LLM thinking about " + state.busy.join(", ");
+  h.append(el("div", "", line));
+  if(L) h.append(el("div", "muted", "Limits: deflection <= " + L.max_disp_mm + " mm, mass <= " + L.max_mass_g
+                                    + " g, safety factor >= " + L.min_safety_factor));
+  if(state.end) h.append(el("div", "", state.end));
+  let where = state.run;
+  if(state.status !== "over" && state.quiet > 60) where += "  (no new events for " + state.quiet + " s)";
+  h.append(el("div", "muted", where));
+}
+
+const money = v => "$" + (v >= 1 ? v.toFixed(2) : v >= 0.01 ? v.toFixed(3) : v.toFixed(4));
+const BUDGET = {usd: ["Cloud dollars", money], cpu_hours: ["CPU hours", v => v.toFixed(3) + " h"],
+                gpu_hours: ["GPU hours", v => v.toFixed(3) + " h"],
+                cloud_tokens: ["Cloud tokens", v => Math.round(v).toLocaleString()],
+                local_tokens: ["Local tokens", v => Math.round(v).toLocaleString()]};
+const meters = new Map();                       // dimension -> its elements, updated in place
+let budgetOf = null;
+function budget(){
+  const box = $("budget"), U = state.ui, items = (U && U.budget) || [];
+  box.style.display = items.length ? "" : "none";
+  if(!items.length) return;
+  if(budgetOf !== U.session){ box.replaceChildren(); meters.clear(); budgetOf = U.session; }
+  if(!box.querySelector(".meters")){
+    box.replaceChildren(el("b", "", "Budget used"), el("div", "meters"), el("div", "muted"));
+    meters.clear();
+  }
+  const row = box.querySelector(".meters");
+  for(const it of items){
+    let m = meters.get(it.key);
+    if(!m){
+      m = {box: el("div", "meter"), name: el("span"), nums: el("span"), bar: el("div", "bar"), fill: el("div", "fill"),
+           held: el("div", "held")};
+      const top = el("div", "top"); top.append(m.name, m.nums);
+      m.bar.append(m.held, m.fill); m.box.append(top, m.bar);
+      meters.set(it.key, m); row.append(m.box);
+    }
+    const [name, fmt] = BUDGET[it.key] || [it.key, v => String(v)];
+    const share = it.limit ? it.spent / it.limit : null;
+    m.name.textContent = name;
+    m.nums.textContent = fmt(it.spent) + (it.limit ? " of " + fmt(it.limit) + " (" + (share * 100).toFixed(0) + "%)"
+                                                   : " (no limit)");
+    m.fill.style.cssText = "position:relative;width:" + (share === null ? 0 : Math.min(100, share * 100)) + "%";
+    m.fill.className = "fill " + (share >= 0.9 ? "red" : share >= 0.7 ? "amber" : "teal");
+    m.held.style.left = "0";
+    m.held.style.width = (it.limit ? Math.min(100, (it.spent + it.in_flight) / it.limit * 100) : 0) + "%";
+    m.box.title = it.in_flight ? fmt(it.in_flight) + " more is held for what is running (grey)" : "";
+  }
+  box.lastChild.textContent = "AuCaM's totals for the whole session, planning included. Grey: held for what is "
+                            + "running now.";
+}
+
+function output(){
+  const U = state.ui || {}, con = $("console");
+  const atEnd = con.scrollHeight - con.clientHeight - con.scrollTop < 30;
+  const text = U.console || (state.log || []).join("\n") || "Nothing has run yet.";   // old runs: events
+  if(con.textContent !== text){ con.textContent = text; if(atEnd) con.scrollTop = con.scrollHeight; }
+  $("alive").textContent = U.session_end ? "over (" + U.session_end + ")" : "";
+}
+
+function board(){
+  const b = $("board"), left = b.scrollLeft, top = b.scrollTop;
+  const atEnd = b.scrollWidth - b.clientWidth - left < 20;
+  b.replaceChildren();
+  let n = 0;
+  for(const row of (state.rows || [])){
+    const r = el("div", "row"), label = el("div", "label"), tiles = el("div", "tiles");
+    label.append(el("b", "", row.id));
+    if(row.origin) label.append(el("div", "muted", row.origin));
+    if(row.intent) label.append(el("div", "muted", row.intent));
+    if(row.tokens) label.append(el("div", "muted", row.tokens.toLocaleString() + " local tokens"));
+    for(const t of row.tiles){
+      n++;
+      const btn = el("button", "tile " + t.color + (t.final ? " final" : "") + (t.pulse ? " pulse" : "")
+                               + (t.key === selected ? " selected" : ""));
+      if(t.pulse) btn.style.animationDelay = -(Date.now() % 2000) + "ms";
+      btn.append(el("b", "", t.title));
+      if(t.when || t.res){
+        const line = el("small");
+        line.append(el("em", "", t.when));
+        if(t.res) line.append(el("i", "res " + t.res, t.res));
+        btn.append(line);
+      }
+      btn.append(el("span", "", t.sub));
+      btn.title = t.title + ": " + t.sub + (t.when ? " | started " + t.when : "") + (t.res ? " | " + t.res : "");
+      btn.onclick = () => { selected = t.key; board(); detail(); };
+      tiles.append(btn);
+    }
+    r.append(label, tiles); b.append(r);
+  }
+  b.scrollTop = top;
+  b.scrollLeft = (n > count && atEnd) ? b.scrollWidth : left;   // follow new tiles unless you scrolled back
+  count = n;
+}
+
+function detail(){
+  let found = null, who = "";
+  for(const row of (state.rows || [])) for(const t of row.tiles) if(t.key === selected){ found = t; who = row.id; }
+  const now = JSON.stringify([who, found && [found.title, found.detail, found.image]]);
+  if(now === shown) return;                       // unchanged: do not reload the picture every second
+  shown = now;
+  const d = $("detail"); d.replaceChildren();
+  if(!found) return;
+  d.append(el("h3", "", who + ": " + found.title), el("div", "", found.sub));
+  for(const [k, v] of Object.entries(found.detail)){
+    d.append(el("div", "muted", k), el("pre", "", typeof v === "string" ? v : JSON.stringify(v, null, 1)));
+  }
+  if(found.image){ const img = el("img"); img.src = "/img?p=" + encodeURIComponent(found.image); d.append(img); }
+}
+
+const imgUrl = path => "/img?p=" + encodeURIComponent(path);
+function zoom(src){ const z = $("zoom"); z.firstElementChild.src = src; z.style.display = "block"; }
+$("zoom").onclick = () => { $("zoom").style.display = "none"; };
+
+const cards = new Map();                        // picture key -> its elements, kept so images are not reloaded
+function gallery(){
+  const strip = $("strip"), list = state.pictures || [];
+  const atEnd = strip.scrollWidth - strip.clientWidth - strip.scrollLeft < 20;
+  const keep = new Set(list.map(p => p.key));
+  for(const [key, c] of cards) if(!keep.has(key)){ c.box.remove(); cards.delete(key); }
+  $("picsec").style.display = list.length || state.final ? "" : "none";
+  $("pictitle").textContent = !state.final ? "Pictures from this run (scroll sideways, click to enlarge)"
+    : list.length ? "Final results: designs that meet every limit, best first (click to enlarge)"
+    : "No design met every limit";
+  const switched = strip.classList.contains("done") !== !!state.final;
+  strip.classList.toggle("done", !!state.final);
+  let added = false;
+  list.forEach((p, i) => {
+    let c = cards.get(p.key);
+    if(!c){
+      c = {box: el("figure"), img: el("img"), note: el("div", "muted"), cap: el("figcaption")};
+      c.img.onclick = () => zoom(c.img.src);
+      c.box.append(c.cap, c.img, c.note);
+      cards.set(p.key, c); added = true;
+    }
+    c.box.className = "shot " + p.color;
+    c.cap.textContent = p.title + " | " + p.sub;
+    if(p.image && c.img.getAttribute("src") !== imgUrl(p.image)) c.img.setAttribute("src", imgUrl(p.image));
+    c.img.style.display = p.image ? "" : "none";
+    c.note.textContent = p.image ? "" : p.note || "";
+    if(strip.children[i] !== c.box) strip.insertBefore(c.box, strip.children[i] || null);
+  });
+  if(state.final){ if(switched) strip.scrollLeft = 0; }         // the results start at the best design
+  else if(added && atEnd) strip.scrollLeft = strip.scrollWidth; // follow new pictures unless you scrolled back
+}
+$("strip").onwheel = e => {                                     // the mouse wheel scrolls the strip sideways
+  const s = $("strip");
+  if(s.scrollWidth > s.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)){
+    s.scrollLeft += e.deltaY; e.preventDefault();
+  }
+};
+
+async function tick(){
+  try{
+    const next = await (await fetch("/state", {cache: "no-store"})).json();
+    if(state && state.run !== next.run){ selected = null; count = 0; }
+    state = next;
+    header(); output(); budget(); board(); gallery(); detail();
+  }catch(e){
+    $("head").textContent = "Lost contact with live_view.py (" + e + ")";
+  }
+  setTimeout(tick, 1000);
+}
+tick();
+</script></body></html>
