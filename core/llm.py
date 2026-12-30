@@ -1,12 +1,13 @@
 """The one LLM client. Every model call goes through complete(), and what it used is counted by meter.py.
 
-Which model does which job is in settings/llm_config.json, by role. Cloud calls read ANTHROPIC_API_KEY from the
-environment. Local calls use Ollama's /api/chat.
+Which model does which job is in settings/llm_config.json, by role. Cloud calls use ANTHROPIC_API_KEY, which is
+taken out of the environment when this module is imported (_take_api_key). Local calls use Ollama's /api/chat.
 
 Inside a campaign complete() asks AuCaM for a call workflow and waits for it (campaign/calls.py), so AuCaM starts,
 budgets and charges every call.
 """
 import contextlib
+import ctypes
 import functools
 import http.client
 import json
@@ -14,6 +15,7 @@ import os
 import pathlib
 import re
 import socket
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -26,6 +28,19 @@ from core import processes
 
 CONFIG_PATH = pathlib.Path(os.environ.get("MECH_LLM_CONFIG",
                                           pathlib.Path(__file__).parent.parent / "settings" / "llm_config.json"))
+
+
+def _take_api_key():
+    """The API key, moved out of the environment so that no program started from here inherits it. The CAD scripts are
+    written by a model and run as this user, so on Linux this also closes this process's /proc files to them: the
+    environment it started with, which still holds the key, can be read there."""
+    key = os.environ.pop("ANTHROPIC_API_KEY", None)
+    if key and sys.platform == "linux":
+        ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)        # 4 is PR_SET_DUMPABLE, set to 0
+    return key
+
+
+API_KEY = _take_api_key()           # on import, before any program is started
 
 
 @functools.lru_cache(maxsize=None)
@@ -77,7 +92,7 @@ def price(model, input_tokens, output_tokens, cache_write=0, cache_read=0):
 @functools.lru_cache(maxsize=None)
 def _client(timeout_s):
     import anthropic
-    return anthropic.Anthropic(timeout=timeout_s)
+    return anthropic.Anthropic(api_key=API_KEY, timeout=timeout_s)
 
 
 def _send_anthropic(s, messages, temperature, seed, schema):

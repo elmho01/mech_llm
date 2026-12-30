@@ -74,7 +74,9 @@ class FlowBridge:
         with tempfile.TemporaryDirectory() as tmp:
             out, err, code = (pathlib.Path(tmp) / name for name in ("out", "err", "code"))
             exports = "".join(f"export {k}={v}; " for k, v in limits.items())
-            script = f"{exports}{shlex.join(map(str, cmd))} > {out} 2> {err}; echo $? > {code}"
+            # the CAD scripts are written by a model: they do not get the API key
+            script = (f"unset ANTHROPIC_API_KEY; {exports}"
+                      f"{shlex.join(map(str, cmd))} > {out} 2> {err}; echo $? > {code}")
             task = asyncio.run_coroutine_threadsafe(self._task(script, timeout_s), self.loop)
             with processes.stoppable(task.cancel):
                 try:
