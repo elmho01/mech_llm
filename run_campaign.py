@@ -17,7 +17,7 @@ What happens:
      see what the evolution agent will send before it is sent. The criteria stay the same in every round.
 
 Options:
-  --mode NAME                      who controls the campaign: static, rules, mixed or llm (default llm). Each is a
+  --mode NAME                      who controls the campaign: static, rules, mixed or llm (default mixed). Each is a
                                    file in controller/ with its settings at the top
   -n N                             designs to start with
   --yes                            launch without asking for approval
@@ -271,7 +271,7 @@ def parse_args(argv=None):
     ap = argparse.ArgumentParser(description="Run one design campaign from a natural-language request.")
     ap.add_argument("request", nargs="?", help="the design request, in quotes")
     ap.add_argument("--prompt", action="store_true", help="type or paste the request when asked")
-    ap.add_argument("--mode", default="llm", choices=list(MODES), help="who controls the campaign")
+    ap.add_argument("--mode", default="mixed", choices=list(MODES), help="who controls the campaign")
     ap.add_argument("-n", type=int, help=f"designs per round (default {planner.DEFAULT_DESIGNS}); with --from-plan, "
                     "use only the first N designs of the plan")
     ap.add_argument("--yes", action="store_true", help="launch without asking for approval")

@@ -33,7 +33,7 @@ ollama create cad_llm -f Modelfile
 source cad-env/bin/activate
 export ANTHROPIC_API_KEY=your-key
 
-python run_campaign.py --mode mixed "An aluminum 6061 wall bracket. It bolts to a wall with two M6 holes and carries a 200 N downward load 80 mm out from the wall. It must fit within 100 x 60 x 60 mm, weigh under 150 g, deflect under 0.5 mm and have a safety factor of at least 2."
+python run_campaign.py "An aluminum 6061 wall bracket. It bolts to a wall with two M6 holes and carries a 200 N downward load 80 mm out from the wall. It must fit within 100 x 60 x 60 mm, weigh under 150 g, deflect under 0.5 mm and have a safety factor of at least 2."
 ```
 
 1. The planner shows the requirements it read from the request. A `*` marks an assumed value. Press Enter to launch, type a change to plan again, or `q` to quit.
@@ -49,8 +49,8 @@ Type `stop` and press Enter to end a run early.
 |---|---|
 | `static` | Fixed sequence, no reruns (one round) |
 | `rules` | Code: reruns failures within set limits |
-| `mixed` | Rules for routine failures, the cloud model for the rest (the "LLM-steered" mode) |
-| `llm` (default) | The cloud model decides everything |
+| `mixed` (default) | Rules for routine failures, the cloud model for the rest (the "LLM-steered" mode) |
+| `llm` | The cloud model decides everything |
 
 ### Common options
 
