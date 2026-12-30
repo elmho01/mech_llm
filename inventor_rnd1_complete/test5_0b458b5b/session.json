@@ -1,0 +1,213 @@
+{
+ "name": "campaign_rules_1218_012137",
+ "request": "Design a stainless steel wall-mounted hose hook that fits within 135 mm high, 90 mm deep, and 26 mm wide. The flat rear mounting face is fixed against a wall by two 6 mm bolt holes centered along the width, positioned 20 mm below the top edge and 20 mm above the bottom edge. A downward vertical force of 760 N acts in the bottom saddle of the hook centered 68 mm forward from the wall face. Use 304 stainless steel. Deflection at the saddle must stay under 0.28 mm, mass must stay below 360 g, and the safety factor must be at least 2.8, prioritizing stiffness over low mass.",
+ "end_reason": "all_finished",
+ "defaults_changed": {},
+ "rounds": [
+  {
+   "round": 1,
+   "run_id": "campaign_rules_1218_012137",
+   "folder": "/home/elmho/Rutgers/hpc/mech_llm/runs/experiment_v2/o2b/test5.r1",
+   "end_reason": "all_finished",
+   "criteria": {
+    "frame": "Origin at the wall face on the mounting face, centered across the width; x runs across the width (0 to 26 mm), y is up (0 to 135 mm), and z points outward from the wall (0 to 90 mm).",
+    "envelope": {
+     "value": {
+      "x": [
+       0.0,
+       26.0
+      ],
+      "y": [
+       0.0,
+       135.0
+      ],
+      "z": [
+       0.0,
+       90.0
+      ]
+     },
+     "source": "stated"
+    },
+    "interfaces": {
+     "value": "Two 6 mm bolt holes through the flat rear mounting face at z=0, centered at x=13 and placed at y=20 and y=115. The downward load acts on the bottom saddle at x=13, y=30, z=68.",
+     "source": "assumed"
+    },
+    "keep_out": {
+     "value": [],
+     "source": "assumed"
+    },
+    "load": {
+     "value": [
+      0.0,
+      -760.0,
+      0.0
+     ],
+     "source": "stated"
+    },
+    "material": {
+     "value": "stainless_304",
+     "source": "stated"
+    },
+    "max_disp_mm": {
+     "value": 0.28,
+     "source": "stated"
+    },
+    "max_mass_g": {
+     "value": 360.0,
+     "source": "stated"
+    },
+    "min_safety_factor": {
+     "value": 2.8,
+     "source": "stated"
+    },
+    "priorities": {
+     "value": {
+      "mass": 0.3,
+      "stiffness": 0.7
+     },
+     "source": "assumed"
+    },
+    "support_dofs": {
+     "value": [
+      1,
+      2,
+      3
+     ],
+     "source": "assumed"
+    },
+    "not_tested": [
+     "fatigue from repeated hanging and unhanging",
+     "impact from a dropped load",
+     "bolt pull-out and wall anchor strength",
+     "thread or hole edge bearing at the mounting holes"
+    ]
+   },
+   "designs": [
+    {
+     "design": "b7ca0344",
+     "round": 1,
+     "intent": "Solid rectangular cantilever arm on a flat rear plate, with a block-shaped saddle at the arm tip.",
+     "results": [
+      "- displacement 0.3051 mm; limit at most 0.28: not met, off by 0.02513",
+      "- mass 335.1 g; limit at most 360: met",
+      "- safety_factor 1.029; limit at least 2.8: not met, off by 1.771"
+     ],
+     "meets_every_limit": false,
+     "warnings": [
+      "peak stress next to a support is 8.2x the design stress"
+     ]
+    },
+    {
+     "design": "db3bf78f",
+     "round": 1,
+     "intent": "Hollow rectangular-tube arm built as an outer box minus an inner box, on a flat back plate.",
+     "results": [
+      "- displacement 0.2063 mm; limit at most 0.28: met",
+      "- mass 334.1 g; limit at most 360: met",
+      "- safety_factor 1.019; limit at least 2.8: not met, off by 1.781"
+     ],
+     "meets_every_limit": false,
+     "warnings": [
+      "0.0% of the load moved off nodes shared with a support",
+      "peak stress next to a support is 3.4x the design stress"
+     ]
+    },
+    {
+     "design": "0b458b5b",
+     "round": 1,
+     "intent": "Arm stiffened by a triangular gusset plate running from the back plate down to the arm underside.",
+     "results": [
+      "- displacement 0.004124 mm; limit at most 0.28: met",
+      "- mass 346.8 g; limit at most 360: met",
+      "- safety_factor 13.36; limit at least 2.8: met"
+     ],
+     "meets_every_limit": true,
+     "warnings": [
+      "chosen holes [17] are much longer than their diameter"
+     ]
+    },
+    {
+     "design": "8d82a94c",
+     "round": 1,
+     "intent": "I-section arm with a central web and full-width top and bottom flanges on a flat back plate.",
+     "results": [
+      "- displacement 0.2946 mm; limit at most 0.28: not met, off by 0.01461",
+      "- mass 300 g; limit at most 360: met",
+      "- safety_factor 0.9811; limit at least 2.8: not met, off by 1.819"
+     ],
+     "meets_every_limit": false,
+     "warnings": [
+      "peak stress next to a support is 3.5x the design stress"
+     ]
+    },
+    {
+     "design": "143dc9f8",
+     "round": 1,
+     "intent": "Round solid cylindrical arm with a cross-bar saddle at its tip, on a flat back plate.",
+     "results": [
+      "- displacement 0.1992 mm; limit at most 0.28: met",
+      "- mass 294 g; limit at most 360: met",
+      "- safety_factor 1.746; limit at least 2.8: not met, off by 1.054"
+     ],
+     "meets_every_limit": false,
+     "warnings": [
+      "peak stress next to a support is 10.1x the design stress"
+     ]
+    },
+    {
+     "design": "796c48e8",
+     "round": 1,
+     "intent": "Stepped arm, thick at the wall root and thinner toward the tip, on a flat back plate.",
+     "results": [
+      "- displacement 0.1394 mm; limit at most 0.28: met",
+      "- mass 333.5 g; limit at most 360: met",
+      "- safety_factor 1.984; limit at least 2.8: not met, off by 0.8156"
+     ],
+     "meets_every_limit": false,
+     "warnings": [
+      "peak stress next to a support is 5.6x the design stress"
+     ]
+    },
+    {
+     "design": "fd54ab3b",
+     "round": 1,
+     "intent": "Two vertical side ribs tie the back plate to the arm, giving a rib-stiffened cantilever.",
+     "results": [
+      "- displacement 0.1201 mm; limit at most 0.28: met",
+      "- mass 326.4 g; limit at most 360: met",
+      "- safety_factor 0.9875; limit at least 2.8: not met, off by 1.813"
+     ],
+     "meets_every_limit": false,
+     "warnings": [
+      "peak stress next to a support is 2.1x the design stress"
+     ]
+    },
+    {
+     "design": "306208aa",
+     "round": 1,
+     "intent": "Deep narrow arm web with a wide foot pad at the wall, on a flat back plate.",
+     "results": [
+      "- displacement 0.07988 mm; limit at most 0.28: met",
+      "- mass 344.5 g; limit at most 360: met",
+      "- safety_factor 3.823; limit at least 2.8: met"
+     ],
+     "meets_every_limit": true,
+     "warnings": [
+      "0.0% of the load moved off nodes shared with a support",
+      "peak stress next to a support is 6.4x the design stress"
+     ]
+    }
+   ]
+  }
+ ],
+ "meeting": [
+  {
+   "design_id": "0b458b5b",
+   "round": 1
+  },
+  {
+   "design_id": "306208aa",
+   "round": 1
+  }
+ ]
+}

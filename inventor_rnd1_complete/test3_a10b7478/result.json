@@ -1,0 +1,76 @@
+{
+  "design_id": "a10b7478",
+  "round": 1,
+  "status": "success",
+  "stage": "results",
+  "reason": null,
+  "resume_at": null,
+  "job_attempts": 1,
+  "error": null,
+  "attempts": 1,
+  "step_path": "/home/elmho/Rutgers/hpc/mech_llm/runs/experiment_v2/o1b/test3.vague.inactive.r1/round_1/a10b7478/try1/a10b7478/attempt1.step",
+  "step_sha": "9860da4a669a",
+  "support_faces": [
+    1
+  ],
+  "load_faces": [
+    11
+  ],
+  "mesh": {
+    "ok": true,
+    "stage": "mesh",
+    "problems": [],
+    "mesh_s": 0.16,
+    "fidelity": "coarse",
+    "element_types": [
+      11
+    ],
+    "n_nodes": 3220,
+    "n_tets": 1610,
+    "sicn_min": 0.28878701189553435,
+    "sicn_mean": 0.7932859143901275,
+    "n_inverted": 0,
+    "mesh_volume_mm3": 40636.10192735116,
+    "shortest_edge_mm": 12.0,
+    "shortest_edge_at_mm": [
+      0.0,
+      0.0,
+      6.0
+    ],
+    "size_max_mm": 6.0,
+    "size_budget_mm": 1.284,
+    "est_nodes": 1469,
+    "volume_err": 0.0015
+  },
+  "solver_status": "finished",
+  "metrics": {
+    "mass_g": 319.47175199510156,
+    "max_disp_mm": 0.005423220618013103,
+    "stiffness_n_per_mm": 772982.0453380113,
+    "peak_stress_mpa": 22.78203357157536,
+    "design_stress_mpa": 22.78203357157536,
+    "stress_p99_mpa": 18.686601679185976,
+    "excluded_node_fraction": 0.05186335403726705,
+    "safety_factor": 10.973559459236311,
+    "equilibrium_residual": 8.862588503291782e-10,
+    "singular_radius_mm": 3.0
+  },
+  "warnings": [
+    "cylinder faces [9] look like part of a chosen interface but are unused"
+  ],
+  "confirm_margin": 0.1,
+  "view_path": "/home/elmho/Rutgers/hpc/mech_llm/runs/experiment_v2/o1b/test3.vague.inactive.r1/round_1/a10b7478/try1/setup/view.png",
+  "seconds": {
+    "design": 42.58,
+    "setup": 26.89,
+    "simulate": 3.73,
+    "total": 73.2
+  },
+  "cost": {
+    "cloud_tokens": 6863,
+    "local_tokens": 9714,
+    "cpu_core_s": 10.303,
+    "gpu_s": 57.952,
+    "usd": 0.0009011
+  }
+}

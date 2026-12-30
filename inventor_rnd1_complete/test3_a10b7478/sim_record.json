@@ -1,0 +1,252 @@
+{
+  "status": "success",
+  "stage": "results",
+  "error": null,
+  "inputs": {
+    "step_path": "/home/elmho/Rutgers/hpc/mech_llm/runs/experiment_v2/o1b/test3.vague.inactive.r1/round_1/a10b7478/try1/a10b7478/attempt1.step",
+    "support_faces": [
+      1
+    ],
+    "load_faces": [
+      11
+    ],
+    "load_force_n": [
+      3384.45,
+      0.0,
+      0.0
+    ],
+    "support_dofs": [
+      1,
+      2,
+      3
+    ],
+    "material": "steel_generic",
+    "fidelity": "coarse",
+    "singular_radius_mm": 3.0,
+    "singular_radius_basis": "default",
+    "max_nodes": null
+  },
+  "mesh": {
+    "ok": true,
+    "stage": "mesh",
+    "problems": [],
+    "mesh_s": 0.16,
+    "fidelity": "coarse",
+    "element_types": [
+      11
+    ],
+    "n_nodes": 3220,
+    "n_tets": 1610,
+    "sicn_min": 0.28878701189553435,
+    "sicn_mean": 0.7932859143901275,
+    "n_inverted": 0,
+    "mesh_volume_mm3": 40636.10192735116,
+    "shortest_edge_mm": 12.0,
+    "shortest_edge_at_mm": [
+      0.0,
+      0.0,
+      6.0
+    ],
+    "size_max_mm": 6.0,
+    "size_budget_mm": 1.284,
+    "est_nodes": 1469,
+    "volume_err": 0.0015
+  },
+  "solver_status": "finished",
+  "metrics": {
+    "mass_t": 0.00031947175199510154,
+    "max_disp_mm": 0.005423220618013103,
+    "stiffness_n_per_mm": 772982.0453380113,
+    "peak_stress_mpa": 22.78203357157536,
+    "design_stress_mpa": 22.78203357157536,
+    "safety_factor": 10.973559459236311,
+    "singular_radius_mm": 3.0,
+    "stress_p99_mpa": 18.686601679185976,
+    "excluded_node_fraction": 0.05186335403726705,
+    "equilibrium_residual": 8.862588503291782e-10
+  },
+  "warnings": [],
+  "cost": {
+    "mesh_s": 0.16,
+    "solve_s": 3.26
+  },
+  "faces": [
+    {
+      "face": 1,
+      "type": "Plane",
+      "area_mm2": 720.0,
+      "center_mm": [
+        0.0,
+        30.0,
+        6.0
+      ],
+      "extent_mm": [
+        0.0,
+        60.0,
+        12.0
+      ]
+    },
+    {
+      "face": 2,
+      "type": "Plane",
+      "area_mm2": 144.0,
+      "center_mm": [
+        6.0,
+        0.0,
+        6.0
+      ],
+      "extent_mm": [
+        12.0,
+        0.0,
+        12.0
+      ]
+    },
+    {
+      "face": 3,
+      "type": "Plane",
+      "area_mm2": 3391.4,
+      "center_mm": [
+        48.6,
+        30.0,
+        12.0
+      ],
+      "extent_mm": [
+        104.0,
+        60.0,
+        0.0
+      ]
+    },
+    {
+      "face": 4,
+      "type": "Plane",
+      "area_mm2": 144.0,
+      "center_mm": [
+        6.0,
+        60.0,
+        6.0
+      ],
+      "extent_mm": [
+        12.0,
+        0.0,
+        12.0
+      ]
+    },
+    {
+      "face": 5,
+      "type": "Plane",
+      "area_mm2": 3391.4,
+      "center_mm": [
+        48.6,
+        30.0,
+        0.0
+      ],
+      "extent_mm": [
+        104.0,
+        60.0,
+        0.0
+      ]
+    },
+    {
+      "face": 6,
+      "type": "Plane",
+      "area_mm2": 204.0,
+      "center_mm": [
+        12.0,
+        8.5,
+        6.0
+      ],
+      "extent_mm": [
+        0.0,
+        17.0,
+        12.0
+      ]
+    },
+    {
+      "face": 7,
+      "type": "Plane",
+      "area_mm2": 204.0,
+      "center_mm": [
+        12.0,
+        51.5,
+        6.0
+      ],
+      "extent_mm": [
+        0.0,
+        17.0,
+        12.0
+      ]
+    },
+    {
+      "face": 8,
+      "type": "Plane",
+      "area_mm2": 573.9,
+      "center_mm": [
+        35.9,
+        43.0,
+        6.0
+      ],
+      "extent_mm": [
+        47.8,
+        0.0,
+        12.0
+      ]
+    },
+    {
+      "face": 9,
+      "type": "Cylinder",
+      "area_mm2": 1479.8,
+      "center_mm": [
+        85.1,
+        30.0,
+        6.0
+      ],
+      "extent_mm": [
+        44.2,
+        48.0,
+        12.0
+      ]
+    },
+    {
+      "face": 10,
+      "type": "Plane",
+      "area_mm2": 573.9,
+      "center_mm": [
+        35.9,
+        17.0,
+        6.0
+      ],
+      "extent_mm": [
+        47.8,
+        0.0,
+        12.0
+      ]
+    },
+    {
+      "face": 11,
+      "type": "Cylinder",
+      "area_mm2": 754.0,
+      "center_mm": [
+        80.0,
+        30.0,
+        6.0
+      ],
+      "extent_mm": [
+        20.0,
+        20.0,
+        12.0
+      ]
+    }
+  ],
+  "inp": {
+    "ok": true,
+    "stage": "inp",
+    "n_nodes": 3220,
+    "n_tets": 1610,
+    "n_support_nodes": 117,
+    "n_load_nodes": 312,
+    "load_area_mm2": 750.8460893018245,
+    "load_moved_fraction": 0.0,
+    "nodes_path": "/home/elmho/Rutgers/hpc/mech_llm/runs/experiment_v2/o1b/test3.vague.inactive.r1/round_1/a10b7478/try1/setup/attempt1/job.nodes.npz"
+  },
+  "solver": "torch-fem CPU"
+}
