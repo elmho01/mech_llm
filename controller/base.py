@@ -155,7 +155,6 @@ class StageController(CampaignController):
     cloud_reserve_usd = 0.005        # held back from a round for the model calls before the next one
     model_starts_launches = False    # the model says which waiting launch starts, instead of first in, first out
     max_designs = 0                  # most designs of a round, added ones included (--max-designs); 0: none are added
-    round_check_every = 0            # mixed, llm: ask whether to end the round after this many failed designs (0: never)
 
     @classmethod
     def all_settings(cls):
@@ -178,10 +177,10 @@ class StageController(CampaignController):
         return FIFOSchedulingPolicy()
 
     # ---- set up ----
-    def __init__(self, jobs, *, workdir, name, goal=None, settings=None, round_check_every=None, spending=None,
+    def __init__(self, jobs, *, workdir, name, goal=None, settings=None, spending=None,
                  echo=False, variant_planner=None, round_info=None, first_hints=None, earlier_scripts=(),
                  max_designs=None):
-        """goal, settings, round_check_every, max_designs: in place of the mode's (settings: only the run settings that
+        """goal, settings, max_designs: in place of the mode's (settings: only the run settings that
         change). variant_planner: (history, advice) -> PlanItem for a design added during the round. round_info: the
         RoundInfo of a session's round (None: a campaign on its own). first_hints: design_id -> the hint of its first
         CAD launch (a design that starts from an earlier round's script). earlier_scripts: the CAD scripts that earlier
@@ -194,8 +193,6 @@ class StageController(CampaignController):
         if not self.picture_review:
             self.settings = self.settings.model_copy(update={"cad_review_rounds": 0})
         self.goal = goal or self.goal
-        if round_check_every is not None:
-            self.round_check_every = round_check_every
         if max_designs is not None:
             self.max_designs = max_designs
         self.variant_planner = variant_planner

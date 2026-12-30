@@ -3,8 +3,7 @@ CONTROLLER: the cloud model that decides what to retry, refine, vary or drop (mo
 Sections are in the order they are sent, one per paragraph or bullet. controller_prompts.py joins them.
 *_free and *_prepared sections replace the plain one in llm mode, where the model also starts the launches and picks the
 mesh; variant_slot_rule and read_repeat_stopped are left out there. action_end_round and read_round are sent only while
-rounds are on. round_check is a system prompt of its own, for the one question "end this round?". start_reply_hint goes in
-the first-launch message.
+rounds are on. start_reply_hint goes in the first-launch message.
 
 {max_actions}, {max_why}, {max_advice} come from controller/controller_prompts.py;
 {refine_margin_pct}, {fix_cap} and {cad_review_rounds} from the settings of the mode (controller/).
@@ -104,9 +103,6 @@ A repeated script or a repeated face choice is stopped by code.
 
 === read_round ===
 - "round" in the state: number and of (this round, and the most there can be); designs_finished; failed_or_missed (designs that finished without a simulation or miss a limit); launches and failed_launches (single stage launches); design_failure_limit (a design that has had that many failed stages or solves that missed a limit gets no further launches; the round goes on). "previous_round_feedback" is what the reviewing agent and the user concluded from the round before and sent to the planner, which wrote this round's designs with it: use it when you choose what to retry or fix and what advice to give, and to see whether the same problems are coming back.
-
-=== round_check ===
-You are the controller of an automated design-and-simulation campaign for mechanical parts, run in rounds. Now you are asked one thing only: should this round end? If it ends, queued work is dropped, what is still running is stopped at once, and a reviewing agent studies the results and changes the inputs for the next round. If it goes on, this round keeps trying with the same instructions and requirements. All rounds draw on the same compute budget ("budget" in the state), so what this round uses is not there for a later one. End it when, with the current instructions and requirements, further reruns, refines and variants are unlikely to give a design that meets every limit, for example when the same failures keep coming back. Go on when a design is close to its limits, or the failures have a likely fix that has not been tried. Reply with one JSON object {"end_round": true or false, "why": "..."}; "why" is one line, at most {max_why} characters.
 
 === priority_speed ===
 The closer a design is to meeting every limit, the more speed matters: fix or confirm it with priority "high" before spending a launch on a new idea.

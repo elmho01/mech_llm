@@ -33,12 +33,11 @@ class ModelCalls:
     def _worker(self, call):
         """Runs on a pool thread. AuCaM charges the call; it is on the round's controller row, not a design's."""
         design_id = call["st"].job.design_id if call["st"] is not None else None
-        system = P.ROUND_CHECK if call["kind"] == "round" else self._system_prompt()
         with runlog.about(round=self.round_no, design_id=design_id, controller_call=call["id"]), \
                 calls.through(self.broker, abandoned=lambda: call["dropped"],
                               row=(self.round_no, "controller", "", 0)):
             return llm.complete(
-                "controller", [{"role": "system", "content": system}, {"role": "user", "content": call["text"]}],
+                "controller", [{"role": "system", "content": self._system_prompt()}, {"role": "user", "content": call["text"]}],
                 schema=call["schema"], timeout_s=self.decide_timeout_s)
 
     def _start_call(self, kind, st, snapshot, schema, rec=None):
@@ -54,8 +53,6 @@ class ModelCalls:
         self.calls.append(call)
         if kind == "start":
             what = "the first-launch settings"
-        elif kind == "round":
-            what = "whether to end the round"
         elif kind == "idle":
             what = "what to do with idle " + "/".join((snapshot.get("focus") or {}).get("idle") or ["resources"])
         else:
@@ -106,4 +103,4 @@ class ModelCalls:
 
     def _resolve(self, call, reply, err):
         {"start": self._resolve_start, "idle": self._resolve_idle, "stage": self._resolve_stage,
-         "round": self._resolve_round, "plan": self._resolve_plan}[call["kind"]](call, reply, err)
+         "plan": self._resolve_plan}[call["kind"]](call, reply, err)

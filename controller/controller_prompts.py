@@ -80,9 +80,6 @@ READ_CAD_REVIEW = _c("read_cad_review")
 # sent with ACTION_END_ROUND: what "round" in the state holds
 READ_ROUND = _c("read_round")
 
-# the whole system prompt of the round check (round_check_every), which asks only whether to end the round
-ROUND_CHECK = _c("round_check")
-
 # llm mode: the model picks the mesh numbers, so re-solves are new meshes and there are no fidelity levels
 RUN_LAUNCHES_PREPARED = _c("run_launches_prepared")
 RUN_GPU_FREE_PREPARED = _c("run_gpu_free_prepared")

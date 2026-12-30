@@ -89,10 +89,9 @@ class LLMMode(ModelCalls, StageController):
         # the calls of the model
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="controller")
         self.calls = []                         # in flight
-        self.start_call = self.idle_call = self.round_call = None
+        self.start_call = self.idle_call = None
         self.ready = not self.picks_first_settings      # else wait for the start call's settings
         self.defaults = {}                      # stage -> settings the start call chose
-        self.next_round_check = self.round_check_every  # failed designs at the next question
         self.last_idle = 0.0
 
         # new designs
@@ -110,7 +109,6 @@ class LLMMode(ModelCalls, StageController):
         self._begin()
         if self.ready:
             self._launch_first(result)
-        self._ask_round_check()      # before _idle_check: a question in flight keeps the round open
         self._idle_check()
 
     def start_policy(self):
@@ -176,42 +174,6 @@ class LLMMode(ModelCalls, StageController):
         if self.round.feedback:
             out["previous_round_feedback"] = self.round.feedback
         return out
-
-    def _ask_round_check(self):
-        """After every round_check_every failed or missed designs (0: never) the model is asked outright whether to end
-        this round. Code only decides when to ask."""
-        every = self.round_check_every
-        if (not every or self.ended or not self.started or self.round_call is not None or self.round is None
-                or self.round.number >= self.round.of):        # after the last round nothing follows
-            return
-        failed = len(self._failed_designs())
-        if failed < self.next_round_check:
-            return
-        self.next_round_check = failed + every
-        snap = self._snapshot(None, None, "round")
-        del snap["legal"], snap["setting_bounds"]          # the answer is yes or no, not actions
-        call, why = self._start_call("round", None, snap, C.RoundCheckIn)
-        if call is None:
-            self.log.event(f"LLM: could not be asked whether to end the round ({why})")
-        else:
-            self.round_call = call
-
-    def _resolve_round(self, call, reply, err):
-        """The model's answer to the round check. Without a usable answer the round goes on."""
-        self.round_call = None
-        if self.ended:
-            return
-        answer, perr = (None, err or "no reply") if reply is None else C.parse_round_check(reply.text)
-        if answer is None:
-            self.fallbacks += 1
-            return self.log.llm(None, None, call, reply, err, f"fallback: {perr}", [], [],
-                                action=Action("continue", why="the round goes on"))
-        end, why = answer
-        call["raw"] = {"end_round": end, "why": why}
-        self.log.llm(None, None, call, reply, err, "llm", [{"action": "end_round", "why": why}] if end else [], [],
-                      action=None if end else Action("continue", why=f"go on: {why}" if why else "go on"))
-        if end:
-            self._end("llm_end_round")
 
     # ---- a stage ended ----
     def after_failure(self, st, rec):
@@ -316,9 +278,6 @@ class LLMMode(ModelCalls, StageController):
     def _snapshot(self, st, rec, kind, idle=None):
         if st is not None:
             focus = self._focus(st, rec)
-        elif kind == "round":
-            focus = {"round_check": "end this round now, or go on?",
-                     "failed_or_missed_designs": self._failed_designs()}
         else:
             focus = {"idle": idle}
         return C.build_snapshot(
@@ -506,7 +465,7 @@ class LLMMode(ModelCalls, StageController):
 
     def _quiet(self):
         """Nothing running, queued, being decided or being planned."""
-        return (not self.pending and not self._planning() and self.round_call is None
+        return (not self.pending and not self._planning()
                 and all(d.inflight is None and d.awaiting is None for d in self.designs.values()))
 
     def _idle_groups(self):
@@ -753,7 +712,7 @@ class LLMMode(ModelCalls, StageController):
     def _drop_questions(self):
         for c in self.calls:
             c["dropped"] = True
-        self.calls, self.idle_call, self.start_call, self.round_call = [], None, None, None
+        self.calls, self.idle_call, self.start_call = [], None, None
 
 
 # ---------------- which waiting launch starts next ----------------
