@@ -106,6 +106,13 @@ python -m ui.run_flowchart RUN_FOLDER      # redraw a run's flowchart
 python -m stages.pictures RUN_FOLDER       # pictures of parts, supports and loads
 ```
 
+## Tests
+
+```bash
+python experiments/test_checks.py          # automated tests
+python experiments/mesh_check.py           # stress on three mesh levels
+```
+
 ## Settings
 
 | To change | Edit |

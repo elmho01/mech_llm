@@ -52,7 +52,7 @@ def final_solve(design, result):
 
 def filleted(record, design):
     """The same solve on the filleted part. Its faces are numbered anew: take those closest in place and size."""
-    step = TRIALS.parent / "filleted" / f"{design.resolve().name}_filleted.step"
+    step = TRIALS.parent / "filleted" / f"{design.resolve().name}_filleted.stp"
     if not step.exists():
         raise FileNotFoundError(f"export {step.name} from Inventor into {step.parent.name}/ first")
     faces = describe_faces(str(step))["faces"]
