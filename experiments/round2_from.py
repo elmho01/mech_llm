@@ -78,7 +78,7 @@ def main():
     R.OUT.mkdir(parents=True, exist_ok=True)            # for the summary
     sys.stdout = R._Tee(sys.stdout, open(workdir / "console.txt", "a"))
     name = f"o2b_feedback_{workdir.name.replace('.', '_')}"
-    campaign = AucamSession(name=name, workdir=workdir, mode=RulesMode, round_check_every=RulesMode.round_check_every,
+    campaign = AucamSession(name=name, workdir=workdir, mode=RulesMode,
                             summary_path=str(R.OUT / f"{name}_summary.txt"))
     s = session.Session(criteria=criteria, campaign=campaign, workdir=workdir, name=name, goal=GOAL, spending=left,
                         max_rounds=2, keyboard=Keyboard(), approve=False, interactive=False)

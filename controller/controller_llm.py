@@ -155,26 +155,6 @@ def _load_obj(text):
     return obj
 
 
-class RoundCheckIn(BaseModel):
-    """The answer to the round check (round_check_every): end this round now, or go on."""
-    model_config = ConfigDict(extra="forbid")
-    end_round: bool
-    why: str = ""
-
-
-def parse_round_check(text):
-    """((end_round, why), None) or (None, error)."""
-    try:
-        obj = _load_obj(text)
-    except ValueError:
-        return None, "the reply is not a JSON object"
-    end = obj.get("end_round")
-    if not isinstance(end, bool):
-        return None, "the reply does not say end_round true or false"
-    why = obj.get("why")
-    return (end, why.strip()[:MAX_WHY] if isinstance(why, str) else ""), None
-
-
 def parse_reply(text):
     """(raw actions, None) or (None, error). The actions are still plain dictionaries: validate_actions checks
     each one on its own, so one bad action does not cost the others."""
@@ -501,7 +481,7 @@ def fix_candidates(rows, limits, ranked, legal, n=3):
 def build_snapshot(*, kind, focus, rows, limits, priorities, goal_k, budget, resources, legal, bounds, brief,
                    round_info=None, scripts=None, earlier=()):
     """The state at a decision point, as a plain dictionary (compact JSON is about 2,000 to 3,500 tokens).
-    kind: "failure", "solve", "idle" or "round". focus: what the trigger is about (see LLMMode._focus)."""
+    kind: "failure", "solve" or "idle". focus: what the trigger is about (see LLMMode._focus)."""
     ranked = scoring.rank(rows, limits, priorities)
     scores = []
     for d in ranked:

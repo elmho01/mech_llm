@@ -3,7 +3,7 @@
     record = solve_deck(setup_dir, workdir, threads=4)       # also saved as <workdir>/sim_record.json
 
 The solver is torch-fem on the CPU. torch has its own environment, so it runs as harnesses/solver_harness.py under
-MECH_LLM_SOLVER_PYTHON (default ~/tfem-env/bin/python).
+MECH_LLM_SOLVER_PYTHON (default ~/tfem-env/bin/python, or the campaign's own python when there is no tfem-env).
 """
 import contextlib
 import json
@@ -11,6 +11,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import threading
 import time
 
@@ -45,7 +46,12 @@ def reserved_ram(gb):
 
 
 def solver_python():
-    return os.path.expanduser(os.environ.get("MECH_LLM_SOLVER_PYTHON", "~/tfem-env/bin/python"))
+    """MECH_LLM_SOLVER_PYTHON if set, else tfem-env's python, else (no tfem-env) the python running the campaign."""
+    chosen = os.environ.get("MECH_LLM_SOLVER_PYTHON")
+    if chosen:
+        return os.path.expanduser(chosen)
+    own = os.path.expanduser("~/tfem-env/bin/python")
+    return own if os.path.isfile(own) else sys.executable
 
 
 def run_cpu(inp_path, *, timeout_s, threads):

@@ -28,8 +28,6 @@ Options:
   --cad-review N                   rebuilds the CAD picture review may ask for (0: no review; default: the mode's
                                    cad_review_rounds). No effect in static mode. In llm mode the model may
                                    change it per design
-  --round-check N                  mixed, llm: ask the model whether to end the round after every N failed designs
-                                   (0: never; default: the mode's round_check_every)
   --max-designs N                  rules: add designs from round 2 on, up to N in the round. static: add designs
                                    in its only round, up to N in all (default: none are added). mixed and llm
                                    ignore it
@@ -126,10 +124,6 @@ def changed_settings(args, mode):
     """The run settings the command line changes. Checks the numbers, and says which options the mode has no use for."""
     if args.rounds is not None and args.rounds < 1:
         raise SystemExit("--rounds must be at least 1")
-    if args.round_check is not None and args.round_check < 0:
-        raise SystemExit("--round-check must be 0 or more")
-    if args.round_check is not None and not mode.model_decides:
-        print(f"--round-check is ignored: {mode.mode} mode does not use it")
     if args.max_designs is not None and args.max_designs < 1:
         raise SystemExit("--max-designs must be at least 1")
     changed = {}
@@ -143,7 +137,7 @@ def changed_settings(args, mode):
     return changed
 
 
-def describe_checks(mode, changed, goal, rounds, round_check):
+def describe_checks(mode, changed, goal, rounds):
     """What this run checks and how far it may go, printed before anything is spent."""
     n = {**mode.run_settings, **changed}["cad_review_rounds"]
     if not mode.picture_review:
@@ -155,9 +149,6 @@ def describe_checks(mode, changed, goal, rounds, round_check):
     lines = ["Every design is checked before it is simulated: CAD gate, mass limit, envelope and keep-out.",
              f"CAD picture review: {review}.",
              f"Goal: {goal} designs that meet every limit; rounds: at most {rounds}."]
-    if mode.model_decides and rounds > 1:
-        lines.append(f"Round check: the model is asked after every {round_check} failed designs." if round_check else
-                     "Round check: off (--round-check N turns it on).")
     return "\n".join(lines)
 
 
@@ -280,8 +271,6 @@ def parse_args(argv=None):
     ap.add_argument("--goal", type=int, help="stop early when this many designs meet every limit")
     ap.add_argument("--cad-review", type=int, metavar="N",
                     help="rebuilds the CAD picture review may ask for (0: no review); no effect in static mode")
-    ap.add_argument("--round-check", type=int, metavar="N",
-                    help="mixed, llm: ask whether to end the round after every N failed designs (0: never)")
     ap.add_argument("--max-designs", type=int, metavar="N",
                     help="rules: add designs from round 2 on, up to N in the round; static: add designs in its "
                          "only round, up to N; mixed and llm ignore it")
@@ -302,7 +291,6 @@ def main(argv=None):
     rounds = args.rounds or mode.max_rounds
     if mode.max_rounds == 1:
         rounds = 1                              # the mode runs no rounds
-    round_check = mode.round_check_every if args.round_check is None else args.round_check
     saved = load_plan(args.from_plan) if args.from_plan else None
     if saved and args.n:
         saved = saved[0], saved[1][:args.n]     # later rounds take their size from this
@@ -320,8 +308,8 @@ def main(argv=None):
     console = open(workdir / "console.txt", "a")
     sys.stdout = _Tee(sys.stdout, console)
     if not (args.intake_only or args.plan_only):
-        print(describe_checks(mode, changed, goal, rounds, round_check))
-    campaign = AucamSession(name=name, workdir=workdir, mode=mode, settings=changed, round_check_every=round_check,
+        print(describe_checks(mode, changed, goal, rounds))
+    campaign = AucamSession(name=name, workdir=workdir, mode=mode, settings=changed,
                             summary_path=str(OUT / f"{name}_summary.txt"),
                             max_designs=args.max_designs if mode in (RulesMode, StaticMode) else None)
     runlog.write("request", request=request, spending=spending, options=vars(args),
