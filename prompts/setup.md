@@ -43,9 +43,12 @@ Return only one JSON object:
 {"support": {"faces": [numbers], "face_type": "Plane" or "Cylinder", "diameter_mm": number or null},
  "load":    {"faces": [numbers], "face_type": "Plane" or "Cylinder", "diameter_mm": number or null},
  "missing": [strings],
- "note": "one short sentence"}
+ "note": "one short sentence",
+ "long_hole_required": true or false}
 face_type and diameter_mm describe the interface the requirements ask for. Give diameter_mm for
 holes and null for flat faces.
+long_hole_required is true only if the requirements ask for the part to be held along the whole length of a long hole,
+for example over a shaft or to a stated depth. A screw or bolt does not: it clamps only a plate or flange.
 
 === rerun_hint ===
 Your previous answer did not work: {why}

@@ -35,8 +35,10 @@ class MixedMode(LLMMode):
 
     # ---- the rules' part ----
     def after_failure(self, st, rec):
-        """The rules fix a failed design and an unreadable face choice once each; anything else goes to the model."""
-        routine = rec.stage == "design" or (rec.stage == "setup" and rec.reason == "invalid_choice")
+        """The rules fix a failed design, an unreadable face choice and a long or cut support hole, once
+        per stage; anything else goes to the model."""
+        routine = rec.stage == "design" or (rec.stage == "setup"
+                                            and rec.reason in ("invalid_choice", "long_bore", "cut_hole"))
         if not routine or rec.stage in st.rule_fixed or st.reruns >= self.rerun_cap:
             return super().after_failure(st, rec)
         action = rules_action(st, rec, self.rerun_cap)

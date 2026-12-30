@@ -26,6 +26,8 @@ Rules:
 - If the part has a hole for a screw or bolt, add clearance around it for the head, nut and washer: on the side the
   fastener goes in from, keep a circle of twice the hole diameter, centred on the hole, free of material from that face
   outward.
+- A screw or bolt hole has that diameter only through the plate or flange the fastener clamps. Where the same line goes
+  on through more of the part, make it a clearance hole there, about twice the diameter.
 
 CadQuery API notes:
 - Vectors are always one tuple argument: .translate((x, y, z)), never .translate(x, y, z).
@@ -89,6 +91,13 @@ Here is your previous design:
 ```
 It built a valid solid, but the analysis could not be set up: {why}
 Change the geometry so that this works. Return the complete corrected script in a single python code block, following the original rules.
+
+=== why_long_support ===
+A held hole is {length} mm long and {diameter} mm across. The part is held along the whole of such a hole, so it looks far stiffer than it is. Keep the bolt-size hole only through the plate or flange that the fastener clamps. Where the same line goes on through more of the part, make it a clearance hole there, about twice the diameter, or move that material out of its way.
+
+=== why_cut_hole ===
+A held hole, {diameter} mm across, is not a full circle at both ends. Make both ends of the hole flat faces, square to it,
+with material all the way round so that nothing cuts into the hole.
 
 === rebuild_after_picture_review ===
 Here is your previous design:
